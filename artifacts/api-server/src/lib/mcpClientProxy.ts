@@ -303,6 +303,49 @@ function parseJsonRpcPayload(
   );
 }
 
+function describeFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return "Could not connect to MCP server.";
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (cause && typeof cause === "object") {
+    const c = cause as { code?: unknown; message?: unknown };
+    const code = typeof c.code === "string" ? c.code : "";
+    const msg = typeof c.message === "string" ? c.message : "";
+    const detail = [code, msg].filter(Boolean).join(" - ");
+    if (detail) return `${err.message} (${detail})`;
+  }
+  return err.message || "Could not connect to MCP server.";
+}
+
+async function fetchWithSafeRedirects(
+  initialUrl: URL,
+  init: RequestInit,
+  maxRedirects = 3,
+): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const resp = await fetch(currentUrl.toString(), {
+      ...init,
+      redirect: "manual",
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get("location");
+      if (!loc) return resp;
+      if (hop === maxRedirects) {
+        throw new McpProxyError(
+          `MCP server redirected too many times (HTTP ${resp.status} -> ${loc.slice(0, 120)}).`,
+          "mcp_redirect_loop",
+          502,
+        );
+      }
+      const nextRaw = new URL(loc, currentUrl).toString();
+      currentUrl = await assertSafeMcpUrl(nextRaw);
+      continue;
+    }
+    return resp;
+  }
+  throw new McpProxyError("MCP server redirect failed.", "mcp_redirect_loop", 502);
+}
+
 async function sendMcpJsonRpc(
   url: URL,
   rpcBody: Record<string, unknown>,
@@ -317,11 +360,10 @@ async function sendMcpJsonRpc(
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
-    const resp = await fetch(url.toString(), {
+    const resp = await fetchWithSafeRedirects(url, {
       method: "POST",
       headers: buildSafeHeaders(opts),
       body: JSON.stringify(rpcBody),
-      redirect: "error",
       signal: controller.signal,
     });
 
@@ -386,7 +428,7 @@ async function sendMcpJsonRpc(
       );
     }
     throw new McpProxyError(
-      err instanceof Error ? err.message : "Could not connect to MCP server.",
+      describeFetchError(err),
       "mcp_network_error",
       502,
     );
