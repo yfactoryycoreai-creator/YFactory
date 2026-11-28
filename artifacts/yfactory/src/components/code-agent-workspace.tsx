@@ -3,50 +3,43 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
-  Code2,
   Copy,
-  ExternalLink,
-  GitBranch,
-  GitPullRequest,
   KeyRound,
   LoaderCircle,
   Play,
+  Plus,
   Puzzle,
   RefreshCw,
   Send,
+  Server,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import AppSelect from "@/components/app-select";
 import ChatMarkdown from "@/components/chat-markdown";
-import CodeIdeDashboard from "@/components/code-ide-dashboard";
 import { ConnectorsHubContent } from "@/components/connectors-hub-modal";
 import {
-  fetchCliSessionsApi,
   fetchCodeAgentModelsApi,
-  revokeCliSessionApi,
   runCodeAgentTurnApi,
-  startCliPairingApi,
-  type CliSessionSummary,
   type CodeAgentMode,
   type CodeAgentModelOption,
   type CodeAgentToolCall,
 } from "@/lib/codeAgentApi";
 import {
-  createGitHubBranch,
-  deleteGitHubFile,
-  fetchGitHubTree,
-  listGitHubRepos,
-  openGitHubPullRequest,
-  readGitHubFile,
-  upsertGitHubFile,
-  useDevConnectors,
-  type GitHubRepoItem,
-  type GitHubTreeEntry,
-} from "@/lib/connectorsStore";
+  callMcpServerToolApi,
+  createMcpTokenApi,
+  listMcpTokensApi,
+  revokeMcpTokenApi,
+  type McpAccessTokenSummary,
+} from "@/lib/mcpApi";
+import {
+  buildServerCustomHeaders,
+  getActiveMcpToolDescriptors,
+  getServerById,
+  useMcpConnectors,
+} from "@/lib/mcpStore";
 import { isRtlLanguage } from "@/lib/languages";
 import "./code-agent-workspace.css";
 
@@ -58,7 +51,7 @@ type CodeAgentWorkspaceProps = {
   onOpenConnectors?: () => void;
 };
 
-type CodeSubTab = "cli" | "github" | "connectors" | "vscode";
+type CodeSubTab = "agent" | "connectors" | "mcp_server";
 
 type FeedItem = {
   id: string;
@@ -67,92 +60,78 @@ type FeedItem = {
   modelName?: string;
 };
 
-type PendingApproval = {
-  call: CodeAgentToolCall;
-  repo: string;
-  branch: string;
-  oldPreview: string;
-  newPreview: string;
-};
-
-const MAX_CLOUD_STEPS = 8;
+const MAX_AGENT_STEPS = 8;
 
 function getCopy(lang: string) {
   if (lang.startsWith("ar")) {
     return {
-      tabCli: "وكيل الطرفية (Claude Code CLI)",
-      tabGithub: "وكيل GitHub السحابي",
-      tabConnectors: "الموصّلات (Connectors)",
-      tabVscode: "إضافة VS Code",
-      cliTitle: "YFactory Code CLI — نسخة Claude Code للطرفية",
-      cliSub:
-        "وكيل برمجة مستقل بدون أي مكتبات خارجية (Node.js 18+): يقرأ مشروعك، يبحث في الكود، يعرض Diff ملوّن قبل كل تعديل، يشغّل البناء والاختبارات، ويدعم /plan و/init و/undo و/model وملف YFACTORY.md.",
-      genPairBtn: "توليد كود إقران جديد (YF-XXXXXX)",
-      generatingPair: "جارٍ توليد الكود...",
-      pairExpires: "صالح لمدة 10 دقائق — استخدمه داخل الطرفية عند أول تشغيل:",
-      replitCmdLbl: "التشغيل المباشر داخل Replit Shell:",
-      anyCmdLbl: "التشغيل في أي طرفية (VS Code / Cursor / Windsurf / JetBrains / Termux):",
-      sessionsTitle: "جلسات الطرفية المتصلة",
-      noSessions: "لا توجد جلسات CLI مقترنة بعد. ولّد كود إقران وشغّل الأمر أعلاه.",
-      revoke: "إلغاء الجلسة",
-      ghTitle: "وكيل البرمجة السحابي على GitHub (بدون طرفية — مباشرةً من هاتفك)",
-      ghNeedConnect:
-        "اربط حساب GitHub الخاص بك أولاً من تبويب «الموصّلات» ليتصفّح الوكيل ملفات مستودعك، يعرض لك الـ Diff، وينشئ Commit أو Pull Request مباشرةً.",
-      openConnBtn: "ربط GitHub الآن",
-      repoLbl: "المستودع (Repository)",
-      branchLbl: "الفرع (Branch)",
-      modelLbl: "نموذج البرمجة (Provider Center)",
-      modeAgent: "وضع الوكيل (تعديل + Commit)",
-      modePlan: "وضع التخطيط (قراءة فقط)",
-      commitPrLabel: "إنشاء فرع جديد + Pull Request عند الموافقة (الأكثر أماناً)",
-      promptPh:
-        "اطلب مهمة برمجية حقيقية على مستودعك (مثلاً: افحص ملف App.tsx وأصلح مشكلة التجاوب، أو اكتب خطة لتحسين الأداء)...",
-      send: "تنفيذ",
-      thinking: "الوكيل يفحص المستودع...",
-      approveCommit: "موافقة وتنفيذ Commit على GitHub",
-      rejectEdit: "رفض التعديل",
-      clearChat: "جلسة جديدة",
-      copied: "تم النسخ!",
+      tabAgent: "YFactory Code",
+      tabConnectors: "الموصّلات",
+      tabMcpServer: "خادم MCP",
+      heroTitle: "YFactory Code",
+      heroSub:
+        "مساحة برمجة ذكية متصلة مباشرةً بنماذجك ومهاراتك وموصّلات MCP الرسمية لتنفيذ المهام البرمجية والتحليل والتخطيط بأمان.",
+      modelLbl: "نموذج البرمجة",
       noModels: "فعّل نموذجاً من مركز المزودين أولاً",
       openProviders: "مركز المزودين",
+      modeAgent: "وضع التنفيذ",
+      modePlan: "وضع التخطيط",
+      activeToolsBadge: (n: number) => `${n} أداة MCP متصلة`,
+      noToolsBadge: "اربط موصّل MCP من تبويب الموصّلات",
+      promptPh: "اكتب مهمتك البرمجية أو اطلب تنفيذ عملية عبر موصّلات MCP المتصلة...",
+      send: "إرسال",
+      thinking: "جارٍ التحليل والتنفيذ...",
+      clearSession: "جلسة جديدة",
+      approveTool: "موافقة وتنفيذ الأداة",
+      rejectTool: "رفض",
+      srvTitle: "خادم YFactory MCP الرسمي",
+      srvSub:
+        "استخدم رابط MCP ومفتاح الوصول الشخصي لربط حسابك في YFactory (النماذج، المهارات، والوكيل) مع أي عميل يدعم معيار MCP.",
+      endpointLbl: "رابط الخادم (Streamable HTTP MCP):",
+      newKeyLabelPh: "اسم المفتاح (مثلاً: مساحة العمل الرئيسية)",
+      createKeyBtn: "إنشاء مفتاح وصول MCP",
+      creatingKey: "جارٍ الإنشاء...",
+      copyKeyWarn: "انسخ هذا المفتاح الآن — لن يُعرض كاملاً مرة أخرى:",
+      configJsonLbl: "إعداد MCP القياسي (JSON):",
+      activeKeysTitle: "مفاتيح الوصول النشطة",
+      noKeys: "لم تُنشئ أي مفتاح MCP بعد.",
+      revoke: "إلغاء",
+      copied: "تم النسخ!",
     };
   }
   return {
-    tabCli: "Terminal CLI (Claude Code)",
-    tabGithub: "Cloud GitHub Agent",
+    tabAgent: "YFactory Code",
     tabConnectors: "Connectors",
-    tabVscode: "VS Code Extension",
-    cliTitle: "YFactory Code CLI — Claude Code Edition",
-    cliSub:
-      "Zero-dependency autonomous coding agent (Node.js 18+): reads your project, searches code, shows colored diffs before edits, runs build/tests, and supports /plan, /init, /undo, /model & YFACTORY.md.",
-    genPairBtn: "Generate Pairing Code (YF-XXXXXX)",
-    generatingPair: "Generating code...",
-    pairExpires: "Valid for 10 minutes — paste into your terminal when prompted:",
-    replitCmdLbl: "Direct Launch in Replit Shell:",
-    anyCmdLbl: "Run in ANY Terminal (VS Code / Cursor / Windsurf / JetBrains / Termux):",
-    sessionsTitle: "Connected CLI Sessions",
-    noSessions: "No CLI sessions paired yet. Generate a code and launch the CLI above.",
-    revoke: "Revoke",
-    ghTitle: "Cloud GitHub Coding Agent (Mobile-Native Claude Code)",
-    ghNeedConnect:
-      "Connect your GitHub account in the Connectors tab first so the agent can inspect your repo, preview diffs, and create real Commits or Pull Requests from your phone.",
-    openConnBtn: "Connect GitHub Now",
-    repoLbl: "Repository",
-    branchLbl: "Branch",
-    modelLbl: "Coding Model (Provider Center)",
-    modeAgent: "Agent Mode (Edit + Commit)",
-    modePlan: "Plan Mode (Read-Only)",
-    commitPrLabel: "Create new branch + Pull Request on approve (safest)",
-    promptPh:
-      "Give the agent a real coding task on this repo (e.g. Inspect src/App.tsx and fix mobile overflow, or plan a refactor)...",
-    send: "Run",
-    thinking: "Agent inspecting repo...",
-    approveCommit: "Approve & Commit to GitHub",
-    rejectEdit: "Reject",
-    clearChat: "New Session",
-    copied: "Copied!",
+    tabMcpServer: "MCP Server",
+    heroTitle: "YFactory Code",
+    heroSub:
+      "Smart engineering workspace connected to your Provider Center models, active Skills, and official MCP connectors.",
+    modelLbl: "Coding Model",
     noModels: "Enable a model in Provider Center first",
     openProviders: "Provider Center",
+    modeAgent: "Agent Mode",
+    modePlan: "Plan Mode",
+    activeToolsBadge: (n: number) => `${n} MCP tool(s) active`,
+    noToolsBadge: "Connect an MCP server in Connectors",
+    promptPh: "Describe your engineering task or ask YFactory Code to use your connected MCP tools...",
+    send: "Run",
+    thinking: "Thinking...",
+    clearSession: "New Session",
+    approveTool: "Approve & Run Tool",
+    rejectTool: "Reject",
+    srvTitle: "Official YFactory MCP Server",
+    srvSub:
+      "Use your standard MCP endpoint and personal access key to connect YFactory models, Skills, and tools with any MCP-compatible client.",
+    endpointLbl: "Server Endpoint (Streamable HTTP MCP):",
+    newKeyLabelPh: "Key label (e.g. Main Workspace)",
+    createKeyBtn: "Create MCP Access Key",
+    creatingKey: "Creating...",
+    copyKeyWarn: "Copy this key now — it will not be shown in full again:",
+    configJsonLbl: "Standard MCP Config (JSON):",
+    activeKeysTitle: "Active Access Keys",
+    noKeys: "No MCP access keys created yet.",
+    revoke: "Revoke",
+    copied: "Copied!",
   };
 }
 
@@ -160,50 +139,56 @@ export default function CodeAgentWorkspace({
   locale,
   getIdToken,
   onOpenProviderCenter,
-  onOpenChat,
 }: CodeAgentWorkspaceProps) {
   const isRtl = isRtlLanguage(locale);
   const ui = getCopy(locale);
-  const { state: connectors, update: updateConnectors, connectedCount } = useDevConnectors();
+  const { connectedCount, activeToolCount } = useMcpConnectors();
 
-  const [subTab, setSubTab] = useState<CodeSubTab>("cli");
+  const [subTab, setSubTab] = useState<CodeSubTab>("agent");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
-  // CLI Pairing & Sessions
-  const [pairCode, setPairCode] = useState<{ code: string; expiresAt: number } | null>(null);
-  const [pairBusy, setPairBusy] = useState(false);
-  const [sessions, setSessions] = useState<CliSessionSummary[]>([]);
-  const [loadingSessions, setLoadingSessions] = useState(false);
-
-  // Models
   const [models, setModels] = useState<CodeAgentModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState("");
 
-  // GitHub Cloud Agent state
-  const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
-  const [loadingRepos, setLoadingRepos] = useState(false);
-  const [selectedRepo, setSelectedRepo] = useState(connectors.github?.selectedRepo || "");
-  const [branch, setBranch] = useState(connectors.github?.selectedBranch || "main");
-  const [tree, setTree] = useState<GitHubTreeEntry[]>([]);
-  const [loadingTree, setLoadingTree] = useState(false);
-
   const [mode, setMode] = useState<CodeAgentMode>("agent");
-  const [usePrBranch, setUsePrBranch] = useState(true);
   const [draft, setDraft] = useState("");
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [running, setRunning] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
-  const [committing, setCommitting] = useState(false);
+  const [pendingMcpCall, setPendingMcpCall] = useState<CodeAgentToolCall | null>(null);
+  const [execBusy, setExecBusy] = useState(false);
+
+  const [tokens, setTokens] = useState<McpAccessTokenSummary[]>([]);
+  const [loadingTokens, setLoadingTokens] = useState(false);
+  const [keyLabel, setKeyLabel] = useState("");
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [freshToken, setFreshToken] = useState<string | null>(null);
 
   const historyRef = useRef<Array<{ role: "user" | "assistant"; content: string }>>([]);
-  const fileCacheRef = useRef<Map<string, { content: string; sha: string }>>(new Map());
   const threadEndRef = useRef<HTMLDivElement>(null);
 
   const originUrl =
     typeof window !== "undefined" ? window.location.origin : "https://your-yfactory-url";
-  const replitLaunchCmd = "node artifacts/yfactory-code-cli/yfactory-code.mjs";
-  const universalLaunchCmd = `curl -fsSL "${originUrl}/api/code-agent/cli-script" -o yfactory-code.mjs && node yfactory-code.mjs`;
+  const mcpEndpointUrl = `${originUrl}/api/mcp`;
+
+  const mcpConfigJson = useMemo(
+    () =>
+      JSON.stringify(
+        {
+          mcpServers: {
+            yfactory: {
+              url: mcpEndpointUrl,
+              headers: {
+                Authorization: `Bearer ${freshToken || "YOUR_YFACTORY_MCP_KEY"}`,
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    [mcpEndpointUrl, freshToken],
+  );
 
   const copyText = async (txt: string) => {
     try {
@@ -215,103 +200,33 @@ export default function CodeAgentWorkspace({
     }
   };
 
-  const loadCliAndModels = useCallback(async () => {
+  const loadData = useCallback(async () => {
     if (!getIdToken) return;
-    setLoadingSessions(true);
+    setLoadingTokens(true);
     try {
       const tok = await getIdToken();
-      const [sessList, modList] = await Promise.all([
-        fetchCliSessionsApi(tok).catch(() => [] as CliSessionSummary[]),
+      const [modList, tokList] = await Promise.all([
         fetchCodeAgentModelsApi(tok).catch(() => [] as CodeAgentModelOption[]),
+        listMcpTokensApi(tok).catch(() => [] as McpAccessTokenSummary[]),
       ]);
-      setSessions(sessList);
       setModels(modList);
+      setTokens(tokList);
       if (modList.length > 0 && !selectedModelKey) {
         const first = modList[0]!;
         setSelectedModelKey(`${first.provider}|${first.keyId}|${first.modelName}`);
       }
     } finally {
-      setLoadingSessions(false);
+      setLoadingTokens(false);
     }
   }, [getIdToken, selectedModelKey]);
 
   useEffect(() => {
-    void loadCliAndModels();
-  }, [loadCliAndModels]);
-
-  // Load GitHub repos when GitHub connector is present
-  useEffect(() => {
-    const ghToken = connectors.github?.token;
-    if (!ghToken) {
-      setRepos([]);
-      setTree([]);
-      return;
-    }
-    let active = true;
-    setLoadingRepos(true);
-    void listGitHubRepos(ghToken)
-      .then((list) => {
-        if (!active) return;
-        setRepos(list);
-        if (!selectedRepo && list.length > 0) {
-          setSelectedRepo(list[0]!.fullName);
-          setBranch(list[0]!.defaultBranch);
-        }
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Could not load GitHub repos.");
-      })
-      .finally(() => {
-        if (active) setLoadingRepos(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [connectors.github?.token]);
-
-  // Load file tree when selectedRepo / branch changes
-  useEffect(() => {
-    const ghToken = connectors.github?.token;
-    if (!ghToken || !selectedRepo) {
-      setTree([]);
-      return;
-    }
-    updateConnectors((cur) =>
-      cur.github
-        ? {
-            ...cur,
-            github: {
-              ...cur.github,
-              selectedRepo,
-              selectedBranch: branch || "main",
-            },
-          }
-        : cur,
-    );
-    let active = true;
-    setLoadingTree(true);
-    fileCacheRef.current.clear();
-    void fetchGitHubTree(ghToken, selectedRepo, branch || "main")
-      .then((entries) => {
-        if (active) setTree(entries);
-      })
-      .catch((err) => {
-        if (active) {
-          setTree([]);
-          setError(err instanceof Error ? err.message : "Could not read repo tree.");
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingTree(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [connectors.github?.token, selectedRepo, branch]);
+    void loadData();
+  }, [loadData]);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [feed.length, pendingApproval]);
+  }, [feed.length, pendingMcpCall]);
 
   const modelSelection = useMemo(() => {
     const [provider, keyId, ...rest] = selectedModelKey.split("|");
@@ -320,152 +235,38 @@ export default function CodeAgentWorkspace({
     return { provider, keyId, modelName };
   }, [selectedModelKey]);
 
-  const handleGeneratePairing = async () => {
-    if (!getIdToken || pairBusy) return;
-    setPairBusy(true);
-    setError("");
-    try {
-      const tok = await getIdToken();
-      const res = await startCliPairingApi(tok);
-      setPairCode(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create pairing code.");
-    } finally {
-      setPairBusy(false);
-    }
-  };
-
-  const handleRevokeSession = async (id: string) => {
-    if (!getIdToken) return;
-    try {
-      const tok = await getIdToken();
-      await revokeCliSessionApi(tok, id);
-      setSessions((prev) => prev.filter((s) => s.id !== id));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not revoke session.");
-    }
-  };
-
   const pushFeed = (kind: FeedItem["kind"], text: string, modelName?: string) => {
     setFeed((prev) => [
       ...prev,
-      { id: `f_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, kind, text, modelName },
+      { id: `cf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, kind, text, modelName },
     ]);
   };
 
-  const executeGitHubReadTool = async (
-    ghToken: string,
-    call: CodeAgentToolCall,
-  ): Promise<string> => {
-    const args = call.args;
-    if (call.tool === "list_dir") {
-      const prefix = String(args.path || ".")
-        .replace(/^\.\/?/, "")
-        .replace(/\/+$/, "");
-      const matched = tree
-        .filter((e) => !prefix || e.path.startsWith(`${prefix}/`) || e.path === prefix)
-        .slice(0, 80)
-        .map((e) => `${e.path}${e.type === "tree" ? "/" : ""}`);
-      return matched.length ? matched.join("\n") : "(no entries)";
-    }
-
-    if (call.tool === "find_files") {
-      const pat = String(args.pattern || "").trim().toLowerCase();
-      const rx = pat
-        ? new RegExp(
-            pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*"),
-            "i",
-          )
-        : null;
-      const hits = tree
-        .filter((e) => e.type === "blob" && (!rx || rx.test(e.path)))
-        .slice(0, 50)
-        .map((e) => e.path);
-      return hits.length ? hits.join("\n") : "No matching files.";
-    }
-
-    if (call.tool === "grep_search") {
-      const q = String(args.query || "").trim();
-      if (!q) return "Error: query required.";
-      const resp = await fetch(
-        `https://api.github.com/search/code?q=${encodeURIComponent(`${q} repo:${selectedRepo}`)}&per_page=15`,
-        {
-          headers: {
-            Authorization: `Bearer ${ghToken}`,
-            Accept: "application/vnd.github+json",
-          },
-        },
-      );
-      if (resp.ok) {
-        const data = (await resp.json().catch(() => ({}))) as {
-          items?: Array<{ path?: string }>;
-        };
-        const paths = (data.items ?? []).map((i) => i.path).filter(Boolean);
-        if (paths.length > 0) {
-          return `Files matching "${q}":\n${paths.join("\n")}`;
-        }
-      }
-      const fallback = tree
-        .filter((e) => e.type === "blob" && e.path.toLowerCase().includes(q.toLowerCase()))
-        .slice(0, 20)
-        .map((e) => e.path);
-      return fallback.length
-        ? `Path matches:\n${fallback.join("\n")}`
-        : `No GitHub code search hits for "${q}". Try find_files + read_file.`;
-    }
-
-    if (call.tool === "read_file") {
-      const cleanPath = String(args.path || "").replace(/^\.\/?/, "");
-      if (!cleanPath) return "Error: path required.";
-      let cached = fileCacheRef.current.get(cleanPath);
-      if (!cached) {
-        cached = await readGitHubFile(ghToken, selectedRepo, cleanPath, branch || "main");
-        fileCacheRef.current.set(cleanPath, cached);
-      }
-      const lines = cached.content.split(/\r?\n/);
-      const start = Math.max(1, Number(args.startLine) || 1);
-      const end = Math.min(lines.length, Number(args.endLine) || start + 199);
-      const body = lines
-        .slice(start - 1, end)
-        .map((l, i) => `${String(start + i).padStart(4, " ")} | ${l}`)
-        .join("\n");
-      return `FILE: ${cleanPath} (lines ${start}-${end} of ${lines.length})\n${body}`;
-    }
-
-    return `Tool ${call.tool} is not supported in cloud read mode.`;
-  };
-
-  const runCloudAgentLoop = async (initialUserMessage?: string) => {
-    const ghToken = connectors.github?.token;
-    if (!getIdToken || !ghToken || !selectedRepo || running) return;
+  const runAgentLoop = async (initialPrompt?: string) => {
+    if (!getIdToken || running) return;
     setError("");
     setRunning(true);
 
-    if (initialUserMessage) {
-      historyRef.current.push({ role: "user", content: initialUserMessage });
-      pushFeed("user", initialUserMessage);
+    if (initialPrompt) {
+      historyRef.current.push({ role: "user", content: initialPrompt });
+      pushFeed("user", initialPrompt);
     }
 
-    const treeSummary = tree
-      .filter((e) => e.type === "blob")
-      .slice(0, 140)
-      .map((e) => e.path)
-      .join("\n");
+    const activeMcpTools = getActiveMcpToolDescriptors();
 
     try {
       const idToken = await getIdToken();
-      for (let step = 0; step < MAX_CLOUD_STEPS; step += 1) {
+      for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
         const turn = await runCodeAgentTurnApi(idToken, {
           messages: historyRef.current.slice(-22),
           workspace: {
-            name: selectedRepo,
-            os: "GitHub Cloud API (no local shell)",
-            shell: "none (use edit_file/write_file/delete_file; run_command unavailable in cloud mode)",
-            gitBranch: branch || "main",
-            projectTree: treeSummary,
+            name: "YFactory Code",
+            os: "Web / MCP",
+            shell: "mcp-tools-only (use mcp_call for connected MCP servers; local fs tools unavailable in web)",
           },
           mode,
           modelSelection,
+          mcpTools: activeMcpTools,
           locale,
         });
 
@@ -486,176 +287,117 @@ export default function CodeAgentWorkspace({
           return;
         }
 
-        // Handle read-only tools automatically; pause on first mutating tool for user Diff Approval!
-        const readOutputs: string[] = [];
-        for (const call of turn.toolCalls) {
-          if (call.tool === "run_command") {
-            readOutputs.push(
-              `TOOL RESULT [run_command]: Shell execution is only available in YFactory Code CLI (Terminal). Skip run_command in Cloud GitHub mode.`,
-            );
-            continue;
-          }
-          if (call.mutating) {
-            const targetPath = String(call.args.path || "").replace(/^\.\/?/, "");
-            let oldPreview = "";
-            let newPreview = "";
-            if (call.tool === "edit_file") {
-              oldPreview = String(call.args.oldText || "");
-              newPreview = String(call.args.newText || "");
-            } else if (call.tool === "write_file") {
-              newPreview = String(call.args.content || "").slice(0, 4000);
-            } else if (call.tool === "delete_file") {
-              oldPreview = `DELETE ${targetPath}`;
-            }
-            if (readOutputs.length > 0) {
-              historyRef.current.push({
-                role: "user",
-                content: readOutputs.join("\n\n"),
-              });
-            }
-            setPendingApproval({
-              call,
-              repo: selectedRepo,
-              branch: branch || "main",
-              oldPreview,
-              newPreview,
-            });
-            return;
-          }
-
-          pushFeed(
-            "tool",
-            `▸ ${call.tool} ${JSON.stringify(call.args).slice(0, 120)}`,
-          );
-          try {
-            const out = await executeGitHubReadTool(ghToken, call);
-            readOutputs.push(`TOOL RESULT [${call.tool}]:\n${out.slice(0, 7000)}`);
-          } catch (err) {
-            readOutputs.push(
-              `TOOL ERROR [${call.tool}]: ${err instanceof Error ? err.message : "failed"}`,
-            );
-          }
+        const firstMcp = turn.toolCalls.find((c) => c.tool === "mcp_call");
+        if (firstMcp) {
+          setPendingMcpCall(firstMcp);
+          return;
         }
 
-        if (readOutputs.length > 0) {
-          historyRef.current.push({
-            role: "user",
-            content: `${readOutputs.join("\n\n")}\n\nContinue toward the user's goal. Return strict JSON.`,
-          });
-        }
+        historyRef.current.push({
+          role: "user",
+          content:
+            "Local filesystem/shell tools are unavailable in this web view. Use connected mcp_call tools if available, or answer directly with complete code/instructions and set done=true.",
+        });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Code Agent turn failed.");
+      setError(err instanceof Error ? err.message : "YFactory Code turn failed.");
     } finally {
       setRunning(false);
     }
   };
 
-  const handleSubmitPrompt = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const text = draft.trim();
-    if (!text || running || pendingApproval) return;
+    if (!text || running || pendingMcpCall) return;
     setDraft("");
-    void runCloudAgentLoop(text);
+    void runAgentLoop(text);
   };
 
-  const handleApproveMutation = async () => {
-    const ghToken = connectors.github?.token;
-    if (!pendingApproval || !ghToken || committing) return;
-    setCommitting(true);
+  const handleApproveMcpCall = async () => {
+    if (!pendingMcpCall || !getIdToken || execBusy) return;
+    const args = pendingMcpCall.args;
+    const serverId = String(args.serverId ?? "").trim();
+    const toolName = String(args.toolName ?? "").trim();
+    const toolArgs =
+      args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)
+        ? (args.arguments as Record<string, unknown>)
+        : {};
+
+    const srv = getServerById(serverId);
+    if (!srv) {
+      setError(`MCP server "${serverId}" is no longer connected.`);
+      setPendingMcpCall(null);
+      return;
+    }
+
+    setExecBusy(true);
     setError("");
-    const { call, repo, branch: baseBranch } = pendingApproval;
-    const targetPath = String(call.args.path || "").replace(/^\.\/?/, "");
-    const commitMsg = `YFactory Code: ${call.reason || call.tool} (${targetPath})`;
-
     try {
-      let targetBranch = baseBranch;
-      let createdBranch = false;
-      if (usePrBranch) {
-        const slug = `yfactory-code-${Date.now().toString(36)}`;
-        targetBranch = await createGitHubBranch(ghToken, repo, baseBranch, slug);
-        createdBranch = true;
-      }
+      const tok = await getIdToken();
+      const result = await callMcpServerToolApi(tok, {
+        url: srv.url,
+        authToken: srv.authToken || undefined,
+        customHeaders: buildServerCustomHeaders(srv),
+        toolName,
+        arguments: toolArgs,
+      });
 
-      let resultUrl = "";
-      if (call.tool === "edit_file") {
-        const current = await readGitHubFile(ghToken, repo, targetPath, targetBranch);
-        const oldText = String(call.args.oldText || "");
-        const newText = String(call.args.newText ?? "");
-        if (!oldText || !current.content.includes(oldText)) {
-          throw new Error(`Could not find exact oldText inside ${targetPath}.`);
-        }
-        const updatedContent = current.content.replace(oldText, newText);
-        const up = await upsertGitHubFile(ghToken, repo, {
-          path: targetPath,
-          content: updatedContent,
-          branch: targetBranch,
-          message: commitMsg,
-          sha: current.sha,
-        });
-        fileCacheRef.current.set(targetPath, { content: updatedContent, sha: up.sha });
-        resultUrl = up.commitUrl;
-      } else if (call.tool === "write_file") {
-        const content = String(call.args.content ?? "");
-        const up = await upsertGitHubFile(ghToken, repo, {
-          path: targetPath,
-          content,
-          branch: targetBranch,
-          message: commitMsg,
-        });
-        fileCacheRef.current.set(targetPath, { content, sha: up.sha });
-        resultUrl = up.commitUrl;
-      } else if (call.tool === "delete_file") {
-        const del = await deleteGitHubFile(ghToken, repo, {
-          path: targetPath,
-          branch: targetBranch,
-          message: commitMsg,
-        });
-        fileCacheRef.current.delete(targetPath);
-        resultUrl = del.commitUrl;
-      }
-
-      let prNote = "";
-      if (createdBranch) {
-        const pr = await openGitHubPullRequest(ghToken, repo, {
-          title: commitMsg.slice(0, 90),
-          head: targetBranch,
-          base: baseBranch,
-          body: `Automated change reviewed & approved via **YFactory Code (Cloud GitHub Agent)**.\n\n- Tool: \`${call.tool}\`\n- File: \`${targetPath}\`\n- Reason: ${call.reason}`,
-        });
-        resultUrl = pr.prUrl;
-        prNote = ` | PR #${pr.number}: ${pr.prUrl}`;
-      }
-
-      pushFeed("tool", `✓ Committed ${targetPath} on ${targetBranch}${prNote}`);
-      setNotice(
-        createdBranch
-          ? `PR created on ${repo} (${targetBranch})`
-          : `Committed ${targetPath} to ${targetBranch}`,
+      pushFeed(
+        "tool",
+        `✓ ${srv.name} / ${toolName}: ${result.contentText.slice(0, 260)}`,
       );
-      setPendingApproval(null);
+      setPendingMcpCall(null);
       historyRef.current.push({
         role: "user",
-        content: `TOOL RESULT [${call.tool}]: OK — committed ${targetPath} to branch ${targetBranch} (${resultUrl}). Summarize clearly for the user.`,
+        content: `TOOL RESULT [mcp_call ${srv.name}/${toolName}]${result.isError ? " (ERROR)" : ""}:\n${result.contentText.slice(0, 8000)}\n\nContinue toward the user's goal.`,
       });
-      await runCloudAgentLoop();
+      await runAgentLoop();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "GitHub commit failed.");
+      setError(err instanceof Error ? err.message : "MCP tool call failed.");
     } finally {
-      setCommitting(false);
+      setExecBusy(false);
     }
   };
 
-  const handleRejectMutation = () => {
-    if (!pendingApproval) return;
-    const toolName = pendingApproval.call.tool;
-    setPendingApproval(null);
-    pushFeed("tool", `✕ User rejected ${toolName}`);
+  const handleRejectMcpCall = () => {
+    if (!pendingMcpCall) return;
+    const tName = String(pendingMcpCall.args.toolName ?? "mcp_call");
+    setPendingMcpCall(null);
+    pushFeed("tool", `✕ Rejected ${tName}`);
     historyRef.current.push({
       role: "user",
-      content: `TOOL RESULT [${toolName}]: User rejected this change. Ask what they prefer or propose an alternative.`,
+      content: `User rejected MCP tool "${tName}". Ask how they want to proceed or provide an alternative.`,
     });
-    void runCloudAgentLoop();
+    void runAgentLoop();
+  };
+
+  const handleCreateMcpKey = async () => {
+    if (!getIdToken || creatingKey) return;
+    setCreatingKey(true);
+    setError("");
+    try {
+      const tok = await getIdToken();
+      const res = await createMcpTokenApi(tok, keyLabel.trim() || "MCP Key");
+      setFreshToken(res.token);
+      setTokens((prev) => [res.summary, ...prev]);
+      setKeyLabel("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create MCP key.");
+    } finally {
+      setCreatingKey(false);
+    }
+  };
+
+  const handleRevokeMcpKey = async (id: string) => {
+    if (!getIdToken) return;
+    try {
+      const tok = await getIdToken();
+      await revokeMcpTokenApi(tok, id);
+      setTokens((prev) => prev.filter((t) => t.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not revoke key.");
+    }
   };
 
   return (
@@ -667,14 +409,13 @@ export default function CodeAgentWorkspace({
       <nav className="ycw-subnav" role="tablist">
         {(
           [
-            ["cli", ui.tabCli, <Terminal size={14} key="cli" />],
-            ["github", ui.tabGithub, <GitBranch size={14} key="gh" />],
+            ["agent", ui.tabAgent, <Sparkles size={14} key="ag" />],
             [
               "connectors",
               `${ui.tabConnectors}${connectedCount > 0 ? ` (${connectedCount})` : ""}`,
               <Puzzle size={14} key="conn" />,
             ],
-            ["vscode", ui.tabVscode, <Code2 size={14} key="vsc" />],
+            ["mcp_server", ui.tabMcpServer, <Server size={14} key="srv" />],
           ] as const
         ).map(([id, label, icon]) => (
           <button
@@ -705,17 +446,29 @@ export default function CodeAgentWorkspace({
         </div>
       )}
 
-      {/* SUBTAB 1: CLAUDE CODE TERMINAL CLI */}
-      {subTab === "cli" && (
-        <>
-          <div className="ycw-panel is-hero">
-            <div className="ycw-head-row">
-              <div>
-                <h2 style={{ margin: 0, fontSize: 16 }}>{ui.cliTitle}</h2>
-                <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--app-secondary)" }}>
-                  {ui.cliSub}
-                </p>
-              </div>
+      {subTab === "agent" && (
+        <div className="ycw-panel is-hero">
+          <div className="ycw-head-row">
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16 }}>{ui.heroTitle}</h2>
+              <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--app-secondary)" }}>
+                {ui.heroSub}
+              </p>
+            </div>
+            <div className="ych-row">
+              {feed.length > 0 && (
+                <button
+                  type="button"
+                  className="ych-btn"
+                  onClick={() => {
+                    setFeed([]);
+                    historyRef.current = [];
+                    setPendingMcpCall(null);
+                  }}
+                >
+                  <span>{ui.clearSession}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="ych-btn"
@@ -725,65 +478,263 @@ export default function CodeAgentWorkspace({
                 <span>{ui.openProviders}</span>
               </button>
             </div>
+          </div>
 
-            <div className="ych-row">
-              <button
-                type="button"
-                className="ych-btn is-primary"
-                disabled={pairBusy}
-                onClick={() => void handleGeneratePairing()}
-                data-testid="button-cli-generate-pair"
-              >
-                {pairBusy ? (
-                  <LoaderCircle className="loading-spinner" size={15} />
-                ) : (
-                  <Sparkles size={15} />
-                )}
-                <span>{pairBusy ? ui.generatingPair : ui.genPairBtn}</span>
-              </button>
-              {pairCode && (
-                <button
-                  type="button"
-                  className="ycw-pair-code"
-                  onClick={() => void copyText(pairCode.code)}
-                  title="Copy pairing code"
-                  data-testid="text-cli-pair-code"
-                >
-                  <span dir="ltr">{pairCode.code}</span>
-                  <Copy size={15} />
-                </button>
-              )}
+          <div className="ycw-grid-2">
+            <div className="ycw-field">
+              <label>{ui.modelLbl}</label>
+              <AppSelect
+                title={ui.modelLbl}
+                value={selectedModelKey}
+                placeholder={ui.noModels}
+                searchable={models.length >= 5}
+                disabled={models.length === 0}
+                dir={isRtl ? "rtl" : "ltr"}
+                valueDir="ltr"
+                options={models.map((m) => ({
+                  value: `${m.provider}|${m.keyId}|${m.modelName}`,
+                  label: m.modelName,
+                  subtitle: m.providerName,
+                  badge: m.recommendedForCode ? "★ Code" : m.providerName,
+                }))}
+                onChange={setSelectedModelKey}
+              />
             </div>
-            {pairCode && (
-              <small style={{ color: "var(--app-secondary)", fontSize: 12 }}>
-                {ui.pairExpires}
-              </small>
-            )}
 
             <div className="ycw-field">
-              <label>{ui.replitCmdLbl}</label>
+              <label>{ui.tabConnectors}</label>
+              <button
+                type="button"
+                className="ych-btn"
+                style={{ justifyContent: "space-between", width: "100%" }}
+                onClick={() => setSubTab("connectors")}
+              >
+                <span className="ych-row">
+                  <Puzzle size={14} />
+                  <span>
+                    {activeToolCount > 0
+                      ? ui.activeToolsBadge(activeToolCount)
+                      : ui.noToolsBadge}
+                  </span>
+                </span>
+                {activeToolCount > 0 && (
+                  <span className="ych-count-pill">{activeToolCount}</span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="ych-row">
+            <button
+              type="button"
+              className={`ych-btn${mode === "agent" ? " is-primary" : ""}`}
+              onClick={() => setMode("agent")}
+            >
+              <Play size={13} />
+              <span>{ui.modeAgent}</span>
+            </button>
+            <button
+              type="button"
+              className={`ych-btn${mode === "plan" ? " is-primary" : ""}`}
+              onClick={() => setMode("plan")}
+            >
+              <ShieldCheck size={13} />
+              <span>{ui.modePlan}</span>
+            </button>
+          </div>
+
+          {feed.length > 0 && (
+            <div className="ycw-thread" aria-live="polite">
+              {feed.map((item) => (
+                <div key={item.id} className={`ycw-msg is-${item.kind}`}>
+                  {item.kind === "assistant" ? (
+                    <>
+                      {item.modelName && (
+                        <small style={{ color: "var(--app-accent-text)" }} dir="ltr">
+                          YFactory Code · {item.modelName}
+                        </small>
+                      )}
+                      <ChatMarkdown
+                        content={item.text}
+                        copyLabel="Copy"
+                        copiedLabel="Copied"
+                      />
+                    </>
+                  ) : (
+                    <span dir="auto">{item.text}</span>
+                  )}
+                </div>
+              ))}
+              {running && (
+                <div className="ycw-msg is-tool">
+                  <LoaderCircle
+                    className="loading-spinner"
+                    size={13}
+                    style={{ verticalAlign: "middle", marginInlineEnd: 6 }}
+                  />
+                  {ui.thinking}
+                </div>
+              )}
+              <div ref={threadEndRef} />
+            </div>
+          )}
+
+          {pendingMcpCall && (
+            <div className="ycw-diff-card" data-testid="code-mcp-approval">
+              <div className="ycw-head-row">
+                <strong style={{ color: "#fde047", fontSize: 13 }} dir="ltr">
+                  MCP Tool: {String(pendingMcpCall.args.toolName ?? "")}
+                </strong>
+                <span className="ych-tag">{pendingMcpCall.reason}</span>
+              </div>
+              <pre className="ycw-diff-pre" dir="ltr">
+                {JSON.stringify(pendingMcpCall.args.arguments ?? {}, null, 2)}
+              </pre>
+              <div className="ych-row">
+                <button
+                  type="button"
+                  className="ych-btn is-primary"
+                  disabled={execBusy}
+                  onClick={() => void handleApproveMcpCall()}
+                >
+                  {execBusy ? (
+                    <LoaderCircle className="loading-spinner" size={14} />
+                  ) : (
+                    <Check size={14} />
+                  )}
+                  <span>{ui.approveTool}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ych-btn is-danger"
+                  disabled={execBusy}
+                  onClick={handleRejectMcpCall}
+                >
+                  <X size={14} />
+                  <span>{ui.rejectTool}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <form className="ycw-composer" onSubmit={handleSubmit}>
+            <textarea
+              className="ycw-textarea"
+              dir="auto"
+              placeholder={ui.promptPh}
+              value={draft}
+              onChange={(e) => setDraft(e.currentTarget.value)}
+              disabled={running || Boolean(pendingMcpCall)}
+              data-testid="input-code-agent-prompt"
+            />
+            <button
+              type="submit"
+              className="ych-btn is-primary"
+              style={{ minHeight: 46 }}
+              disabled={
+                running ||
+                Boolean(pendingMcpCall) ||
+                !draft.trim() ||
+                models.length === 0
+              }
+              data-testid="button-code-agent-send"
+            >
+              {running ? (
+                <LoaderCircle className="loading-spinner" size={15} />
+              ) : (
+                <Send size={15} />
+              )}
+              <span>{ui.send}</span>
+            </button>
+          </form>
+        </div>
+      )}
+
+      {subTab === "connectors" && (
+        <ConnectorsHubContent
+          locale={locale}
+          getIdToken={getIdToken}
+          embedded
+        />
+      )}
+
+      {subTab === "mcp_server" && (
+        <>
+          <div className="ycw-panel is-hero">
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16 }}>{ui.srvTitle}</h2>
+              <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--app-secondary)" }}>
+                {ui.srvSub}
+              </p>
+            </div>
+
+            <div className="ycw-field">
+              <label>{ui.endpointLbl}</label>
               <div className="ycw-code-box" dir="ltr">
-                <code>{replitLaunchCmd}</code>
+                <code>{mcpEndpointUrl}</code>
                 <button
                   type="button"
                   className="ych-btn"
                   style={{ minHeight: 30, padding: "0 9px" }}
-                  onClick={() => void copyText(replitLaunchCmd)}
+                  onClick={() => void copyText(mcpEndpointUrl)}
                 >
                   <Copy size={13} />
                 </button>
               </div>
             </div>
 
+            <div className="ych-row">
+              <input
+                className="ych-input"
+                style={{ flex: 1, minWidth: 160 }}
+                dir="auto"
+                maxLength={60}
+                placeholder={ui.newKeyLabelPh}
+                value={keyLabel}
+                onChange={(e) => setKeyLabel(e.currentTarget.value)}
+              />
+              <button
+                type="button"
+                className="ych-btn is-primary"
+                disabled={creatingKey}
+                onClick={() => void handleCreateMcpKey()}
+                data-testid="button-create-mcp-key"
+              >
+                {creatingKey ? (
+                  <LoaderCircle className="loading-spinner" size={14} />
+                ) : (
+                  <Plus size={14} />
+                )}
+                <span>{creatingKey ? ui.creatingKey : ui.createKeyBtn}</span>
+              </button>
+            </div>
+
+            {freshToken && (
+              <div className="ycw-field">
+                <label style={{ color: "#fde047" }}>{ui.copyKeyWarn}</label>
+                <div className="ycw-code-box" dir="ltr">
+                  <code>{freshToken}</code>
+                  <button
+                    type="button"
+                    className="ych-btn is-primary"
+                    style={{ minHeight: 30, padding: "0 10px" }}
+                    onClick={() => void copyText(freshToken)}
+                  >
+                    <Copy size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="ycw-field">
-              <label>{ui.anyCmdLbl}</label>
-              <div className="ycw-code-box" dir="ltr">
-                <code>{universalLaunchCmd}</code>
+              <label>{ui.configJsonLbl}</label>
+              <div className="ycw-code-box" dir="ltr" style={{ alignItems: "flex-start" }}>
+                <code style={{ flex: 1 }}>{mcpConfigJson}</code>
                 <button
                   type="button"
                   className="ych-btn"
                   style={{ minHeight: 30, padding: "0 9px" }}
-                  onClick={() => void copyText(universalLaunchCmd)}
+                  onClick={() => void copyText(mcpConfigJson)}
                 >
                   <Copy size={13} />
                 </button>
@@ -794,34 +745,34 @@ export default function CodeAgentWorkspace({
           <div className="ycw-panel">
             <div className="ycw-head-row">
               <strong style={{ fontSize: 14 }}>
-                {ui.sessionsTitle} ({sessions.length})
+                {ui.activeKeysTitle} ({tokens.length})
               </strong>
               <button
                 type="button"
                 className="ych-btn"
-                disabled={loadingSessions}
-                onClick={() => void loadCliAndModels()}
+                disabled={loadingTokens}
+                onClick={() => void loadData()}
               >
-                <RefreshCw size={13} className={loadingSessions ? "loading-spinner" : ""} />
+                <RefreshCw size={13} className={loadingTokens ? "loading-spinner" : ""} />
               </button>
             </div>
-            {sessions.length === 0 ? (
+            {tokens.length === 0 ? (
               <p style={{ margin: 0, fontSize: 12.5, color: "var(--app-secondary)" }}>
-                {ui.noSessions}
+                {ui.noKeys}
               </p>
             ) : (
-              sessions.map((s) => (
-                <div key={s.id} className="ycw-session-row">
+              tokens.map((tk) => (
+                <div key={tk.id} className="ycw-session-row">
                   <div>
-                    <strong dir="ltr">{s.workspaceName}</strong>
+                    <strong dir="auto">{tk.label}</strong>
                     <div style={{ fontSize: 11.5, color: "var(--app-secondary)" }} dir="ltr">
-                      {s.platform} · {new Date(s.lastSeenAt).toLocaleString(locale)}
+                      {tk.prefix}
                     </div>
                   </div>
                   <button
                     type="button"
                     className="ych-btn is-danger"
-                    onClick={() => void handleRevokeSession(s.id)}
+                    onClick={() => void handleRevokeMcpKey(tk.id)}
                   >
                     <Trash2 size={13} />
                     <span>{ui.revoke}</span>
@@ -831,284 +782,6 @@ export default function CodeAgentWorkspace({
             )}
           </div>
         </>
-      )}
-
-      {/* SUBTAB 2: CLOUD GITHUB CODING AGENT */}
-      {subTab === "github" && (
-        <div className="ycw-panel">
-          <div className="ycw-head-row">
-            <strong style={{ fontSize: 15 }}>{ui.ghTitle}</strong>
-            {feed.length > 0 && (
-              <button
-                type="button"
-                className="ych-btn"
-                onClick={() => {
-                  setFeed([]);
-                  historyRef.current = [];
-                  setPendingApproval(null);
-                }}
-              >
-                <span>{ui.clearChat}</span>
-              </button>
-            )}
-          </div>
-
-          {!connectors.github ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <p style={{ margin: 0, fontSize: 13, color: "var(--app-secondary)" }}>
-                {ui.ghNeedConnect}
-              </p>
-              <div>
-                <button
-                  type="button"
-                  className="ych-btn is-primary"
-                  onClick={() => setSubTab("connectors")}
-                >
-                  <GitBranch size={15} />
-                  <span>{ui.openConnBtn}</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="ycw-grid-2">
-                <div className="ycw-field">
-                  <label>{ui.repoLbl}</label>
-                  <AppSelect
-                    title={ui.repoLbl}
-                    value={selectedRepo}
-                    searchable
-                    disabled={loadingRepos || repos.length === 0}
-                    dir={isRtl ? "rtl" : "ltr"}
-                    valueDir="ltr"
-                    options={repos.map((r) => ({
-                      value: r.fullName,
-                      label: r.fullName,
-                      subtitle: r.description || r.defaultBranch,
-                      badge: r.private ? "Private" : "Public",
-                    }))}
-                    onChange={(val) => {
-                      setSelectedRepo(val);
-                      const found = repos.find((r) => r.fullName === val);
-                      if (found) setBranch(found.defaultBranch);
-                    }}
-                  />
-                </div>
-
-                <div className="ycw-field">
-                  <label>{ui.modelLbl}</label>
-                  <AppSelect
-                    title={ui.modelLbl}
-                    value={selectedModelKey}
-                    placeholder={ui.noModels}
-                    searchable={models.length >= 5}
-                    disabled={models.length === 0}
-                    dir={isRtl ? "rtl" : "ltr"}
-                    valueDir="ltr"
-                    options={models.map((m) => ({
-                      value: `${m.provider}|${m.keyId}|${m.modelName}`,
-                      label: m.modelName,
-                      subtitle: m.providerName,
-                      badge: m.recommendedForCode ? "★ Code" : m.providerName,
-                    }))}
-                    onChange={setSelectedModelKey}
-                  />
-                </div>
-              </div>
-
-              <div className="ych-row" style={{ justifyContent: "space-between" }}>
-                <div className="ych-row">
-                  <button
-                    type="button"
-                    className={`ych-btn${mode === "agent" ? " is-primary" : ""}`}
-                    onClick={() => setMode("agent")}
-                  >
-                    <Play size={13} />
-                    <span>{ui.modeAgent}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`ych-btn${mode === "plan" ? " is-primary" : ""}`}
-                    onClick={() => setMode("plan")}
-                  >
-                    <ShieldCheck size={13} />
-                    <span>{ui.modePlan}</span>
-                  </button>
-                </div>
-                <span className="ych-pill" dir="ltr">
-                  {loadingTree
-                    ? "Loading tree..."
-                    : `${branch} · ${tree.filter((e) => e.type === "blob").length} files`}
-                </span>
-              </div>
-
-              <label className="ych-row" style={{ fontSize: 12, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={usePrBranch}
-                  onChange={(e) => setUsePrBranch(e.currentTarget.checked)}
-                  style={{ accentColor: "var(--app-accent, #eab32e)" }}
-                />
-                <GitPullRequest size={14} />
-                <span>{ui.commitPrLabel}</span>
-              </label>
-
-              {feed.length > 0 && (
-                <div className="ycw-thread" aria-live="polite">
-                  {feed.map((item) => (
-                    <div key={item.id} className={`ycw-msg is-${item.kind}`}>
-                      {item.kind === "assistant" ? (
-                        <>
-                          {item.modelName && (
-                            <small style={{ color: "var(--app-accent-text)" }} dir="ltr">
-                              ⚡ YFactory Code · {item.modelName}
-                            </small>
-                          )}
-                          <ChatMarkdown
-                            content={item.text}
-                            copyLabel="Copy"
-                            copiedLabel="Copied"
-                          />
-                        </>
-                      ) : (
-                        <span dir="auto">{item.text}</span>
-                      )}
-                    </div>
-                  ))}
-                  {running && (
-                    <div className="ycw-msg is-tool">
-                      <LoaderCircle
-                        className="loading-spinner"
-                        size={13}
-                        style={{ verticalAlign: "middle", marginInlineEnd: 6 }}
-                      />
-                      {ui.thinking}
-                    </div>
-                  )}
-                  <div ref={threadEndRef} />
-                </div>
-              )}
-
-              {/* Visual Diff Approval Gate */}
-              {pendingApproval && (
-                <div className="ycw-diff-card" data-testid="github-diff-approval">
-                  <div className="ycw-head-row">
-                    <strong style={{ color: "#fde047", fontSize: 13 }} dir="ltr">
-                      {pendingApproval.call.tool}: {String(pendingApproval.call.args.path || "")}
-                    </strong>
-                    <span className="ych-pill">{pendingApproval.call.reason}</span>
-                  </div>
-                  <pre className="ycw-diff-pre" dir="ltr">
-                    {pendingApproval.oldPreview &&
-                      pendingApproval.oldPreview
-                        .split(/\r?\n/)
-                        .slice(0, 35)
-                        .map((l, i) => (
-                          <span key={`d${i}`} className="ycw-diff-del">
-                            - {l}
-                          </span>
-                        ))}
-                    {pendingApproval.newPreview &&
-                      pendingApproval.newPreview
-                        .split(/\r?\n/)
-                        .slice(0, 35)
-                        .map((l, i) => (
-                          <span key={`a${i}`} className="ycw-diff-add">
-                            + {l}
-                          </span>
-                        ))}
-                  </pre>
-                  <div className="ych-row">
-                    <button
-                      type="button"
-                      className="ych-btn is-primary"
-                      disabled={committing}
-                      onClick={() => void handleApproveMutation()}
-                      data-testid="button-github-approve-commit"
-                    >
-                      {committing ? (
-                        <LoaderCircle className="loading-spinner" size={14} />
-                      ) : (
-                        <Check size={14} />
-                      )}
-                      <span>{ui.approveCommit}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ych-btn is-danger"
-                      disabled={committing}
-                      onClick={handleRejectMutation}
-                    >
-                      <X size={14} />
-                      <span>{ui.rejectEdit}</span>
-                    </button>
-                    <a
-                      className="ych-btn"
-                      href={`https://github.com/${pendingApproval.repo}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <ExternalLink size={13} />
-                      <span>GitHub</span>
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              <form className="ycw-composer" onSubmit={handleSubmitPrompt}>
-                <textarea
-                  className="ycw-textarea"
-                  dir="auto"
-                  placeholder={ui.promptPh}
-                  value={draft}
-                  onChange={(e) => setDraft(e.currentTarget.value)}
-                  disabled={running || Boolean(pendingApproval)}
-                  data-testid="input-github-agent-prompt"
-                />
-                <button
-                  type="submit"
-                  className="ych-btn is-primary"
-                  style={{ minHeight: 46 }}
-                  disabled={
-                    running ||
-                    Boolean(pendingApproval) ||
-                    !draft.trim() ||
-                    !selectedRepo ||
-                    models.length === 0
-                  }
-                  data-testid="button-github-agent-send"
-                >
-                  {running ? (
-                    <LoaderCircle className="loading-spinner" size={15} />
-                  ) : (
-                    <Send size={15} />
-                  )}
-                  <span>{ui.send}</span>
-                </button>
-              </form>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* SUBTAB 3: DEV CONNECTORS */}
-      {subTab === "connectors" && (
-        <div className="ycw-panel">
-          <ConnectorsHubContent
-            locale={locale}
-            onOpenCodeTab={() => setSubTab("github")}
-          />
-        </div>
-      )}
-
-      {/* SUBTAB 4: CLASSIC VS CODE EXTENSION DASHBOARD */}
-      {subTab === "vscode" && (
-        <CodeIdeDashboard
-          locale={locale}
-          getIdToken={getIdToken}
-          onOpenProviderCenter={onOpenProviderCenter}
-          onOpenChat={onOpenChat}
-        />
       )}
     </section>
   );

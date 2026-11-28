@@ -1,528 +1,855 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  ArrowLeft,
+  BadgeCheck,
   CheckCircle2,
-  Cloud,
-  Database,
+  ChevronRight,
   ExternalLink,
-  GitBranch,
+  LayoutGrid,
   LoaderCircle,
-  Puzzle,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
   ShieldCheck,
-  Terminal,
-  Triangle,
-  Unlink,
-  X,
+  Trash2,
 } from "lucide-react";
 import { isRtlLanguage } from "@/lib/languages";
 import {
-  testCloudflareConnection,
-  testSupabaseConnection,
-  testVercelConnection,
-  useDevConnectors,
-  verifyGitHubToken,
-} from "@/lib/connectorsStore";
+  callMcpServerToolApi,
+  discoverMcpServerApi,
+  McpApiError,
+} from "@/lib/mcpApi";
+import {
+  buildServerCustomHeaders,
+  MCP_CONNECTOR_CATALOG,
+  useMcpConnectors,
+  type McpCatalogCategory,
+  type McpCatalogItem,
+  type StoredMcpServer,
+} from "@/lib/mcpStore";
 import "./connectors-hub.css";
 
 type ConnectorsHubModalProps = {
   open: boolean;
   locale: string;
+  getIdToken?: () => Promise<string>;
   onClose: () => void;
   onOpenCodeTab?: () => void;
 };
 
-const IDE_BRIDGES = [
-  { name: "Replit Shell", mode: "yfactory-code.mjs CLI" },
-  { name: "VS Code", mode: "Extension + CLI" },
-  { name: "Cursor", mode: ".vsix + CLI" },
-  { name: "Windsurf", mode: ".vsix + CLI" },
-  { name: "GitHub Codespaces", mode: "CLI + Extension" },
-  { name: "JetBrains IDEs", mode: "Terminal CLI" },
-  { name: "Termux (Android)", mode: "Zero-Dep Node CLI" },
-  { name: "Firebase Studio", mode: ".vsix + CLI" },
+type ViewState =
+  | { kind: "home" }
+  | { kind: "browse" }
+  | { kind: "detail"; catalogItem?: McpCatalogItem; serverId?: string }
+  | { kind: "custom" };
+
+const CATEGORIES: ReadonlyArray<McpCatalogCategory> = [
+  "all",
+  "dev",
+  "productivity",
+  "communication",
+  "media",
 ];
 
 function getCopy(lang: string) {
   if (lang.startsWith("ar")) {
     return {
-      title: "مركز الموصّلات وبيئات التطوير (Connectors Hub)",
-      subtitle:
-        "اربط GitHub وVercel وCloudflare وSupabase وبيئات البرمجة مباشرةً بحسابك. تُحفظ مفاتيح الربط محلياً على جهازك فقط بدون أي عبء على خوادم YFactory.",
+      titleMain: "الموصّلات",
+      titleBrowse: "تصفّح الموصّلات",
+      titleCustom: "خادم MCP مخصّص",
+      suggTitle: "اقتراحات الموصّلات",
+      suggDesc: "سيساعدك YFactory في العثور على الموصّلات الرسمية المتاحة في دليلك.",
+      connectAction: "اتصال",
+      browseAll: "تصفّح دليل الموصّلات",
+      addCustom: "إضافة خادم MCP مخصّص",
+      searchPh: "البحث في الموصّلات...",
+      interactive: "تفاعلي",
+      mcpUrlLbl: "رابط خادم MCP (HTTPS)",
+      mcpUrlPh: "https://example.com/mcp",
+      nameLbl: "اسم الموصّل",
+      namePh: "مثلاً: خادم شركتي أو أداة مخصّصة",
+      tokenLbl: "توكن التفويض / API Key (اختياري — يُحفظ على جهازك فقط)",
+      tokenPh: "ألصق التوكن إن تطلّبه الخادم...",
+      headerNameLbl: "ترويسة إضافية اختيارية (Header)",
+      headerValLbl: "قيمة الترويسة",
+      connectDiscover: "اتصال واكتشاف الأدوات (MCP)",
+      connecting: "جارٍ الاتصال واكتشاف الأدوات...",
+      refreshTools: "تحديث الأدوات",
+      disconnect: "حذف الموصّل",
+      getToken: "الحصول على توكن",
       privacyNote:
-        "ملكية ومسؤولية مباشرة: جميع اتصالات GitHub وVercel وCloudflare وSupabase تتم مباشرةً من متصفحك إلى حساباتك ولا تُخزَّن على خوادم YFactory.",
-      injectChat: "تضمين حالة الموصّلات المتصلة في سياق الشات تلقائياً",
-      connected: "متصل",
-      notConnected: "غير متصل",
-      connectBtn: "فحص وربط",
-      disconnect: "فصل",
-      openCodeAgent: "فتح وكيل GitHub وCLI في تبويب البرمجة",
-      ghTokenPh: "ألصق GitHub Personal Access Token (ghp_... أو github_pat_...)",
-      ghHelp: "إنشاء توكن GitHub (صلاحية repo)",
-      vcTokenPh: "ألصق Vercel API Token...",
-      vcTeamPh: "Team ID (اختياري)...",
-      cfTokenPh: "ألصق Cloudflare API Token...",
-      sbUrlPh: "https://your-ref.supabase.co",
-      sbKeyPh: "ألصق Supabase Anon / Publishable Key...",
-      idesTitle: "بيئات التطوير والطرفيات المدعومة (عبر YFactory Code CLI و.vsix)",
+        "تُحفظ روابط وتوكنات MCP محلياً على جهازك فقط؛ يقوم خادم YFactory بتمرير طلبات JSON-RPC لحظياً دون تخزين أي مفاتيح.",
+      toolsTitle: (n: number) => `الأدوات المكتشَفة (${n})`,
+      testTool: "اختبار",
+      connectedOk: (n: number) => `تم الاتصال بنجاح واكتشاف ${n} أداة عبر MCP!`,
+      emptySearch: "لا توجد موصّلات مطابقة للبحث.",
+      enabledLbl: "تفعيل هذا الموصّل في الدردشة والبرمجة",
+      signInReq: "يرجى تسجيل الدخول لاختبار اتصال MCP.",
+      categories: {
+        all: "الكل",
+        dev: "التطوير والبرمجة",
+        productivity: "الإنتاجية والملفات",
+        communication: "التواصل",
+        media: "التصميم والوسائط",
+      } as Record<McpCatalogCategory, string>,
     };
   }
   return {
-    title: "Dev Connectors Hub",
-    subtitle:
-      "Connect GitHub, Vercel, Cloudflare, Supabase, and IDEs directly to your account. Tokens stay locally on your device with zero server load.",
+    titleMain: "Connectors",
+    titleBrowse: "Browse Connectors",
+    titleCustom: "Custom MCP Server",
+    suggTitle: "Connector suggestions",
+    suggDesc: "YFactory will help you find official connectors available in your catalog.",
+    connectAction: "Connect",
+    browseAll: "Browse connector catalog",
+    addCustom: "Add custom MCP server",
+    searchPh: "Search connectors...",
+    interactive: "Interactive",
+    mcpUrlLbl: "MCP Server URL (HTTPS)",
+    mcpUrlPh: "https://example.com/mcp",
+    nameLbl: "Connector Name",
+    namePh: "e.g. My Workspace MCP",
+    tokenLbl: "Authorization Token / API Key (optional — stored on your device only)",
+    tokenPh: "Paste Bearer token if required...",
+    headerNameLbl: "Optional Custom Header",
+    headerValLbl: "Header Value",
+    connectDiscover: "Connect & Discover Tools (MCP)",
+    connecting: "Connecting & discovering tools...",
+    refreshTools: "Refresh Tools",
+    disconnect: "Remove Connector",
+    getToken: "Get Token",
     privacyNote:
-      "Direct User Ownership: Connections to GitHub, Vercel, Cloudflare, and Supabase run straight from your browser to your accounts and are never stored on YFactory servers.",
-    injectChat: "Include connected environments in Chat AI context automatically",
-    connected: "Connected",
-    notConnected: "Not Connected",
-    connectBtn: "Verify & Connect",
-    disconnect: "Disconnect",
-    openCodeAgent: "Open GitHub & CLI Agent in Code Tab",
-    ghTokenPh: "Paste GitHub Personal Access Token (ghp_... or github_pat_...)",
-    ghHelp: "Create GitHub Token (repo scope)",
-    vcTokenPh: "Paste Vercel API Token...",
-    vcTeamPh: "Team ID (optional)...",
-    cfTokenPh: "Paste Cloudflare API Token...",
-    sbUrlPh: "https://your-ref.supabase.co",
-    sbKeyPh: "Paste Supabase Anon / Publishable Key...",
-    idesTitle: "Supported IDEs & Terminals (via YFactory Code CLI & .vsix)",
+      "Your MCP URLs and tokens stay locally on your device. YFactory proxies JSON-RPC calls statelessly without storing any credentials.",
+    toolsTitle: (n: number) => `Discovered Tools (${n})`,
+    testTool: "Test",
+    connectedOk: (n: number) => `Connected via MCP — discovered ${n} tool(s)!`,
+    emptySearch: "No connectors match your search.",
+    enabledLbl: "Enable this connector in Chat & Code",
+    signInReq: "Sign in to test MCP connections.",
+    categories: {
+      all: "All",
+      dev: "Development",
+      productivity: "Productivity",
+      communication: "Communication",
+      media: "Design & Media",
+    } as Record<McpCatalogCategory, string>,
   };
 }
 
 export function ConnectorsHubContent({
   locale,
-  onOpenCodeTab,
+  getIdToken,
+  onClose,
+  embedded = false,
 }: {
   locale: string;
-  onOpenCodeTab?: () => void;
+  getIdToken?: () => Promise<string>;
+  onClose?: () => void;
+  embedded?: boolean;
 }) {
+  const isRtl = isRtlLanguage(locale);
+  const isAr = locale.startsWith("ar");
   const ui = getCopy(locale);
-  const { state, update } = useDevConnectors();
+  const {
+    state,
+    setSuggestionsEnabled,
+    upsertServer,
+    removeServer,
+    toggleServerEnabled,
+    toggleToolEnabled,
+  } = useMcpConnectors();
 
-  const [ghToken, setGhToken] = useState("");
-  const [vcToken, setVcToken] = useState("");
-  const [vcTeam, setVcTeam] = useState("");
-  const [cfToken, setCfToken] = useState("");
-  const [sbUrl, setSbUrl] = useState("");
-  const [sbKey, setSbKey] = useState("");
+  const [view, setView] = useState<ViewState>({ kind: "home" });
+  const [searchQ, setSearchQ] = useState("");
+  const [category, setCategory] = useState<McpCatalogCategory>("all");
 
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [formName, setFormName] = useState("");
+  const [formUrl, setFormUrl] = useState("");
+  const [formToken, setFormToken] = useState("");
+  const [formHeaderName, setFormHeaderName] = useState("");
+  const [formHeaderVal, setFormHeaderVal] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [testingTool, setTestingTool] = useState<string | null>(null);
+  const [testOutput, setTestOutput] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const connectGitHub = async () => {
-    if (!ghToken.trim() || busyId) return;
-    setBusyId("github");
+  const openDetailForCatalog = (item: McpCatalogItem) => {
+    const existing = state.servers.find((s) => s.catalogId === item.id);
+    setFormName(existing?.name ?? item.name);
+    setFormUrl(existing?.url ?? item.defaultUrl);
+    setFormToken(existing?.authToken ?? "");
+    setFormHeaderName(existing?.customHeaderName ?? "");
+    setFormHeaderVal(existing?.customHeaderValue ?? "");
     setError("");
     setNotice("");
-    try {
-      const info = await verifyGitHubToken(ghToken.trim());
-      update((cur) => ({
-        ...cur,
-        github: {
-          token: ghToken.trim(),
-          username: info.username,
-          selectedRepo: cur.github?.selectedRepo || "",
-          selectedBranch: cur.github?.selectedBranch || "main",
-          connectedAt: Date.now(),
-        },
-      }));
-      setGhToken("");
-      setNotice(`GitHub connected as @${info.username}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "GitHub connection failed.");
-    } finally {
-      setBusyId(null);
-    }
+    setTestOutput("");
+    setView({ kind: "detail", catalogItem: item, serverId: existing?.id });
   };
 
-  const connectVercel = async () => {
-    if (!vcToken.trim() || busyId) return;
-    setBusyId("vercel");
+  const openDetailForServer = (srv: StoredMcpServer) => {
+    const catalogItem = srv.catalogId
+      ? MCP_CONNECTOR_CATALOG.find((c) => c.id === srv.catalogId)
+      : undefined;
+    setFormName(srv.name);
+    setFormUrl(srv.url);
+    setFormToken(srv.authToken);
+    setFormHeaderName(srv.customHeaderName ?? "");
+    setFormHeaderVal(srv.customHeaderValue ?? "");
     setError("");
     setNotice("");
-    try {
-      const info = await testVercelConnection(vcToken.trim(), vcTeam.trim());
-      update((cur) => ({
-        ...cur,
-        vercel: {
-          token: vcToken.trim(),
-          teamId: vcTeam.trim(),
-          accountLabel: info.accountLabel,
-          lastSummary: info.summary,
-          connectedAt: Date.now(),
-        },
-      }));
-      setVcToken("");
-      setNotice(`Vercel: ${info.summary}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Vercel connection failed.");
-    } finally {
-      setBusyId(null);
-    }
+    setTestOutput("");
+    setView({ kind: "detail", catalogItem, serverId: srv.id });
   };
 
-  const connectCloudflare = async () => {
-    if (!cfToken.trim() || busyId) return;
-    setBusyId("cloudflare");
+  const openCustomForm = () => {
+    setFormName("");
+    setFormUrl("");
+    setFormToken("");
+    setFormHeaderName("");
+    setFormHeaderVal("");
     setError("");
     setNotice("");
+    setTestOutput("");
+    setView({ kind: "custom" });
+  };
+
+  const activeServer: StoredMcpServer | null = useMemo(() => {
+    if (view.kind !== "detail") return null;
+    if (view.serverId) {
+      return state.servers.find((s) => s.id === view.serverId) ?? null;
+    }
+    if (view.catalogItem) {
+      return state.servers.find((s) => s.catalogId === view.catalogItem!.id) ?? null;
+    }
+    return null;
+  }, [view, state.servers]);
+
+  const quickSuggestions = useMemo(() => {
+    const savedCatalogIds = new Set(
+      state.servers.map((s) => s.catalogId).filter(Boolean),
+    );
+    return MCP_CONNECTOR_CATALOG.filter((c) => !savedCatalogIds.has(c.id)).slice(0, 3);
+  }, [state.servers]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = searchQ.trim().toLowerCase();
+    return MCP_CONNECTOR_CATALOG.filter((item) => {
+      if (category !== "all" && item.category !== category) return false;
+      if (!q) return true;
+      const hay = `${item.name} ${item.descriptionEn} ${item.descriptionAr}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [category, searchQ]);
+
+  const handleConnectDiscover = async () => {
+    if (busy) return;
+    if (!getIdToken) {
+      setError(ui.signInReq);
+      return;
+    }
+    const cleanUrl = formUrl.trim();
+    const cleanName = formName.trim() || "MCP Server";
+    if (!cleanUrl) {
+      setError(isAr ? "أدخل رابط خادم MCP بصيغة HTTPS." : "Enter an HTTPS MCP server URL.");
+      return;
+    }
+
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setTestOutput("");
     try {
-      const info = await testCloudflareConnection(cfToken.trim());
-      update((cur) => ({
-        ...cur,
-        cloudflare: {
-          token: cfToken.trim(),
-          accountId: "",
-          accountLabel: info.accountLabel,
-          lastSummary: info.summary,
-          connectedAt: Date.now(),
-        },
-      }));
-      setCfToken("");
-      setNotice(info.summary);
+      const tok = await getIdToken();
+      const customHeaders =
+        formHeaderName.trim() && formHeaderVal.trim()
+          ? { [formHeaderName.trim()]: formHeaderVal.trim() }
+          : undefined;
+
+      const discovery = await discoverMcpServerApi(tok, {
+        url: cleanUrl,
+        authToken: formToken.trim() || undefined,
+        customHeaders,
+      });
+
+      const catItem = view.kind === "detail" ? view.catalogItem : undefined;
+      const id =
+        activeServer?.id ??
+        (catItem ? `mcp_${catItem.id}` : `mcp_custom_${Date.now().toString(36)}`);
+
+      const nextServer: StoredMcpServer = {
+        id,
+        catalogId: catItem?.id ?? activeServer?.catalogId,
+        name: cleanName,
+        url: cleanUrl,
+        authToken: formToken.trim(),
+        customHeaderName: formHeaderName.trim() || undefined,
+        customHeaderValue: formHeaderVal.trim() || undefined,
+        iconBg: catItem?.iconBg ?? activeServer?.iconBg ?? "#27272a",
+        iconColor: catItem?.iconColor ?? activeServer?.iconColor ?? "#fde047",
+        iconText:
+          catItem?.iconText ??
+          activeServer?.iconText ??
+          cleanName.slice(0, 2).toUpperCase(),
+        verified: Boolean(catItem?.verified ?? activeServer?.verified),
+        enabled: true,
+        connected: true,
+        protocolVersion: discovery.protocolVersion,
+        serverName: discovery.serverName,
+        serverVersion: discovery.serverVersion,
+        tools: discovery.tools,
+        disabledTools: activeServer?.disabledTools ?? [],
+        lastConnectedAt: Date.now(),
+      };
+
+      upsertServer(nextServer);
+      setNotice(ui.connectedOk(discovery.tools.length));
+      setView({ kind: "detail", catalogItem: catItem, serverId: nextServer.id });
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Cloudflare connection failed.",
+        err instanceof McpApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "MCP connection failed.",
       );
     } finally {
-      setBusyId(null);
+      setBusy(false);
     }
   };
 
-  const connectSupabase = async () => {
-    if (!sbUrl.trim() || !sbKey.trim() || busyId) return;
-    setBusyId("supabase");
+  const handleTestTool = async (srv: StoredMcpServer, toolName: string) => {
+    if (!getIdToken || testingTool) return;
+    setTestingTool(toolName);
+    setError("");
+    setTestOutput("");
+    try {
+      const tok = await getIdToken();
+      const res = await callMcpServerToolApi(tok, {
+        url: srv.url,
+        authToken: srv.authToken || undefined,
+        customHeaders: buildServerCustomHeaders(srv),
+        toolName,
+        arguments: {},
+      });
+      setTestOutput(
+        `[${toolName}]${res.isError ? " (error)" : ""}:\n${res.contentText.slice(0, 800)}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Tool test failed.");
+    } finally {
+      setTestingTool(null);
+    }
+  };
+
+  const headerTitle =
+    view.kind === "home"
+      ? ui.titleMain
+      : view.kind === "browse"
+        ? ui.titleBrowse
+        : view.kind === "custom"
+          ? ui.titleCustom
+          : formName || ui.titleMain;
+
+  const handleBack = () => {
     setError("");
     setNotice("");
-    try {
-      const info = await testSupabaseConnection(sbUrl.trim(), sbKey.trim());
-      update((cur) => ({
-        ...cur,
-        supabase: {
-          projectUrl: sbUrl.trim().replace(/\/+$/, ""),
-          apiKey: sbKey.trim(),
-          projectLabel: info.projectLabel,
-          lastSummary: info.summary,
-          connectedAt: Date.now(),
-        },
-      }));
-      setSbKey("");
-      setNotice(info.summary);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Supabase connection failed.",
-      );
-    } finally {
-      setBusyId(null);
-    }
+    setTestOutput("");
+    if (view.kind === "home") onClose?.();
+    else setView({ kind: "home" });
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div className="ych-banner">
-        <div className="ych-row" style={{ alignItems: "flex-start" }}>
-          <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-          <span>{ui.privacyNote}</span>
-        </div>
-        <label className="ych-row" style={{ cursor: "pointer", fontWeight: 600 }}>
-          <input
-            type="checkbox"
-            checked={state.injectInChat}
-            onChange={(e) =>
-              update((cur) => ({ ...cur, injectInChat: e.currentTarget.checked }))
-            }
-            style={{ accentColor: "var(--app-accent, #eab32e)" }}
-          />
-          <span>{ui.injectChat}</span>
-        </label>
-      </div>
+    <div className={embedded ? "ych-embed" : undefined} dir={isRtl ? "rtl" : "ltr"}>
+      {!embedded && <div className="ych-grabber" aria-hidden="true" />}
 
-      {error && (
-        <div className="ysh-alert" role="alert">
-          <AlertCircle size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="ysh-ok" role="status">
-          <CheckCircle2 size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
-          {notice}
-        </div>
-      )}
+      <header className="ych-topbar">
+        <button
+          type="button"
+          className="ych-icon-btn"
+          onClick={handleBack}
+          aria-label="Back"
+          style={{
+            visibility: embedded && view.kind === "home" ? "hidden" : "visible",
+          }}
+          data-testid="button-connectors-back"
+        >
+          <ArrowLeft size={20} style={{ transform: isRtl ? "scaleX(-1)" : undefined }} />
+        </button>
 
-      {/* 1. GitHub */}
-      <article className={`ych-card${state.github ? " is-connected" : ""}`}>
-        <div className="ych-card-top">
-          <span className="ych-card-title">
-            <GitBranch size={17} />
-            <span>GitHub (Repos, Diff, Commit & PR)</span>
-          </span>
-          <span className={`ych-pill${state.github ? " is-ok" : ""}`}>
-            {state.github
-              ? `${ui.connected} · @${state.github.username}`
-              : ui.notConnected}
-          </span>
-        </div>
+        <h2>{headerTitle}</h2>
 
-        {state.github ? (
-          <div className="ych-row">
-            {onOpenCodeTab && (
+        {view.kind === "home" ? (
+          <button
+            type="button"
+            className="ych-icon-btn"
+            onClick={() => setView({ kind: "browse" })}
+            aria-label={ui.titleBrowse}
+            title={ui.titleBrowse}
+            data-testid="button-connectors-browse"
+          >
+            <Plus size={21} />
+          </button>
+        ) : view.kind === "browse" ? (
+          <button
+            type="button"
+            className="ych-icon-btn"
+            onClick={openCustomForm}
+            aria-label={ui.addCustom}
+            title={ui.addCustom}
+            data-testid="button-connectors-add-custom"
+          >
+            <Plus size={21} />
+          </button>
+        ) : (
+          <span />
+        )}
+      </header>
+
+      <div className="ych-body">
+        {error && (
+          <div className="ych-alert" role="alert">
+            <AlertCircle size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="ych-ok" role="status">
+            <CheckCircle2 size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
+            {notice}
+          </div>
+        )}
+
+        {view.kind === "home" && (
+          <>
+            <div className="ych-toggle-card">
+              <span className="ych-toggle-icon" aria-hidden="true">
+                <LayoutGrid size={21} />
+              </span>
+              <div className="ych-toggle-copy">
+                <strong>{ui.suggTitle}</strong>
+                <p>{ui.suggDesc}</p>
+              </div>
               <button
                 type="button"
-                className="ych-btn is-primary"
-                onClick={onOpenCodeTab}
+                role="switch"
+                aria-checked={state.suggestionsEnabled}
+                className={`ych-switch${state.suggestionsEnabled ? " is-on" : ""}`}
+                onClick={() => setSuggestionsEnabled(!state.suggestionsEnabled)}
+                data-testid="switch-connector-suggestions"
               >
-                <Terminal size={14} />
-                <span>{ui.openCodeAgent}</span>
+                <span className="ych-switch-knob" />
               </button>
-            )}
-            <button
-              type="button"
-              className="ych-btn is-danger"
-              onClick={() => update((c) => ({ ...c, github: null }))}
-            >
-              <Unlink size={14} />
-              <span>{ui.disconnect}</span>
-            </button>
-          </div>
-        ) : (
-          <>
-            <input
-              className="ych-input"
-              type="password"
-              dir="ltr"
-              placeholder={ui.ghTokenPh}
-              value={ghToken}
-              onChange={(e) => setGhToken(e.currentTarget.value)}
-              data-testid="input-connector-github-token"
-            />
+            </div>
+
+            <div className="ych-group">
+              {state.servers.map((srv) => {
+                const activeTools = Math.max(
+                  0,
+                  srv.tools.length - srv.disabledTools.length,
+                );
+                return (
+                  <button
+                    key={srv.id}
+                    type="button"
+                    className="ych-row-item"
+                    onClick={() => openDetailForServer(srv)}
+                    data-testid={`connector-row-${srv.id}`}
+                  >
+                    <span
+                      className="ych-app-icon"
+                      style={{ background: srv.iconBg, color: srv.iconColor }}
+                    >
+                      {srv.iconText}
+                    </span>
+                    <div className="ych-row-main">
+                      <span className="ych-row-title-line">
+                        <span className="ych-row-title">{srv.name}</span>
+                        {srv.verified && (
+                          <BadgeCheck size={14} color="#a1a1aa" aria-hidden="true" />
+                        )}
+                      </span>
+                    </div>
+                    {srv.connected ? (
+                      <span className="ych-count-pill">{activeTools}</span>
+                    ) : (
+                      <span className="ych-connect-action">
+                        <span>{ui.connectAction}</span>
+                        <ExternalLink size={14} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {quickSuggestions.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="ych-row-item"
+                  onClick={() => openDetailForCatalog(item)}
+                  data-testid={`connector-quick-${item.id}`}
+                >
+                  <span
+                    className="ych-app-icon"
+                    style={{ background: item.iconBg, color: item.iconColor }}
+                  >
+                    {item.iconText}
+                  </span>
+                  <div className="ych-row-main">
+                    <span className="ych-row-title">{item.name}</span>
+                  </div>
+                  <span className="ych-connect-action">
+                    <span>{ui.connectAction}</span>
+                    <ExternalLink size={14} />
+                  </span>
+                </button>
+              ))}
+            </div>
+
             <div className="ych-row">
               <button
                 type="button"
                 className="ych-btn is-primary"
-                disabled={busyId !== null || !ghToken.trim()}
-                onClick={() => void connectGitHub()}
-                data-testid="button-connector-github-connect"
+                style={{ flex: 1 }}
+                onClick={() => setView({ kind: "browse" })}
+                data-testid="button-open-catalog"
               >
-                {busyId === "github" && (
-                  <LoaderCircle className="loading-spinner" size={14} />
-                )}
-                <span>{ui.connectBtn}</span>
+                <Search size={15} />
+                <span>{ui.browseAll}</span>
               </button>
-              <a
+              <button
+                type="button"
                 className="ych-btn"
-                href="https://github.com/settings/tokens/new?scopes=repo&description=YFactory-Code"
-                target="_blank"
-                rel="noopener noreferrer"
+                onClick={openCustomForm}
+                data-testid="button-open-custom-mcp"
               >
-                <span>{ui.ghHelp}</span>
-                <ExternalLink size={12} />
-              </a>
-            </div>
-          </>
-        )}
-      </article>
-
-      {/* 2. Vercel */}
-      <article className={`ych-card${state.vercel ? " is-connected" : ""}`}>
-        <div className="ych-card-top">
-          <span className="ych-card-title">
-            <Triangle size={16} />
-            <span>Vercel (Projects & Deployments)</span>
-          </span>
-          <span className={`ych-pill${state.vercel ? " is-ok" : ""}`}>
-            {state.vercel
-              ? `${ui.connected} · ${state.vercel.accountLabel}`
-              : ui.notConnected}
-          </span>
-        </div>
-
-        {state.vercel ? (
-          <>
-            <small style={{ color: "var(--app-secondary)", fontSize: 12 }}>
-              {state.vercel.lastSummary}
-            </small>
-            <div className="ych-row">
-              <button
-                type="button"
-                className="ych-btn is-danger"
-                onClick={() => update((c) => ({ ...c, vercel: null }))}
-              >
-                <Unlink size={14} />
-                <span>{ui.disconnect}</span>
+                <Plus size={15} />
+                <span>{ui.addCustom}</span>
               </button>
             </div>
           </>
-        ) : (
+        )}
+
+        {view.kind === "browse" && (
           <>
-            <input
-              className="ych-input"
-              type="password"
-              dir="ltr"
-              placeholder={ui.vcTokenPh}
-              value={vcToken}
-              onChange={(e) => setVcToken(e.currentTarget.value)}
-            />
-            <input
-              className="ych-input"
-              type="text"
-              dir="ltr"
-              placeholder={ui.vcTeamPh}
-              value={vcTeam}
-              onChange={(e) => setVcTeam(e.currentTarget.value)}
-            />
-            <div className="ych-row">
-              <button
-                type="button"
-                className="ych-btn is-primary"
-                disabled={busyId !== null || !vcToken.trim()}
-                onClick={() => void connectVercel()}
-              >
-                {busyId === "vercel" && (
-                  <LoaderCircle className="loading-spinner" size={14} />
+            <label className="ych-search-box">
+              <Search size={17} aria-hidden="true" />
+              <input
+                type="search"
+                dir="auto"
+                placeholder={ui.searchPh}
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.currentTarget.value)}
+                data-testid="input-search-connectors"
+              />
+            </label>
+
+            <nav className="ych-cat-strip" role="tablist">
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  role="tab"
+                  aria-selected={category === cat}
+                  className={`ych-cat-pill${category === cat ? " is-active" : ""}`}
+                  onClick={() => setCategory(cat)}
+                >
+                  {ui.categories[cat]}
+                </button>
+              ))}
+            </nav>
+
+            {filteredCatalog.length === 0 ? (
+              <div className="ych-note" style={{ textAlign: "center", padding: 20 }}>
+                {ui.emptySearch}
+              </div>
+            ) : (
+              <div className="ych-group">
+                {filteredCatalog.map((item) => {
+                  const linked = state.servers.find((s) => s.catalogId === item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="ych-row-item"
+                      onClick={() => openDetailForCatalog(item)}
+                      data-testid={`catalog-item-${item.id}`}
+                    >
+                      <span
+                        className="ych-app-icon"
+                        style={{ background: item.iconBg, color: item.iconColor }}
+                      >
+                        {item.iconText}
+                      </span>
+                      <div className="ych-row-main">
+                        <span className="ych-row-title-line">
+                          <span className="ych-row-title">{item.name}</span>
+                          {item.verified && (
+                            <BadgeCheck size={14} color="#a1a1aa" aria-hidden="true" />
+                          )}
+                          {item.interactive && (
+                            <span className="ych-tag">{ui.interactive}</span>
+                          )}
+                        </span>
+                        <span className="ych-row-desc">
+                          {isAr ? item.descriptionAr : item.descriptionEn}
+                        </span>
+                      </div>
+                      {linked?.connected ? (
+                        <span className="ych-count-pill">
+                          {Math.max(0, linked.tools.length - linked.disabledTools.length)}
+                        </span>
+                      ) : (
+                        <ChevronRight
+                          size={17}
+                          color="#71717a"
+                          style={{ transform: isRtl ? "scaleX(-1)" : undefined }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        {(view.kind === "detail" || view.kind === "custom") && (
+          <>
+            <div className="ych-note">
+              <ShieldCheck size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
+              {ui.privacyNote}
+            </div>
+
+            <div className="ych-form-card">
+              <div className="ych-field">
+                <label htmlFor="mcp-name">{ui.nameLbl}</label>
+                <input
+                  id="mcp-name"
+                  className="ych-input"
+                  dir="auto"
+                  placeholder={ui.namePh}
+                  value={formName}
+                  onChange={(e) => setFormName(e.currentTarget.value)}
+                />
+              </div>
+
+              <div className="ych-field">
+                <label htmlFor="mcp-url">{ui.mcpUrlLbl}</label>
+                <input
+                  id="mcp-url"
+                  className="ych-input"
+                  type="url"
+                  dir="ltr"
+                  placeholder={ui.mcpUrlPh}
+                  value={formUrl}
+                  onChange={(e) => setFormUrl(e.currentTarget.value)}
+                  data-testid="input-mcp-url"
+                />
+              </div>
+
+              <div className="ych-field">
+                <label htmlFor="mcp-token">{ui.tokenLbl}</label>
+                <input
+                  id="mcp-token"
+                  className="ych-input"
+                  type="password"
+                  dir="ltr"
+                  placeholder={
+                    view.kind === "detail" && view.catalogItem
+                      ? isAr
+                        ? view.catalogItem.tokenHintAr
+                        : view.catalogItem.tokenHintEn
+                      : ui.tokenPh
+                  }
+                  value={formToken}
+                  onChange={(e) => setFormToken(e.currentTarget.value)}
+                  data-testid="input-mcp-token"
+                />
+              </div>
+
+              <div className="ych-row">
+                <div className="ych-field" style={{ flex: 1, minWidth: 130 }}>
+                  <label htmlFor="mcp-hname">{ui.headerNameLbl}</label>
+                  <input
+                    id="mcp-hname"
+                    className="ych-input"
+                    dir="ltr"
+                    placeholder="X-API-Key"
+                    value={formHeaderName}
+                    onChange={(e) => setFormHeaderName(e.currentTarget.value)}
+                  />
+                </div>
+                <div className="ych-field" style={{ flex: 1, minWidth: 130 }}>
+                  <label htmlFor="mcp-hval">{ui.headerValLbl}</label>
+                  <input
+                    id="mcp-hval"
+                    className="ych-input"
+                    type="password"
+                    dir="ltr"
+                    placeholder="..."
+                    value={formHeaderVal}
+                    onChange={(e) => setFormHeaderVal(e.currentTarget.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="ych-row">
+                <button
+                  type="button"
+                  className="ych-btn is-primary"
+                  style={{ flex: 1 }}
+                  disabled={busy || !formUrl.trim()}
+                  onClick={() => void handleConnectDiscover()}
+                  data-testid="button-mcp-connect"
+                >
+                  {busy ? (
+                    <LoaderCircle className="loading-spinner" size={15} />
+                  ) : activeServer?.connected ? (
+                    <RefreshCw size={15} />
+                  ) : (
+                    <Plus size={15} />
+                  )}
+                  <span>
+                    {busy
+                      ? ui.connecting
+                      : activeServer?.connected
+                        ? ui.refreshTools
+                        : ui.connectDiscover}
+                  </span>
+                </button>
+
+                {view.kind === "detail" && view.catalogItem?.docsUrl && (
+                  <a
+                    className="ych-btn"
+                    href={view.catalogItem.docsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <span>{ui.getToken}</span>
+                    <ExternalLink size={13} />
+                  </a>
                 )}
-                <span>{ui.connectBtn}</span>
-              </button>
+              </div>
             </div>
-          </>
-        )}
-      </article>
 
-      {/* 3. Cloudflare */}
-      <article className={`ych-card${state.cloudflare ? " is-connected" : ""}`}>
-        <div className="ych-card-top">
-          <span className="ych-card-title">
-            <Cloud size={17} />
-            <span>Cloudflare (Workers & Pages)</span>
-          </span>
-          <span className={`ych-pill${state.cloudflare ? " is-ok" : ""}`}>
-            {state.cloudflare
-              ? `${ui.connected} · ${state.cloudflare.accountLabel}`
-              : ui.notConnected}
-          </span>
-        </div>
+            {activeServer && (
+              <>
+                <div className="ych-toggle-card">
+                  <div className="ych-toggle-copy">
+                    <strong>{ui.enabledLbl}</strong>
+                    {activeServer.serverName && (
+                      <p dir="ltr">
+                        {activeServer.serverName} · MCP {activeServer.protocolVersion || "2025"}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activeServer.enabled}
+                    className={`ych-switch${activeServer.enabled ? " is-on" : ""}`}
+                    onClick={() => toggleServerEnabled(activeServer.id)}
+                  >
+                    <span className="ych-switch-knob" />
+                  </button>
+                </div>
 
-        {state.cloudflare ? (
-          <div className="ych-row">
-            <button
-              type="button"
-              className="ych-btn is-danger"
-              onClick={() => update((c) => ({ ...c, cloudflare: null }))}
-            >
-              <Unlink size={14} />
-              <span>{ui.disconnect}</span>
-            </button>
-          </div>
-        ) : (
-          <>
-            <input
-              className="ych-input"
-              type="password"
-              dir="ltr"
-              placeholder={ui.cfTokenPh}
-              value={cfToken}
-              onChange={(e) => setCfToken(e.currentTarget.value)}
-            />
-            <div className="ych-row">
-              <button
-                type="button"
-                className="ych-btn is-primary"
-                disabled={busyId !== null || !cfToken.trim()}
-                onClick={() => void connectCloudflare()}
-              >
-                {busyId === "cloudflare" && (
-                  <LoaderCircle className="loading-spinner" size={14} />
+                {activeServer.tools.length > 0 && (
+                  <div className="ych-group">
+                    <div
+                      className="ych-row-item"
+                      style={{ cursor: "default", paddingBlock: 10 }}
+                    >
+                      <strong style={{ fontSize: 13, color: "#d4d4d8" }}>
+                        {ui.toolsTitle(activeServer.tools.length)}
+                      </strong>
+                    </div>
+                    {activeServer.tools.map((tool) => {
+                      const isOn = !activeServer.disabledTools.includes(tool.name);
+                      return (
+                        <div
+                          key={tool.name}
+                          className="ych-row-item"
+                          style={{ cursor: "default" }}
+                        >
+                          <div className="ych-row-main">
+                            <span className="ych-row-title" dir="ltr">
+                              {tool.name}
+                            </span>
+                            {tool.description && (
+                              <span className="ych-row-desc" dir="auto">
+                                {tool.description}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="ych-btn"
+                            style={{ minHeight: 30, padding: "0 9px", fontSize: 11.5 }}
+                            disabled={testingTool !== null}
+                            onClick={() => void handleTestTool(activeServer, tool.name)}
+                          >
+                            {testingTool === tool.name ? (
+                              <LoaderCircle className="loading-spinner" size={12} />
+                            ) : (
+                              <Play size={11} />
+                            )}
+                            <span>{ui.testTool}</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isOn}
+                            className={`ych-switch${isOn ? " is-on" : ""}`}
+                            onClick={() => toggleToolEnabled(activeServer.id, tool.name)}
+                          >
+                            <span className="ych-switch-knob" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
-                <span>{ui.connectBtn}</span>
-              </button>
-            </div>
-          </>
-        )}
-      </article>
 
-      {/* 4. Supabase */}
-      <article className={`ych-card${state.supabase ? " is-connected" : ""}`}>
-        <div className="ych-card-top">
-          <span className="ych-card-title">
-            <Database size={17} />
-            <span>Supabase (Database & REST)</span>
-          </span>
-          <span className={`ych-pill${state.supabase ? " is-ok" : ""}`}>
-            {state.supabase
-              ? `${ui.connected} · ${state.supabase.projectLabel}`
-              : ui.notConnected}
-          </span>
-        </div>
-
-        {state.supabase ? (
-          <>
-            <small style={{ color: "var(--app-secondary)", fontSize: 12 }} dir="ltr">
-              {state.supabase.projectUrl}
-            </small>
-            <div className="ych-row">
-              <button
-                type="button"
-                className="ych-btn is-danger"
-                onClick={() => update((c) => ({ ...c, supabase: null }))}
-              >
-                <Unlink size={14} />
-                <span>{ui.disconnect}</span>
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <input
-              className="ych-input"
-              type="url"
-              dir="ltr"
-              placeholder={ui.sbUrlPh}
-              value={sbUrl}
-              onChange={(e) => setSbUrl(e.currentTarget.value)}
-            />
-            <input
-              className="ych-input"
-              type="password"
-              dir="ltr"
-              placeholder={ui.sbKeyPh}
-              value={sbKey}
-              onChange={(e) => setSbKey(e.currentTarget.value)}
-            />
-            <div className="ych-row">
-              <button
-                type="button"
-                className="ych-btn is-primary"
-                disabled={busyId !== null || !sbUrl.trim() || !sbKey.trim()}
-                onClick={() => void connectSupabase()}
-              >
-                {busyId === "supabase" && (
-                  <LoaderCircle className="loading-spinner" size={14} />
+                {testOutput && (
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 12,
+                      borderRadius: 12,
+                      background: "#0b0c10",
+                      color: "#a7f3d0",
+                      fontSize: 11.5,
+                      overflow: "auto",
+                      maxHeight: 200,
+                      whiteSpace: "pre-wrap",
+                    }}
+                    dir="ltr"
+                  >
+                    {testOutput}
+                  </pre>
                 )}
-                <span>{ui.connectBtn}</span>
-              </button>
-            </div>
+
+                <button
+                  type="button"
+                  className="ych-btn is-danger"
+                  onClick={() => {
+                    removeServer(activeServer.id);
+                    setView({ kind: "home" });
+                  }}
+                >
+                  <Trash2 size={14} />
+                  <span>{ui.disconnect}</span>
+                </button>
+              </>
+            )}
           </>
         )}
-      </article>
-
-      {/* 5. IDE & CLI Bridges */}
-      <article className="ych-card">
-        <div className="ych-card-top">
-          <span className="ych-card-title">
-            <Terminal size={17} />
-            <span>{ui.idesTitle}</span>
-          </span>
-        </div>
-        <div className="ych-ide-grid">
-          {IDE_BRIDGES.map((ide) => (
-            <div key={ide.name} className="ych-ide-chip">
-              <strong dir="ltr">{ide.name}</strong>
-              <small dir="ltr">{ide.mode}</small>
-            </div>
-          ))}
-        </div>
-      </article>
+      </div>
     </div>
   );
 }
@@ -530,12 +857,9 @@ export function ConnectorsHubContent({
 export default function ConnectorsHubModal({
   open,
   locale,
+  getIdToken,
   onClose,
-  onOpenCodeTab,
 }: ConnectorsHubModalProps) {
-  const isRtl = isRtlLanguage(locale);
-  const ui = getCopy(locale);
-
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -552,48 +876,18 @@ export default function ConnectorsHubModal({
       className="ych-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={ui.title}
-      dir={isRtl ? "rtl" : "ltr"}
+      aria-label="Connectors"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       data-testid="connectors-hub-modal"
     >
       <section className="ych-sheet">
-        <header className="ych-header">
-          <div className="ych-head-title">
-            <span className="ych-icon-box" aria-hidden="true">
-              <Puzzle size={19} />
-            </span>
-            <div>
-              <h2>{ui.title}</h2>
-              <p>{ui.subtitle}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="ych-btn"
-            style={{ width: 36, padding: 0 }}
-            onClick={onClose}
-            aria-label="Close"
-            data-testid="button-connectors-close"
-          >
-            <X size={18} />
-          </button>
-        </header>
-        <div className="ych-body">
-          <ConnectorsHubContent
-            locale={locale}
-            onOpenCodeTab={
-              onOpenCodeTab
-                ? () => {
-                    onClose();
-                    onOpenCodeTab();
-                  }
-                : undefined
-            }
-          />
-        </div>
+        <ConnectorsHubContent
+          locale={locale}
+          getIdToken={getIdToken}
+          onClose={onClose}
+        />
       </section>
     </div>
   );

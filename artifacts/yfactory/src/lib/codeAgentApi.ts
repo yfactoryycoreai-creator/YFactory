@@ -8,7 +8,8 @@ export type CodeAgentToolName =
   | "edit_file"
   | "write_file"
   | "delete_file"
-  | "run_command";
+  | "run_command"
+  | "mcp_call";
 
 export type CodeAgentToolCall = {
   id: string;
@@ -141,6 +142,13 @@ export async function runCodeAgentTurnApi(
       keyId: string;
       modelName: string;
     };
+    mcpTools?: Array<{
+      serverId: string;
+      serverName: string;
+      name: string;
+      description: string;
+      inputSchema?: Record<string, unknown>;
+    }>;
     locale?: string;
   },
 ): Promise<CodeAgentTurnResult> {

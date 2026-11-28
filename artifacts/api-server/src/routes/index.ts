@@ -13,6 +13,7 @@ import studentsRouter from "./students";
 import studentsExtendedRouter from "./studentsExtended";
 import skillsRouter from "./skills";
 import codeAgentRouter from "./codeAgent";
+import mcpRouter from "./mcp";
 
 const router: IRouter = Router();
 
@@ -30,5 +31,6 @@ router.use(studentsRouter);
 router.use(studentsExtendedRouter);
 router.use(skillsRouter);
 router.use(codeAgentRouter);
+router.use(mcpRouter);
 
 export default router;

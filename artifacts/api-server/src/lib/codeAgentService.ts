@@ -26,7 +26,8 @@ export type CodeAgentToolName =
   | "edit_file"
   | "write_file"
   | "delete_file"
-  | "run_command";
+  | "run_command"
+  | "mcp_call";
 
 export type CodeAgentToolCall = {
   id: string;
@@ -49,6 +50,14 @@ export type CodeAgentModelSelection = {
   provider: string;
   keyId: string;
   modelName: string;
+};
+
+export type CodeAgentMcpTool = {
+  serverId: string;
+  serverName: string;
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
 };
 
 export type CodeAgentHistoryItem = {
@@ -97,6 +106,7 @@ const VALID_TOOLS: ReadonlySet<CodeAgentToolName> = new Set([
   "write_file",
   "delete_file",
   "run_command",
+  "mcp_call",
 ]);
 
 const MUTATING_TOOLS: ReadonlySet<CodeAgentToolName> = new Set([
@@ -104,6 +114,7 @@ const MUTATING_TOOLS: ReadonlySet<CodeAgentToolName> = new Set([
   "write_file",
   "delete_file",
   "run_command",
+  "mcp_call",
 ]);
 
 const PAIRING_TTL_MS = 10 * 60 * 1000;
@@ -415,7 +426,7 @@ async function resolveCodeModelEntry(
   }
 
   throw new CodeAgentError(
-    "No enabled AI model found. Add and enable a model (Claude, Gemini, OpenAI, DeepSeek, Groq, or OpenRouter) in YFactory Provider Center.",
+    "No enabled AI model found. Add and enable an AI model in YFactory Provider Center.",
     "missing_key",
     404,
   );
@@ -427,13 +438,14 @@ function buildCodeAgentSystemPrompt(input: {
   mode: CodeAgentMode;
   workspace: CodeAgentWorkspaceContext;
   skillsBlock: string;
+  mcpTools: CodeAgentMcpTool[];
   locale: string;
 }): string {
   const isAr = input.locale.toLowerCase().startsWith("ar");
   const isPlan = input.mode === "plan";
 
   const lines: string[] = [
-    `You are **YFactory Code**, an autonomous senior software engineering agent modeled on Claude Code, running directly inside the user's real development workspace.`,
+    `You are **YFactory Code**, an autonomous senior software engineering agent running inside YFactory.`,
     `Mode: ${isPlan ? "PLAN MODE (READ-ONLY — inspect files and produce a crystal-clear implementation plan; NEVER emit mutating tools)" : "AGENT MODE (AUTONOMOUS — inspect, edit files, run build/test commands, verify fixes until complete)"}.`,
     `Language: Reply in ${isAr ? "Arabic (keeping code, paths, and identifiers in English)" : "the user's language"}.`,
     ``,
@@ -461,6 +473,15 @@ function buildCodeAgentSystemPrompt(input: {
           `6. write_file: {"path": "src/newFile.ts", "content": "full file content", "reason": "why"} — create new files or full rewrites.`,
           `7. delete_file: {"path": "src/obsolete.ts", "reason": "why"} — remove a file.`,
           `8. run_command: {"command": "npm run typecheck", "cwd": ".", "timeoutSec": 45, "reason": "verify build"} — run tests, typecheck, lint, or git status.`,
+          ...(input.mcpTools.length > 0
+            ? [
+                `9. mcp_call: {"serverId": "<serverId>", "toolName": "<toolName>", "arguments": {}, "reason": "why"} — invoke one of the user's connected official MCP tools below (requires user approval):`,
+                ...input.mcpTools.slice(0, 25).map(
+                  (mt) =>
+                    `   - serverId="${mt.serverId}" (${mt.serverName}) | toolName="${mt.name}": ${mt.description.slice(0, 160)} | schema=${JSON.stringify(mt.inputSchema ?? {}).slice(0, 240)}`,
+                ),
+              ]
+            : []),
         ].join("\n"),
     ``,
     `CORE ENGINEERING DISCIPLINE:`,
@@ -548,6 +569,7 @@ export async function runCodeAgentTurn(
     workspace?: CodeAgentWorkspaceContext;
     mode?: CodeAgentMode;
     modelSelection?: Partial<CodeAgentModelSelection>;
+    mcpTools?: CodeAgentMcpTool[];
     locale?: string;
   },
 ): Promise<CodeAgentTurnResult> {
@@ -578,10 +600,20 @@ export async function runCodeAgentTurn(
     listActiveCodeSkills(uid).catch(() => []),
   ]);
 
+  const cleanMcpTools: CodeAgentMcpTool[] = (Array.isArray(input.mcpTools) ? input.mcpTools : [])
+    .filter(
+      (t) =>
+        Boolean(t) &&
+        typeof t.serverId === "string" &&
+        typeof t.name === "string",
+    )
+    .slice(0, 25);
+
   const sysPrompt = buildCodeAgentSystemPrompt({
     mode,
     workspace: input.workspace ?? {},
     skillsBlock,
+    mcpTools: cleanMcpTools,
     locale,
   });
 

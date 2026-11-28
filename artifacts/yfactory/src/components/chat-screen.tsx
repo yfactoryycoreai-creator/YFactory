@@ -74,10 +74,15 @@ import ChatStoryPicker from "@/components/chat-story-picker";
 import AgentTaskDrawer from "@/components/agent-task-drawer";
 import InAppCameraModal from "@/components/in-app-camera-modal";
 import ConnectorsHubModal from "@/components/connectors-hub-modal";
+import { callMcpServerToolApi } from "@/lib/mcpApi";
 import {
-  buildConnectorsChatContext,
-  useDevConnectors,
-} from "@/lib/connectorsStore";
+  buildMcpChatSystemContext,
+  buildServerCustomHeaders,
+  extractMcpCallFromText,
+  getServerById,
+  useMcpConnectors,
+  type ParsedMcpCallRequest,
+} from "@/lib/mcpStore";
 import {
   buildSkillsSystemDirective,
   type SkillScope,
@@ -282,7 +287,7 @@ function buildCtx(
     extra: SkillScope[] = [],
   ): string => {
     const directive = buildSkillsSystemDirective(primaryScope, extra);
-    const connCtx = buildConnectorsChatContext();
+    const connCtx = buildMcpChatSystemContext();
     return [sys, directive, connCtx].filter(Boolean).join("\n\n");
   };
 
@@ -583,7 +588,9 @@ export default function ChatScreen({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [cameraMode, setCameraMode] = useState<"photo" | "video" | null>(null);
   const [localConnectorsOpen, setLocalConnectorsOpen] = useState(false);
-  const { connectedCount: connectedDevCount } = useDevConnectors();
+  const { connectedCount: connectedDevCount } = useMcpConnectors();
+  const [pendingChatMcp, setPendingChatMcp] = useState<ParsedMcpCallRequest | null>(null);
+  const [chatMcpBusy, setChatMcpBusy] = useState(false);
   const photoRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const threadRef = useRef<HTMLElement>(null);
@@ -1456,8 +1463,12 @@ export default function ChatScreen({
           },
         },
       );
+      const mcpParsed = extractMcpCallFromText(acc);
+      if (mcpParsed.call) {
+        setPendingChatMcp(mcpParsed.call);
+      }
       const extracted = extractAgentCommand(
-        acc,
+        mcpParsed.cleanText,
         modeAtSend,
         lastUserText,
         attachedStory,
@@ -1521,6 +1532,45 @@ export default function ChatScreen({
 
   const hasProcessingAtt = attachments.some((a) => a.status === "processing");
   const readyAttachments = attachments.filter((a) => a.status === "ready");
+
+  const handleApproveChatMcp = async () => {
+    if (!pendingChatMcp || !getIdToken || chatMcpBusy) return;
+    const srv = getServerById(pendingChatMcp.serverId);
+    if (!srv) {
+      showToast(locale.startsWith("ar") ? "خادم MCP غير متصل." : "MCP server disconnected.");
+      setPendingChatMcp(null);
+      return;
+    }
+    setChatMcpBusy(true);
+    try {
+      const tok = await getIdToken();
+      const res = await callMcpServerToolApi(tok, {
+        url: srv.url,
+        authToken: srv.authToken || undefined,
+        customHeaders: buildServerCustomHeaders(srv),
+        toolName: pendingChatMcp.toolName,
+        arguments: pendingChatMcp.arguments,
+      });
+      const summaryMsg: ChatMessage = {
+        id: makeMsgId(),
+        role: "user",
+        text: `[MCP ${srv.name} / ${pendingChatMcp.toolName}]${res.isError ? " (error)" : ""}:
+${res.contentText.slice(0, 4500)}`,
+        createdAt: Date.now(),
+      };
+      setPendingChatMcp(null);
+      await runStream([...messages, summaryMsg]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "MCP call failed.");
+    } finally {
+      setChatMcpBusy(false);
+    }
+  };
+
+  const handleRejectChatMcp = () => {
+    setPendingChatMcp(null);
+    showToast(locale.startsWith("ar") ? "تم رفض تنفيذ الأداة." : "MCP tool rejected.");
+  };
 
   const submitDraft = async () => {
     if (sending || hasProcessingAtt) return;
@@ -1969,7 +2019,6 @@ export default function ChatScreen({
     if (onOpenConnectors) onOpenConnectors();
     else setLocalConnectorsOpen(true);
   };
-
   const allOptions = [
     { key: "camera", enabled: true },
     { key: "photos", enabled: true },
@@ -1980,6 +2029,7 @@ export default function ChatScreen({
     { key: "myStories", enabled: true },
     { key: "more", enabled: true },
   ] as const;
+
   const canRetry = Boolean(
     (customErr || (failCode && failCode !== "missing_key")) &&
       (imgGenMode || models.length > 0) &&
@@ -2903,6 +2953,67 @@ export default function ChatScreen({
                     </button>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {pendingChatMcp && (
+              <div
+                style={{
+                  margin: "0 0 8px",
+                  padding: "11px 12px",
+                  borderRadius: 14,
+                  border: "1px solid var(--app-accent, #eab32e)",
+                  background: "var(--app-surface, #15161c)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+                data-testid="chat-mcp-approval-card"
+              >
+                <strong style={{ fontSize: 13, color: "#fde047" }} dir="ltr">
+                  MCP: {getServerById(pendingChatMcp.serverId)?.name ?? pendingChatMcp.serverId} / {pendingChatMcp.toolName}
+                </strong>
+                <small style={{ fontSize: 12, color: "var(--app-secondary)" }}>
+                  {pendingChatMcp.reason}
+                </small>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 8,
+                    borderRadius: 9,
+                    background: "#0a0b0f",
+                    fontSize: 11.5,
+                    maxHeight: 120,
+                    overflow: "auto",
+                  }}
+                  dir="ltr"
+                >
+                  {JSON.stringify(pendingChatMcp.arguments, null, 2)}
+                </pre>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="ych-btn is-primary"
+                    disabled={chatMcpBusy}
+                    onClick={() => void handleApproveChatMcp()}
+                  >
+                    {chatMcpBusy ? (
+                      <LoaderCircle className="loading-spinner" size={14} />
+                    ) : (
+                      <Check size={14} />
+                    )}
+                    <span>{locale.startsWith("ar") ? "موافقة وتنفيذ" : "Approve & Run"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ych-btn is-danger"
+                    disabled={chatMcpBusy}
+                    onClick={handleRejectChatMcp}
+                  >
+                    <X size={14} />
+                    <span>{locale.startsWith("ar") ? "رفض" : "Reject"}</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3907,6 +4018,7 @@ export default function ChatScreen({
         <ConnectorsHubModal
           open={localConnectorsOpen}
           locale={locale}
+          getIdToken={getIdToken}
           onClose={() => setLocalConnectorsOpen(false)}
           onOpenCodeTab={onOpenCodePage}
         />

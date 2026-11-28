@@ -13,6 +13,7 @@ import {
   runCodeAgentTurn,
   verifyCliSessionToken,
   type CodeAgentHistoryItem,
+  type CodeAgentMcpTool,
   type CodeAgentMode,
   type CodeAgentModelSelection,
   type CodeAgentWorkspaceContext,
@@ -255,6 +256,9 @@ export function createCodeAgentRouter(): IRouter {
             : undefined,
         mode: body.mode === "plan" ? ("plan" as CodeAgentMode) : "agent",
         modelSelection,
+        mcpTools: Array.isArray(body.mcpTools)
+          ? (body.mcpTools as CodeAgentMcpTool[])
+          : undefined,
         locale: typeof body.locale === "string" ? body.locale : "en",
       });
       res.json(result);

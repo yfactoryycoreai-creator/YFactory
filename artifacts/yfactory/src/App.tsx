@@ -1540,6 +1540,7 @@ function Home() {
       <ConnectorsHubModal
         open={connectorsOpen}
         locale={locale}
+        getIdToken={user ? getUserIdToken : undefined}
         onClose={() => setConnectorsOpen(false)}
         onOpenCodeTab={() => selectSection('code')}
       />
