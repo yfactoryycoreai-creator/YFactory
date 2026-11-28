@@ -159,16 +159,26 @@ async function assertSafeMcpUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-function buildSafeHeaders(input: {
-  authToken?: string;
-  customHeaders?: Record<string, string>;
-  sessionId?: string;
-}): Record<string, string> {
+function buildSafeHeaders(
+  url: URL,
+  input: {
+    authToken?: string;
+    customHeaders?: Record<string, string>;
+    sessionId?: string;
+  },
+): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
     "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
   };
+
+  const host = url.hostname.toLowerCase();
+  if (host.endsWith(".replit.dev") || host.endsWith(".repl.co") || host.endsWith(".replit.app")) {
+    headers["X-Requested-With"] = "XMLHttpRequest";
+    headers.Origin = url.origin;
+    headers.Referer = `${url.origin}/`;
+  }
 
   if (input.sessionId) {
     headers["Mcp-Session-Id"] = input.sessionId;
@@ -362,7 +372,7 @@ async function sendMcpJsonRpc(
   try {
     const resp = await fetchWithSafeRedirects(url, {
       method: "POST",
-      headers: buildSafeHeaders(opts),
+      headers: buildSafeHeaders(url, opts),
       body: JSON.stringify(rpcBody),
       signal: controller.signal,
     });
