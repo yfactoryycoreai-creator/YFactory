@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowDown,
-  ArrowLeft,
-  ArrowRight,
   ArrowUp,
   BookMarked,
   BookOpen,
@@ -11,6 +9,7 @@ import {
   Download,
   Eye,
   FileText,
+  Globe,
   Layers,
   LoaderCircle,
   Palette,
@@ -18,21 +17,29 @@ import {
   Printer,
   Save,
   ShieldAlert,
+  Sparkles,
   Trash2,
+  Wand2,
 } from "lucide-react";
 import {
+  BOOK_LANGUAGES,
   BOOK_TEMPLATES,
   BookApiError,
   buildChaptersFromStory,
+  buildEditorialBlueprint,
+  composeBookNarrativeApi,
   createSavedBook,
   defaultRightsNotice,
   deleteSavedBookApi,
   detectTextDirection,
+  fetchBookWriterModels,
   fetchSavedBooks,
   fetchStoryBookAssets,
   FONT_OPTIONS,
+  getBookLanguageOption,
   getTemplatePreset,
   markBookExported,
+  NARRATIVE_TONE_OPTIONS,
   PAGE_SIZE_SPECS,
   updateSavedBook,
   type BookChapter,
@@ -41,18 +48,21 @@ import {
   type BookFontSize,
   type BookImageLayout,
   type BookMarginPreset,
+  type BookNarrativeTone,
   type BookPageSize,
   type BookTemplateId,
+  type BookWriterModelOption,
   type SavedBookProject,
   type StoryAssetImage,
 } from "@/lib/bookApi";
 import {
   exportDirectBookPdf,
   openPrintFriendlyBookPdf,
-  paginateBook,
+  resolveEditorialBookPages,
   type BookDraftInput,
 } from "@/lib/bookPdfEngine";
 import AppSelect from "@/components/app-select";
+import BookPageEditor from "@/components/book-page-editor";
 import { isRtlLanguage } from "@/lib/languages";
 import { subscribeToStories, type StoryRecord } from "@/lib/stories";
 import "./book-publisher.css";
@@ -65,15 +75,14 @@ type BookPublisherProps = {
   getIdToken: () => Promise<string>;
 };
 
-type EditorTab = "setup" | "chapters" | "design" | "preview" | "saved";
+type EditorTab = "setup" | "chapters" | "design" | "studio" | "saved";
 
 function formatStoryImageLabel(
   img: StoryAssetImage,
   index: number,
   isAr: boolean,
 ): { label: string; subtitle?: string } {
-  const cleaned = img.prompt
-    .replace(/^Character traits to keep consistent:[^\n.]*[\n.]?\s*/i, "")
+  const cleaned = (img.cleanSummary || img.narration || "")
     .replace(/\s+/g, " ")
     .trim();
   const baseLabel = isAr ? `مشهد #${index + 1}` : `Scene #${index + 1}`;
@@ -84,29 +93,41 @@ function formatStoryImageLabel(
   };
 }
 
+function defaultCopyrightFor(dir: BookDirection, author: string): string {
+  const yr = new Date().getFullYear();
+  if (dir === "rtl") {
+    return `جميع الحقوق محفوظة © ${yr} ${author || "المؤلف"}. لا يجوز إعادة نشر أو توزيع هذا العمل دون إذن المؤلف.`;
+  }
+  return `Copyright © ${yr} ${author || "Author"}. All rights reserved.`;
+}
+
 function makeInitialDraft(
   locale: string,
   authorDefaultName: string,
 ): BookDraftInput {
   const dir: BookDirection = isRtlLanguage(locale) ? "rtl" : "ltr";
+  const langCode = dir === "rtl" ? "ar" : "en";
   const preset = getTemplatePreset("fantasy");
   return {
     storyId: null,
     storyName: "",
+    bookLanguage: langCode,
+    narrativeTone: "literary",
     title: dir === "rtl" ? "كتابي المصوّر الجديد" : "My New Illustrated Book",
     subtitle: "",
     authorName: authorDefaultName || "",
     coverImageUrl: null,
     coverImageId: null,
-    copyrightText:
-      dir === "rtl"
-        ? `جميع الحقوق محفوظة © ${new Date().getFullYear()} ${authorDefaultName || "المؤلف"}.`
-        : `Copyright © ${new Date().getFullYear()} ${authorDefaultName || "Author"}. All rights reserved.`,
+    copyrightText: defaultCopyrightFor(dir, authorDefaultName),
     rightsNotice: defaultRightsNotice(dir),
+    includeTitlePage: true,
     includeIntro: true,
-    introTitle: dir === "rtl" ? "مقدمة" : "Introduction",
+    introTitle: dir === "rtl" ? "مقدمة الكتاب" : "Introduction",
     introText: "",
     includeToc: true,
+    includeBackCover: true,
+    backCoverTitle: dir === "rtl" ? "عن هذا الكتاب" : "About This Book",
+    backCoverText: "",
     chapters: [
       {
         id: "ch_1",
@@ -121,7 +142,7 @@ function makeInitialDraft(
       fontFamily: dir === "rtl" ? preset.fontRtl : preset.fontLtr,
       marginPreset: "standard",
       fontSize: "medium",
-      imageLayout: "top",
+      imageLayout: "editorial_auto",
       coverStyle: preset.coverStyle,
       accentColor: preset.accentColor,
       paperColor: preset.paperColor,
@@ -134,123 +155,165 @@ function makeInitialDraft(
   };
 }
 
-function getCopy(lang: string) {
-  if (lang.startsWith("ar")) {
+function getCopy(locale: string) {
+  if (locale.startsWith("ar")) {
     return {
-      title: "ناشر كتب PDF الاحترافية",
-      subtitle:
-        "حوّل قصصك وصورك في My Stories إلى كتاب منشور متكامل (غلاف، حقوق، مقدمة، فهرس، فصول، ترقيم صفحات) بدعم كامل للعربية RTL والإنجليزية LTR.",
-      tabSetup: "الغلاف والبنية",
-      tabChapters: "الفصول والصور",
-      tabDesign: "القوالب والتصميم",
-      tabPreview: "المعاينة والتصدير",
+      studioTitle: "ناشر الكتب الرقمية الاحترافي (Editorial PDF Studio)",
+      studioSub:
+        "حوّل قصصك في My Stories إلى كتب ومنتجات رقمية قابلة للبيع مع تأليف روائي متعدد اللغات، 10 تخطيطات تحريرية، معاينة حقيقية 1:1، وفحص جودة قبل التصدير.",
+      tabSetup: "الإعداد والسرد AI",
+      tabChapters: "الفصول",
+      tabDesign: "الهوية البصرية",
+      tabStudio: "المعاينة والمحرر",
       tabSaved: "كتبي المحفوظة",
-      importStoryLbl: "استيراد قصة من قصصي (My Stories)",
-      pickStoryPh: "— اختر قصة لتحويلها إلى كتاب —",
-      loadStoryBtn: "استيراد القصة والصور",
-      loadingStory: "جارٍ استيراد نص وصور القصة...",
-      storyLoaded: (n: number) => `تم استيراد القصة و${n} صورة بنجاح وتوزيعها على الفصول.`,
-      bookTitleLbl: "عنوان الكتاب",
-      subtitleLbl: "العنوان الفرعي (اختياري)",
-      authorLbl: "اسم المؤلف",
-      coverImgLbl: "صورة الغلاف الأمامي",
+      sourceStory: "استيراد قصة من My Stories",
+      pickStory: "اختر قصة لاستيراد مشاهدها وصورها...",
+      loadStoryBtn: "استيراد القصة",
+      loadingStory: "جارٍ استيراد القصة والصور...",
+      storyLoaded: (n: number) =>
+        `تم استيراد القصة و${n} صورة بنجاح. اختر لغة الكتاب واضغط «تأليف السرد الأدبي بالذكاء الاصطناعي» لتحويلها لكتاب جاهز للبيع.`,
+      aiSectionTitle: "تأليف وتوسيع السرد الروائي بالذكاء الاصطناعي",
+      aiSectionSub:
+        "يحوّل مشاهد قصتك إلى فصول روائية ثرية مع حوارات واقتباسات باللغة التي تختارها، دون تسريب برومبت الصور أو تغيير تسلسل الأحداث.",
+      bookLangLbl: "لغة الكتاب قبل التوليد",
+      toneLbl: "الأسلوب والنبرة الأدبية",
+      modelLbl: "نموذج الكتابة (Provider Center)",
+      noModels: "فعّل نموذج محادثة في مركز المزودين أولاً",
+      preservePlotLbl: "الحفاظ الصارم على أحداث القصة الأصلية وشخصياتها",
+      includeDialogueLbl: "إضافة حوارات طبيعية بين الشخصيات عند الحاجة",
+      authorNotesLbl: "توجيهات إضافية للمؤلف (اختياري)",
+      authorNotesPh: "مثلاً: ركّز على الأجواء الدرامية واجعل نهاية كل فصل مشوّقة...",
+      composeBtn: "تأليف وتوسيع الكتاب بالذكاء الاصطناعي",
+      composingBtn: "جارٍ تأليف الفصول وتنسيق الصفحات...",
+      composedOk: (ch: number, pg: number, model: string) =>
+        `تم تأليف ${ch} فصول أدبية وتوليد ${pg} صفحة تحريرية عبر ${model}! راجعها في «المعاينة والمحرر».`,
+      bookTitle: "عنوان الكتاب",
+      bookSubtitle: "العنوان الفرعي",
+      authorName: "اسم المؤلف",
+      coverImage: "صورة الغلاف",
       noCover: "غلاف طباعي بدون صورة",
-      copyrightLbl: "نص صفحة حقوق النشر",
-      rightsLbl: "ملاحظة التراخيص والحقوق (شفافية قانونية)",
-      includeIntro: "تضمين صفحة مقدمة اختيارية",
-      introTitleLbl: "عنوان المقدمة",
-      introBodyLbl: "نص المقدمة",
-      includeToc: "تضمين فهرس المحتويات (TOC) بأرقام صفحات تلقائية",
-      addChapter: "إضافة فصل جديد",
-      chapterTitleLbl: "عنوان الفصل",
-      chapterBodyLbl: "نص الفصل",
-      chapterImgsLbl: "صور الفصل (مرتّبة):",
-      addStoryImgLbl: "إضافة صورة من القصة لهذا الفصل",
-      templatesLbl: "قوالب الكتب الستة",
-      pageSizeLbl: "حجم الصفحات",
-      fontLbl: "الخط",
-      marginLbl: "الهوامش",
-      textSizeLbl: "حجم النصوص",
-      imgLayoutLbl: "ترتيب الصور",
-      coverStyleLbl: "تصميم الغلاف",
-      dirLbl: "اتجاه الكتاب واللغة",
-      accentLbl: "لون التمييز",
-      paperLbl: "لون الورق",
-      textColorLbl: "لون النص",
-      optPageNums: "إظهار ترقيم الصفحات",
-      optHeader: "إظهار الترويسة العلوية",
-      optHiRes: "صور عالية الجودة (High Quality Images)",
+      copyrightLabel: "نص حقوق النشر",
+      rightsLabel: "إشعار التراخيص والحقوق",
+      includeTitlePage: "تضمين صفحة عنوان داخلية",
+      includeToc: "تضمين فهرس المحتويات تلقائياً",
+      includeIntro: "تضمين صفحة المقدمة",
+      includeBackCover: "تضمين صفحة ختامية / غلاف خلفي",
+      introTitle: "عنوان المقدمة",
+      introText: "نص المقدمة",
+      backCoverTitle: "عنوان الصفحة الختامية",
+      backCoverText: "نبذة ترويجية للغلاف الخلفي",
+      addChapter: "+ إضافة فصل",
+      chapterTitle: "عنوان الفصل",
+      chapterSubtitle: "سطر تمهيدي (اختياري)",
+      chapterQuote: "اقتباس مميز من الفصل (لصفحة الاقتباس)",
+      chapterBody: "النص القصصي للفصل",
+      chapterImages: "صور الفصل",
+      addImgToChapter: "إضافة صورة من القصة لهذا الفصل",
+      syncPagesBtn: "تحديث صفحات المعاينة من الفصول",
+      syncedPagesOk: (n: number) => `تم توليد ${n} صفحة تحريرية متنوعة من الفصول.`,
+      templateHeading: "الهوية البصرية وقالب الكتاب",
+      pageSize: "مقاس الصفحة",
+      fontFamily: "نوع الخط (متوافق مع العربية وPDF)",
+      fontSize: "حجم الخط",
+      margins: "الهوامش",
+      coverStyle: "نمط الغلاف",
+      direction: "اتجاه الكتاب",
+      accentColor: "اللون المميز",
+      paperColor: "لون الورق",
+      textColor: "لون النص",
+      optPageNums: "إظهار أرقام الصفحات",
+      optHeader: "إظهار ترويسة الكتاب",
+      optHiRes: "جودة صور عالية للطباعة والبيع",
       saveBtn: "حفظ في حسابي",
       savingBtn: "جارٍ الحفظ...",
-      savedOk: "تم حفظ الكتاب في حسابك! يمكنك تعديله وإعادة تصديره في أي وقت.",
-      exportPdfBtn: "تنزيل ملف PDF مباشر",
-      exportingPdf: (c: number, t: number) => `جارٍ تجهيز صفحة ${c} من ${t}...`,
-      printPdfBtn: "طباعة / PDF متجهي عالي الدقة",
-      exportedOk: (p: number, mb: string) => `تم تصدير كتاب PDF بنجاح (${p} صفحة · ${mb} MB).`,
-      pageOf: (c: number, t: number) => `صفحة ${c} من ${t}`,
-      prevPage: "السابقة",
-      nextPage: "التالية",
-      noSaved: "لا توجد كتب محفوظة بعد. اضغط «حفظ في حسابي» لحفظ كتابك وتعديله وإعادة تصديره لاحقاً.",
-      openEdit: "فتح وتعديل",
+      savedOk: "تم حفظ الكتاب مع كافة الصفحات والتعديلات في حسابك.",
+      exportPdfBtn: "تنزيل PDF مباشر",
+      exportingPdf: (c: number, t: number) => `تصدير صفحة ${c} من ${t}...`,
+      printPdfBtn: "طباعة / Vector PDF",
+      exportedOk: (p: number, mb: string) =>
+        `تم تصدير الكتاب بنجاح (${p} صفحة · ${mb} MB).`,
+      noSaved: "لا توجد كتب محفوظة بعد. اضغط «حفظ في حسابي» للاحتفاظ بنسخة قابلة للتعديل وإعادة التصدير.",
+      openEdit: "فتح واستكمال التحرير",
       delBook: "حذف",
       newBook: "كتاب جديد",
     };
   }
   return {
-    title: "Professional PDF Book Publisher",
-    subtitle:
-      "Transform your My Stories scripts and illustrations into a print-ready book with Cover, Copyright, Intro, Table of Contents, Chapters, and Page Numbers (Arabic RTL & English LTR).",
-    tabSetup: "Cover & Structure",
-    tabChapters: "Chapters & Images",
-    tabDesign: "Templates & Design",
-    tabPreview: "Preview & Export",
+    studioTitle: "Professional Editorial PDF Book Publisher",
+    studioSub:
+      "Turn My Stories into commercial digital books with multi-language AI prose expansion, 10 editorial layouts, live 1:1 preview, and pre-export quality checks.",
+    tabSetup: "Setup & AI Story",
+    tabChapters: "Chapters",
+    tabDesign: "Visual Identity",
+    tabStudio: "Live Preview & Editor",
     tabSaved: "Saved Books",
-    importStoryLbl: "Import from My Stories",
-    pickStoryPh: "— Select a story to convert into a book —",
-    loadStoryBtn: "Load Story & Images",
-    loadingStory: "Loading story script & illustrations...",
-    storyLoaded: (n: number) => `Imported story and ${n} illustration(s) into editable chapters.`,
-    bookTitleLbl: "Book Title",
-    subtitleLbl: "Subtitle (optional)",
-    authorLbl: "Author Name",
-    coverImgLbl: "Front Cover Image",
-    noCover: "Typographic cover (no image)",
-    copyrightLbl: "Copyright Page Text",
-    rightsLbl: "Licensing & Rights Disclaimer",
-    includeIntro: "Include optional Introduction page",
-    introTitleLbl: "Introduction Heading",
-    introBodyLbl: "Introduction Text",
-    includeToc: "Include automatic Table of Contents (TOC)",
-    addChapter: "Add Chapter",
-    chapterTitleLbl: "Chapter Title",
-    chapterBodyLbl: "Chapter Text",
-    chapterImgsLbl: "Chapter Images (ordered):",
-    addStoryImgLbl: "Attach a story image to this chapter",
-    templatesLbl: "Six Book Templates",
-    pageSizeLbl: "Page Size",
-    fontLbl: "Font Family",
-    marginLbl: "Margins",
-    textSizeLbl: "Text Size",
-    imgLayoutLbl: "Image Layout",
-    coverStyleLbl: "Cover Design",
-    dirLbl: "Book Direction",
-    accentLbl: "Accent Color",
-    paperLbl: "Paper Color",
-    textColorLbl: "Text Color",
+    sourceStory: "Import Story from My Stories",
+    pickStory: "Select a story to import scenes & images...",
+    loadStoryBtn: "Import Story",
+    loadingStory: "Importing story & artwork...",
+    storyLoaded: (n: number) =>
+      `Imported story and ${n} image(s). Choose your book language and run AI Literary Composition to build publishable chapters.`,
+    aiSectionTitle: "AI Literary Narrative Composer",
+    aiSectionSub:
+      "Expands your story scenes into rich commercial chapters with natural dialogue and pull-quotes in your chosen book language — never leaking raw camera prompts.",
+    bookLangLbl: "Book Language (Before Generation)",
+    toneLbl: "Literary Narrative Tone",
+    modelLbl: "Writing Model (Provider Center)",
+    noModels: "Enable a chat model in Provider Center first",
+    preservePlotLbl: "Strictly preserve original story plot & character traits",
+    includeDialogueLbl: "Include natural character dialogue where scenes call for it",
+    authorNotesLbl: "Optional Author Instructions",
+    authorNotesPh: "e.g., Emphasize atmospheric tension and poetic chapter endings...",
+    composeBtn: "Compose Full Book with AI",
+    composingBtn: "Writing literary chapters & building layouts...",
+    composedOk: (ch: number, pg: number, model: string) =>
+      `Composed ${ch} rich chapters and ${pg} editorial pages using ${model}! Inspect in Live Preview & Editor.`,
+    bookTitle: "Book Title",
+    bookSubtitle: "Subtitle",
+    authorName: "Author Name",
+    coverImage: "Cover Artwork",
+    noCover: "Typographic Cover (No Image)",
+    copyrightLabel: "Copyright Line",
+    rightsLabel: "Licensing & Rights Notice",
+    includeTitlePage: "Include Interior Title Page",
+    includeToc: "Include Automatic Table of Contents",
+    includeIntro: "Include Introduction / Preface",
+    includeBackCover: "Include Closing Back Cover Page",
+    introTitle: "Introduction Heading",
+    introText: "Introduction Prose",
+    backCoverTitle: "Back Cover Heading",
+    backCoverText: "Commercial Back Cover Blurb",
+    addChapter: "+ Add Chapter",
+    chapterTitle: "Chapter Title",
+    chapterSubtitle: "Chapter Epigraph / Subtitle (optional)",
+    chapterQuote: "Featured Pull-Quote (for quote page)",
+    chapterBody: "Chapter Narrative Prose",
+    chapterImages: "Chapter Illustrations",
+    addImgToChapter: "Add story image to this chapter",
+    syncPagesBtn: "Rebuild Editorial Pages from Chapters",
+    syncedPagesOk: (n: number) => `Generated ${n} diverse editorial pages from chapters.`,
+    templateHeading: "Book Template & Visual Identity",
+    pageSize: "Trim / Page Size",
+    fontFamily: "Typography (PDF-Safe)",
+    fontSize: "Font Size",
+    margins: "Margins",
+    coverStyle: "Cover Style",
+    direction: "Book Direction",
+    accentColor: "Accent Color",
+    paperColor: "Paper Color",
+    textColor: "Text Color",
     optPageNums: "Show page numbers",
     optHeader: "Show running header",
-    optHiRes: "High-quality image embedding",
+    optHiRes: "High-resolution images for commercial print",
     saveBtn: "Save to Account",
     savingBtn: "Saving...",
-    savedOk: "Book saved to your account. You can edit and re-export it anytime.",
+    savedOk: "Book and all custom editorial pages saved to your account.",
     exportPdfBtn: "Download Direct PDF",
-    exportingPdf: (c: number, t: number) => `Rendering page ${c} of ${t}...`,
+    exportingPdf: (c: number, t: number) => `Exporting page ${c} of ${t}...`,
     printPdfBtn: "Print / Vector PDF",
-    exportedOk: (p: number, mb: string) => `PDF book exported (${p} pages · ${mb} MB).`,
-    pageOf: (c: number, t: number) => `Page ${c} of ${t}`,
-    prevPage: "Previous",
-    nextPage: "Next",
-    noSaved: "No saved books yet. Click Save to Account to keep editable versions for re-export.",
+    exportedOk: (p: number, mb: string) =>
+      `PDF book exported (${p} pages · ${mb} MB).`,
+    noSaved: "No saved books yet. Save to Account to keep editable drafts for future re-export.",
     openEdit: "Edit & Re-export",
     delBook: "Delete",
     newBook: "New Book",
@@ -266,7 +329,7 @@ export default function BookPublisher({
 }: BookPublisherProps) {
   const isRtl = isRtlLanguage(locale);
   const isAr = locale.startsWith("ar");
-  const ui = getCopy(locale);
+  const ui = useMemo(() => getCopy(locale), [locale]);
 
   const [tab, setTab] = useState<EditorTab>("setup");
   const [stories, setStories] = useState<StoryRecord[]>([]);
@@ -274,7 +337,16 @@ export default function BookPublisher({
     initialStory?.id ?? "",
   );
   const [storyImages, setStoryImages] = useState<StoryAssetImage[]>([]);
+  const [storyScript, setStoryScript] = useState<string>("");
+  const [storyTraits, setStoryTraits] = useState<string[]>([]);
   const [loadingStory, setLoadingStory] = useState(false);
+
+  const [writerModels, setWriterModels] = useState<BookWriterModelOption[]>([]);
+  const [selectedModelKey, setSelectedModelKey] = useState("");
+  const [preservePlot, setPreservePlot] = useState(true);
+  const [includeDialogue, setIncludeDialogue] = useState(true);
+  const [authorInstructions, setAuthorInstructions] = useState("");
+  const [composingAi, setComposingAi] = useState(false);
 
   const [savedBooks, setSavedBooks] = useState<SavedBookProject[]>([]);
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
@@ -282,7 +354,6 @@ export default function BookPublisher({
     makeInitialDraft(locale, authorDefaultName),
   );
 
-  const [previewIdx, setPreviewIdx] = useState(0);
   const [saving, setSaving] = useState(false);
   const [exportProgress, setExportProgress] = useState<{
     cur: number;
@@ -295,24 +366,60 @@ export default function BookPublisher({
     const unsub = subscribeToStories(
       uid,
       (items) => setStories(items),
+      () => undefined,
       () => setStories([]),
     );
     return () => unsub();
   }, [uid]);
 
-  const loadSavedBooksList = useCallback(async () => {
+  const loadInitialRemoteData = useCallback(async () => {
     try {
       const tok = await getIdToken();
-      const list = await fetchSavedBooks(tok);
-      setSavedBooks(list);
+      const [booksList, modelsList] = await Promise.all([
+        fetchSavedBooks(tok).catch(() => [] as SavedBookProject[]),
+        fetchBookWriterModels(tok).catch(() => [] as BookWriterModelOption[]),
+      ]);
+      setSavedBooks(booksList);
+      setWriterModels(modelsList);
+      if (modelsList.length > 0) {
+        setSelectedModelKey((prev) => {
+          if (
+            prev &&
+            modelsList.some((m) => `${m.provider}|${m.keyId}|${m.modelName}` === prev)
+          ) {
+            return prev;
+          }
+          const first = modelsList[0]!;
+          return `${first.provider}|${first.keyId}|${first.modelName}`;
+        });
+      }
     } catch {
       // ignore transient load failure
     }
   }, [getIdToken]);
 
   useEffect(() => {
-    void loadSavedBooksList();
-  }, [loadSavedBooksList]);
+    void loadInitialRemoteData();
+  }, [loadInitialRemoteData]);
+
+  const handleBookLanguageChange = (langCode: string) => {
+    const opt = getBookLanguageOption(langCode);
+    const preset = getTemplatePreset(draft.design.template);
+    const dir = opt.direction;
+    setDraft((prev) => ({
+      ...prev,
+      bookLanguage: opt.code,
+      copyrightText: defaultCopyrightFor(dir, prev.authorName || authorDefaultName),
+      rightsNotice: defaultRightsNotice(dir),
+      introTitle: dir === "rtl" ? "مقدمة الكتاب" : "Introduction",
+      backCoverTitle: dir === "rtl" ? "عن هذا الكتاب" : "About This Book",
+      design: {
+        ...prev.design,
+        direction: dir,
+        fontFamily: dir === "rtl" ? preset.fontRtl : preset.fontLtr,
+      },
+    }));
+  };
 
   const importStoryIntoBook = useCallback(
     async (storyId: string) => {
@@ -324,38 +431,53 @@ export default function BookPublisher({
         const tok = await getIdToken();
         const assets = await fetchStoryBookAssets(tok, storyId);
         setStoryImages(assets.images);
-        const dir = detectTextDirection(`${assets.storyName} ${assets.script}`);
+        setStoryScript(assets.script || "");
+        setStoryTraits(assets.characterTraits ?? []);
+
+        const detectedDir = detectTextDirection(
+          `${assets.storyName} ${assets.script}`,
+        );
+        const langCode = detectedDir === "rtl" ? "ar" : "en";
         const preset = getTemplatePreset(draft.design.template);
         const chapters = buildChaptersFromStory(
           assets.storyName,
           assets.script,
           assets.images,
-          dir,
+          detectedDir,
         );
         const firstImg = assets.images[0] ?? null;
 
         setActiveBookId(null);
-        setDraft((prev) => ({
-          ...prev,
-          storyId: assets.storyId,
-          storyName: assets.storyName,
-          title: assets.storyName,
-          coverImageUrl: firstImg?.url ?? null,
-          coverImageId: firstImg?.id ?? null,
-          copyrightText:
-            dir === "rtl"
-              ? `جميع الحقوق محفوظة © ${new Date().getFullYear()} ${prev.authorName || authorDefaultName || "المؤلف"}.`
-              : `Copyright © ${new Date().getFullYear()} ${prev.authorName || authorDefaultName || "Author"}. All rights reserved.`,
-          rightsNotice: defaultRightsNotice(dir),
-          introTitle: dir === "rtl" ? "مقدمة" : "Introduction",
-          chapters,
-          design: {
-            ...prev.design,
-            direction: dir,
-            fontFamily: dir === "rtl" ? preset.fontRtl : preset.fontLtr,
-          },
-        }));
-        setPreviewIdx(0);
+        setDraft((prev) => {
+          const nextBase: BookDraftInput = {
+            ...prev,
+            storyId: assets.storyId,
+            storyName: assets.storyName,
+            bookLanguage: langCode,
+            title: assets.storyName,
+            coverImageUrl: firstImg?.url ?? null,
+            coverImageId: firstImg?.id ?? null,
+            copyrightText: defaultCopyrightFor(
+              detectedDir,
+              prev.authorName || authorDefaultName,
+            ),
+            rightsNotice: defaultRightsNotice(detectedDir),
+            introTitle: detectedDir === "rtl" ? "مقدمة الكتاب" : "Introduction",
+            backCoverTitle:
+              detectedDir === "rtl" ? "عن هذا الكتاب" : "About This Book",
+            chapters,
+            design: {
+              ...prev.design,
+              direction: detectedDir,
+              fontFamily:
+                detectedDir === "rtl" ? preset.fontRtl : preset.fontLtr,
+            },
+          };
+          return {
+            ...nextBase,
+            editorialPages: buildEditorialBlueprint(nextBase),
+          };
+        });
         setNotice(ui.storyLoaded(assets.images.length));
       } catch (err) {
         setError(
@@ -370,7 +492,6 @@ export default function BookPublisher({
     [getIdToken, draft.design.template, authorDefaultName, ui],
   );
 
-  // Auto-load currently selected story if user opened Publisher while viewing a story
   useEffect(() => {
     if (initialStory?.id && !draft.storyId && !activeBookId) {
       setSelectedStoryId(initialStory.id);
@@ -378,10 +499,138 @@ export default function BookPublisher({
     }
   }, [initialStory?.id]);
 
-  const pages = useMemo(() => paginateBook(draft), [draft]);
-  const safePreviewIdx = Math.min(previewIdx, Math.max(0, pages.length - 1));
-  const currentPage = pages[safePreviewIdx] ?? pages[0]!;
-  const activePreset = getTemplatePreset(draft.design.template);
+  const handleComposeNarrativeWithAi = async () => {
+    if (composingAi) return;
+    if (storyImages.length === 0 && draft.chapters.every((c) => !c.body.trim())) {
+      setError(
+        isAr
+          ? "استورد قصة من My Stories أولاً قبل التأليف بالذكاء الاصطناعي."
+          : "Import a story from My Stories first before running AI composition.",
+      );
+      return;
+    }
+
+    setComposingAi(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const tok = await getIdToken();
+      const [provider, keyId, ...rest] = selectedModelKey.split("|");
+      const modelName = rest.join("|");
+      const modelSelection =
+        provider && keyId && modelName
+          ? { provider, keyId, modelName }
+          : undefined;
+
+      const scenesInput =
+        storyImages.length > 0
+          ? storyImages.map((img, i) => ({
+              imageId: img.id,
+              storyId: img.storyId,
+              url: img.url,
+              sceneNumber: img.sceneNumber || i + 1,
+              prompt: img.cleanSummary || img.prompt,
+              narration: img.narration,
+            }))
+          : draft.chapters.flatMap((ch, ci) =>
+              ch.images.map((im, ii) => ({
+                imageId: im.imageId,
+                storyId: im.storyId,
+                url: im.url,
+                sceneNumber: ci * 10 + ii + 1,
+                prompt: im.caption || ch.body.slice(0, 240),
+              })),
+            );
+
+      const composed = await composeBookNarrativeApi(tok, {
+        storyName: draft.storyName || draft.title,
+        script:
+          storyScript ||
+          draft.chapters
+            .map((c) => `${c.title}\n${c.body}`)
+            .join("\n\n")
+            .slice(0, 10_000),
+        characterTraits: storyTraits,
+        bookLanguage: draft.bookLanguage || (draft.design.direction === "rtl" ? "ar" : "en"),
+        narrativeTone: draft.narrativeTone || "literary",
+        authorName: draft.authorName || authorDefaultName,
+        preservePlot,
+        includeDialogue,
+        customInstructions: authorInstructions.trim() || undefined,
+        modelSelection,
+        scenes: scenesInput,
+      });
+
+      const preset = getTemplatePreset(draft.design.template);
+      const nextDir = composed.direction;
+
+      let generatedPageCount = 0;
+      setDraft((prev) => {
+        const nextBase: BookDraftInput = {
+          ...prev,
+          bookLanguage: composed.bookLanguage,
+          title: composed.title || prev.title,
+          subtitle: composed.subtitle || prev.subtitle,
+          includeTitlePage: true,
+          includeIntro: Boolean(composed.introText.trim()),
+          introTitle: composed.introTitle || prev.introTitle,
+          introText: composed.introText || prev.introText,
+          includeToc: true,
+          includeBackCover: true,
+          backCoverTitle: composed.backCoverTitle || prev.backCoverTitle,
+          backCoverText: composed.backCoverText || prev.backCoverText,
+          copyrightText: defaultCopyrightFor(
+            nextDir,
+            prev.authorName || authorDefaultName,
+          ),
+          rightsNotice: defaultRightsNotice(nextDir),
+          chapters: composed.chapters,
+          design: {
+            ...prev.design,
+            direction: nextDir,
+            imageLayout: "editorial_auto",
+            fontFamily: nextDir === "rtl" ? preset.fontRtl : preset.fontLtr,
+          },
+        };
+        const blueprint = buildEditorialBlueprint(nextBase);
+        generatedPageCount = blueprint.length;
+        return {
+          ...nextBase,
+          editorialPages: blueprint,
+        };
+      });
+
+      setNotice(
+        ui.composedOk(
+          composed.chapters.length,
+          generatedPageCount,
+          composed.modelUsed.modelName,
+        ),
+      );
+      setTab("studio");
+    } catch (err) {
+      setError(
+        err instanceof BookApiError
+          ? err.message
+          : isAr
+            ? "تعذّر تأليف السرد بالذكاء الاصطناعي. تحقق من نموذجك في مركز المزودين."
+            : "AI narrative composition failed. Check your active model in Provider Center.",
+      );
+    } finally {
+      setComposingAi(false);
+    }
+  };
+
+  const handleRebuildEditorialPages = useCallback(() => {
+    let count = 0;
+    setDraft((prev) => {
+      const blueprint = buildEditorialBlueprint(prev);
+      count = blueprint.length;
+      return { ...prev, editorialPages: blueprint };
+    });
+    setNotice(ui.syncedPagesOk(count));
+  }, [ui]);
 
   const applyTemplate = (tplId: BookTemplateId) => {
     const p = getTemplatePreset(tplId);
@@ -406,9 +655,16 @@ export default function BookPublisher({
     setNotice("");
     try {
       const tok = await getIdToken();
+      const payload: BookDraftInput = {
+        ...draft,
+        editorialPages:
+          draft.editorialPages && draft.editorialPages.length > 0
+            ? draft.editorialPages
+            : buildEditorialBlueprint(draft),
+      };
       const saved = activeBookId
-        ? await updateSavedBook(tok, activeBookId, draft)
-        : await createSavedBook(tok, draft);
+        ? await updateSavedBook(tok, activeBookId, payload)
+        : await createSavedBook(tok, payload);
       setActiveBookId(saved.id);
       setSavedBooks((prev) => [
         saved,
@@ -432,47 +688,55 @@ export default function BookPublisher({
     setNotice("");
     try {
       const tok = await getIdToken();
-      setExportProgress({ cur: 1, tot: pages.length });
+      const total = resolveEditorialBookPages(draft).length;
+      setExportProgress({ cur: 1, tot: total });
       const res = await exportDirectBookPdf(draft, tok, (cur, tot) =>
         setExportProgress({ cur, tot }),
       );
       const mb = (res.sizeBytes / (1024 * 1024)).toFixed(2);
       setNotice(ui.exportedOk(res.pageCount, mb));
       if (activeBookId) {
-        const up = await markBookExported(tok, activeBookId, res.pageCount).catch(
+        const updated = await markBookExported(tok, activeBookId, res.pageCount).catch(
           () => null,
         );
-        if (up) {
-          setSavedBooks((prev) => prev.map((b) => (b.id === up.id ? up : b)));
+        if (updated) {
+          setSavedBooks((prev) =>
+            prev.map((b) => (b.id === updated.id ? updated : b)),
+          );
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "PDF export failed.");
+      setError(
+        err instanceof Error ? err.message : "Direct PDF export failed.",
+      );
     } finally {
       setExportProgress(null);
     }
   };
 
-  const handlePrintVectorPdf = async () => {
+  const handlePrintPdf = () => {
     setError("");
     const totalPages = openPrintFriendlyBookPdf(draft);
     if (activeBookId) {
-      try {
-        const tok = await getIdToken();
-        const up = await markBookExported(tok, activeBookId, totalPages);
-        setSavedBooks((prev) => prev.map((b) => (b.id === up.id ? up : b)));
-      } catch {
-        // ignore
-      }
+      void getIdToken()
+        .then((tok) => markBookExported(tok, activeBookId, totalPages))
+        .then((updated) =>
+          setSavedBooks((prev) =>
+            prev.map((b) => (b.id === updated.id ? updated : b)),
+          ),
+        )
+        .catch(() => undefined);
     }
   };
 
   const handleOpenSavedBook = async (book: SavedBookProject) => {
     setActiveBookId(book.id);
-    setSelectedStoryId(book.storyId ?? "");
     setDraft({
       storyId: book.storyId,
       storyName: book.storyName,
+      bookLanguage:
+        book.bookLanguage || (book.design.direction === "rtl" ? "ar" : "en"),
+      narrativeTone: book.narrativeTone || "literary",
       title: book.title,
       subtitle: book.subtitle,
       authorName: book.authorName,
@@ -480,25 +744,34 @@ export default function BookPublisher({
       coverImageId: book.coverImageId,
       copyrightText: book.copyrightText,
       rightsNotice: book.rightsNotice,
+      includeTitlePage: book.includeTitlePage !== false,
       includeIntro: book.includeIntro,
       introTitle: book.introTitle,
       introText: book.introText,
       includeToc: book.includeToc,
+      includeBackCover: book.includeBackCover !== false,
+      backCoverTitle: book.backCoverTitle || "",
+      backCoverText: book.backCoverText || "",
       chapters: book.chapters,
+      editorialPages: book.editorialPages,
       design: book.design,
     });
-    setPreviewIdx(0);
-    setTab("setup");
-    setNotice("");
     if (book.storyId) {
+      setSelectedStoryId(book.storyId);
       try {
         const tok = await getIdToken();
         const assets = await fetchStoryBookAssets(tok, book.storyId);
         setStoryImages(assets.images);
+        setStoryScript(assets.script || "");
+        setStoryTraits(assets.characterTraits ?? []);
       } catch {
         setStoryImages([]);
       }
+    } else {
+      setStoryImages([]);
     }
+    setTab("studio");
+    setNotice(isAr ? `تم فتح الكتاب «${book.title}».` : `Opened "${book.title}".`);
   };
 
   const handleDeleteSavedBook = async (bookId: string) => {
@@ -507,8 +780,10 @@ export default function BookPublisher({
       await deleteSavedBookApi(tok, bookId);
       setSavedBooks((prev) => prev.filter((b) => b.id !== bookId));
       if (activeBookId === bookId) setActiveBookId(null);
-    } catch {
-      setError("Could not delete saved book.");
+    } catch (err) {
+      setError(
+        err instanceof BookApiError ? err.message : "Could not delete book.",
+      );
     }
   };
 
@@ -526,48 +801,58 @@ export default function BookPublisher({
     if (target < 0 || target >= draft.chapters.length) return;
     setDraft((prev) => {
       const next = [...prev.chapters];
-      const [item] = next.splice(idx, 1);
-      next.splice(target, 0, item!);
+      const item = next[idx]!;
+      next[idx] = next[target]!;
+      next[target] = item;
       return { ...prev, chapters: next };
     });
   };
 
-  const moveChapterImage = (chIdx: number, imgIdx: number, delta: -1 | 1) => {
-    const ch = draft.chapters[chIdx];
-    if (!ch) return;
-    const target = imgIdx + delta;
-    if (target < 0 || target >= ch.images.length) return;
-    const nextImgs = [...ch.images];
-    const [item] = nextImgs.splice(imgIdx, 1);
-    nextImgs.splice(target, 0, item!);
-    updateChapter(chIdx, { images: nextImgs });
-  };
+  const totalPageCount = useMemo(
+    () => resolveEditorialBookPages(draft).length,
+    [draft],
+  );
 
   return (
     <section
       className="bp-root"
       dir={isRtl ? "rtl" : "ltr"}
-      aria-label={ui.title}
-      data-testid="book-publisher"
+      data-testid="book-publisher-studio"
     >
+      {/* ==================== STUDIO HEADER ==================== */}
       <header className="bp-header">
         <div className="bp-head-row">
           <div className="bp-title-block">
-            <span className="bp-icon-box" aria-hidden="true">
-              <BookMarked size={22} />
-            </span>
+            <div className="bp-icon-box">
+              <BookOpen size={22} />
+            </div>
             <div>
-              <h1>{ui.title}</h1>
-              <p>{ui.subtitle}</p>
+              <h1>{ui.studioTitle}</h1>
+              <p>{ui.studioSub}</p>
             </div>
           </div>
+
           <div className="bp-row">
+            <button
+              type="button"
+              className="bp-btn"
+              onClick={() => {
+                setActiveBookId(null);
+                setDraft(makeInitialDraft(locale, authorDefaultName));
+                setNotice("");
+                setError("");
+                setTab("setup");
+              }}
+            >
+              <Plus size={14} />
+              <span>{ui.newBook}</span>
+            </button>
             <button
               type="button"
               className="bp-btn"
               disabled={saving}
               onClick={() => void handleSaveBook()}
-              data-testid="button-book-save"
+              data-testid="button-save-book"
             >
               {saving ? (
                 <LoaderCircle className="loading-spinner" size={14} />
@@ -581,7 +866,7 @@ export default function BookPublisher({
               className="bp-btn is-primary"
               disabled={Boolean(exportProgress)}
               onClick={() => void handleExportDirectPdf()}
-              data-testid="button-book-export-pdf"
+              data-testid="button-export-direct-pdf"
             >
               {exportProgress ? (
                 <LoaderCircle className="loading-spinner" size={14} />
@@ -600,11 +885,23 @@ export default function BookPublisher({
         <nav className="bp-tabs" role="tablist">
           {(
             [
-              ["setup", ui.tabSetup, <BookOpen size={14} key="s" />],
-              ["chapters", `${ui.tabChapters} (${draft.chapters.length})`, <FileText size={14} key="c" />],
-              ["design", ui.tabDesign, <Palette size={14} key="d" />],
-              ["preview", `${ui.tabPreview} (${pages.length})`, <Eye size={14} key="p" />],
-              ["saved", `${ui.tabSaved} (${savedBooks.length})`, <Layers size={14} key="v" />],
+              ["setup", ui.tabSetup, <Wand2 size={14} key="st" />],
+              [
+                "chapters",
+                `${ui.tabChapters} (${draft.chapters.length})`,
+                <Layers size={14} key="ch" />,
+              ],
+              ["design", ui.tabDesign, <Palette size={14} key="ds" />],
+              [
+                "studio",
+                `${ui.tabStudio} (${totalPageCount})`,
+                <Eye size={14} key="pr" />,
+              ],
+              [
+                "saved",
+                `${ui.tabSaved} (${savedBooks.length})`,
+                <BookMarked size={14} key="sv" />,
+              ],
             ] as const
           ).map(([id, label, icon]) => (
             <button
@@ -636,229 +933,428 @@ export default function BookPublisher({
         </div>
       )}
 
-      {/* TAB 1: COVER & STRUCTURE */}
+      {/* ==================== TAB 1: SETUP + LANGUAGE + AI COMPOSER ==================== */}
       {tab === "setup" && (
-        <div className="bp-panel">
-          <div className="bp-field">
-            <label htmlFor="bp-story-select">{ui.importStoryLbl}</label>
-            <div className="bp-row">
-              <div style={{ flex: 1, minWidth: 200 }}>
+        <>
+          <div className="bp-panel">
+            <div className="bp-field">
+              <label>{ui.sourceStory}</label>
+              <div className="bp-row">
+                <div style={{ flex: 1, minWidth: 210 }}>
+                  <AppSelect
+                    title={ui.sourceStory}
+                    value={selectedStoryId}
+                    placeholder={ui.pickStory}
+                    searchable={stories.length >= 6}
+                    dir={isRtl ? "rtl" : "ltr"}
+                    testId="select-book-story"
+                    options={stories.map((s) => ({
+                      value: s.id,
+                      label: s.storyName || s.id,
+                      badge: `${s.imageCount} ${isAr ? "صور" : "imgs"}`,
+                    }))}
+                    onChange={(nextId) => {
+                      setSelectedStoryId(nextId);
+                      if (nextId) void importStoryIntoBook(nextId);
+                    }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="bp-btn is-primary"
+                  disabled={!selectedStoryId || loadingStory}
+                  onClick={() => void importStoryIntoBook(selectedStoryId)}
+                >
+                  {loadingStory ? (
+                    <LoaderCircle className="loading-spinner" size={14} />
+                  ) : (
+                    <FileText size={14} />
+                  )}
+                  <span>{loadingStory ? ui.loadingStory : ui.loadStoryBtn}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* AI Literary Narrative Composer & Book Language Selector */}
+          <div className="bp-panel bp-ai-composer-card">
+            <div className="bp-head-row">
+              <div className="bp-row">
+                <Sparkles size={18} style={{ color: "var(--app-accent-text)" }} />
+                <div>
+                  <h3 className="bp-section-title">{ui.aiSectionTitle}</h3>
+                  <p className="bp-section-sub">{ui.aiSectionSub}</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bp-grid-3">
+              <div className="bp-field">
+                <label>
+                  <Globe size={12} style={{ verticalAlign: "middle", marginInlineEnd: 4 }} />
+                  {ui.bookLangLbl}
+                </label>
                 <AppSelect
-                  id="bp-story-select"
-                  title={ui.importStoryLbl}
-                  value={selectedStoryId}
-                  placeholder={ui.pickStoryPh}
+                  title={ui.bookLangLbl}
+                  value={draft.bookLanguage || (draft.design.direction === "rtl" ? "ar" : "en")}
+                  searchable
                   dir={isRtl ? "rtl" : "ltr"}
-                  options={stories.map((st) => ({
-                    value: st.id,
-                    label: st.storyName,
-                    badge: `${st.imageCount}`,
+                  testId="select-book-language"
+                  options={BOOK_LANGUAGES.map((l) => ({
+                    value: l.code,
+                    label: isAr ? l.labelAr : `${l.labelEn} (${l.nativeLabel})`,
+                    badge: l.direction.toUpperCase(),
                   }))}
-                  onChange={setSelectedStoryId}
+                  onChange={handleBookLanguageChange}
                 />
               </div>
+
+              <div className="bp-field">
+                <label>{ui.toneLbl}</label>
+                <AppSelect
+                  title={ui.toneLbl}
+                  value={draft.narrativeTone || "literary"}
+                  dir={isRtl ? "rtl" : "ltr"}
+                  options={NARRATIVE_TONE_OPTIONS.map((t) => ({
+                    value: t.id,
+                    label: isAr ? t.labelAr : t.labelEn,
+                  }))}
+                  onChange={(val) =>
+                    setDraft((p) => ({
+                      ...p,
+                      narrativeTone: val as BookNarrativeTone,
+                    }))
+                  }
+                />
+              </div>
+
+              <div className="bp-field">
+                <label>{ui.modelLbl}</label>
+                <AppSelect
+                  title={ui.modelLbl}
+                  value={selectedModelKey}
+                  placeholder={ui.noModels}
+                  searchable={writerModels.length >= 6}
+                  disabled={writerModels.length === 0}
+                  dir={isRtl ? "rtl" : "ltr"}
+                  valueDir="ltr"
+                  options={writerModels.map((m) => ({
+                    value: `${m.provider}|${m.keyId}|${m.modelName}`,
+                    label: m.modelName,
+                    subtitle: m.providerName,
+                    badge: m.recommended ? "★" : m.providerName,
+                  }))}
+                  onChange={setSelectedModelKey}
+                />
+              </div>
+            </div>
+
+            <div className="bp-row">
+              <label className="bp-check-row">
+                <input
+                  type="checkbox"
+                  checked={preservePlot}
+                  onChange={(e) => setPreservePlot(e.currentTarget.checked)}
+                />
+                <span>{ui.preservePlotLbl}</span>
+              </label>
+              <label className="bp-check-row">
+                <input
+                  type="checkbox"
+                  checked={includeDialogue}
+                  onChange={(e) => setIncludeDialogue(e.currentTarget.checked)}
+                />
+                <span>{ui.includeDialogueLbl}</span>
+              </label>
+            </div>
+
+            <div className="bp-field">
+              <label>{ui.authorNotesLbl}</label>
+              <input
+                className="bp-input"
+                dir="auto"
+                placeholder={ui.authorNotesPh}
+                value={authorInstructions}
+                onChange={(e) => setAuthorInstructions(e.currentTarget.value)}
+              />
+            </div>
+
+            <div className="bp-row">
               <button
                 type="button"
                 className="bp-btn is-primary"
-                disabled={!selectedStoryId || loadingStory}
-                onClick={() => void importStoryIntoBook(selectedStoryId)}
-                data-testid="button-book-import-story"
+                disabled={composingAi || writerModels.length === 0}
+                onClick={() => void handleComposeNarrativeWithAi()}
+                data-testid="button-compose-book-ai"
               >
-                {loadingStory && (
-                  <LoaderCircle className="loading-spinner" size={14} />
+                {composingAi ? (
+                  <LoaderCircle className="loading-spinner" size={15} />
+                ) : (
+                  <Wand2 size={15} />
                 )}
-                <span>{loadingStory ? ui.loadingStory : ui.loadStoryBtn}</span>
+                <span>{composingAi ? ui.composingBtn : ui.composeBtn}</span>
               </button>
             </div>
           </div>
 
-          <div className="bp-grid-2">
-            <div className="bp-field">
-              <label>{ui.bookTitleLbl}</label>
-              <input
-                className="bp-input"
-                dir="auto"
-                maxLength={160}
-                value={draft.title}
-                onChange={(e) =>
-                  setDraft({ ...draft, title: e.currentTarget.value })
-                }
-              />
-            </div>
-            <div className="bp-field">
-              <label>{ui.authorLbl}</label>
-              <input
-                className="bp-input"
-                dir="auto"
-                maxLength={120}
-                value={draft.authorName}
-                onChange={(e) =>
-                  setDraft({ ...draft, authorName: e.currentTarget.value })
-                }
-              />
-            </div>
-          </div>
-
-          <div className="bp-grid-2">
-            <div className="bp-field">
-              <label>{ui.subtitleLbl}</label>
-              <input
-                className="bp-input"
-                dir="auto"
-                maxLength={220}
-                value={draft.subtitle}
-                onChange={(e) =>
-                  setDraft({ ...draft, subtitle: e.currentTarget.value })
-                }
-              />
-            </div>
-            <div className="bp-field">
-              <label>{ui.coverImgLbl}</label>
-              <AppSelect
-                title={ui.coverImgLbl}
-                value={draft.coverImageId ?? ""}
-                placeholder={ui.noCover}
-                dir={isRtl ? "rtl" : "ltr"}
-                options={[
-                  { value: "", label: ui.noCover },
-                  ...storyImages.map((img, i) => {
-                    const fmt = formatStoryImageLabel(img, i, isAr);
-                    return {
-                      value: img.id,
-                      label: fmt.label,
-                      subtitle: fmt.subtitle,
-                      imageUrl: img.url,
-                    };
-                  }),
-                ]}
-                onChange={(val) => {
-                  const chosen = storyImages.find((img) => img.id === val);
-                  setDraft({
-                    ...draft,
-                    coverImageId: chosen?.id ?? null,
-                    coverImageUrl: chosen?.url ?? null,
-                  });
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="bp-field">
-            <label>{ui.copyrightLbl}</label>
-            <textarea
-              className="bp-textarea"
-              dir="auto"
-              value={draft.copyrightText}
-              onChange={(e) =>
-                setDraft({ ...draft, copyrightText: e.currentTarget.value })
-              }
-            />
-          </div>
-
-          <div className="bp-field">
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <ShieldAlert size={14} />
-              <span>{ui.rightsLbl}</span>
-            </label>
-            <textarea
-              className="bp-textarea"
-              dir="auto"
-              value={draft.rightsNotice}
-              onChange={(e) =>
-                setDraft({ ...draft, rightsNotice: e.currentTarget.value })
-              }
-            />
-          </div>
-
-          <div className="bp-row">
-            <label className="bp-check-row">
-              <input
-                type="checkbox"
-                checked={draft.includeToc}
-                onChange={(e) =>
-                  setDraft({ ...draft, includeToc: e.currentTarget.checked })
-                }
-              />
-              <span>{ui.includeToc}</span>
-            </label>
-            <label className="bp-check-row">
-              <input
-                type="checkbox"
-                checked={draft.includeIntro}
-                onChange={(e) =>
-                  setDraft({ ...draft, includeIntro: e.currentTarget.checked })
-                }
-              />
-              <span>{ui.includeIntro}</span>
-            </label>
-          </div>
-
-          {draft.includeIntro && (
+          {/* Book Metadata, Cover & Front/Back Matter */}
+          <div className="bp-panel">
             <div className="bp-grid-2">
               <div className="bp-field">
-                <label>{ui.introTitleLbl}</label>
+                <label>{ui.bookTitle}</label>
                 <input
                   className="bp-input"
                   dir="auto"
-                  value={draft.introTitle}
+                  value={draft.title}
                   onChange={(e) =>
-                    setDraft({ ...draft, introTitle: e.currentTarget.value })
+                    setDraft((p) => ({ ...p, title: e.currentTarget.value }))
                   }
                 />
               </div>
-              <div className="bp-field" style={{ gridColumn: "1 / -1" }}>
-                <label>{ui.introBodyLbl}</label>
-                <textarea
-                  className="bp-textarea"
+              <div className="bp-field">
+                <label>{ui.authorName}</label>
+                <input
+                  className="bp-input"
                   dir="auto"
-                  value={draft.introText}
+                  value={draft.authorName}
                   onChange={(e) =>
-                    setDraft({ ...draft, introText: e.currentTarget.value })
+                    setDraft((p) => ({ ...p, authorName: e.currentTarget.value }))
                   }
                 />
               </div>
             </div>
-          )}
-        </div>
+
+            <div className="bp-grid-2">
+              <div className="bp-field">
+                <label>{ui.bookSubtitle}</label>
+                <input
+                  className="bp-input"
+                  dir="auto"
+                  value={draft.subtitle}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, subtitle: e.currentTarget.value }))
+                  }
+                />
+              </div>
+              <div className="bp-field">
+                <label>{ui.coverImage}</label>
+                <AppSelect
+                  title={ui.coverImage}
+                  value={draft.coverImageId ?? ""}
+                  placeholder={ui.noCover}
+                  searchable={storyImages.length >= 6}
+                  dir={isRtl ? "rtl" : "ltr"}
+                  options={[
+                    { value: "", label: ui.noCover },
+                    ...storyImages.map((img, i) => {
+                      const fmt = formatStoryImageLabel(img, i, isAr);
+                      return {
+                        value: img.id,
+                        label: fmt.label,
+                        subtitle: fmt.subtitle,
+                        imageUrl: img.url,
+                      };
+                    }),
+                  ]}
+                  onChange={(id) => {
+                    const img = storyImages.find((s) => s.id === id) ?? null;
+                    setDraft((p) => ({
+                      ...p,
+                      coverImageId: img?.id ?? null,
+                      coverImageUrl: img?.url ?? null,
+                    }));
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="bp-row">
+              <label className="bp-check-row">
+                <input
+                  type="checkbox"
+                  checked={draft.includeTitlePage !== false}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      includeTitlePage: e.currentTarget.checked,
+                    }))
+                  }
+                />
+                <span>{ui.includeTitlePage}</span>
+              </label>
+              <label className="bp-check-row">
+                <input
+                  type="checkbox"
+                  checked={draft.includeToc}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, includeToc: e.currentTarget.checked }))
+                  }
+                />
+                <span>{ui.includeToc}</span>
+              </label>
+              <label className="bp-check-row">
+                <input
+                  type="checkbox"
+                  checked={draft.includeIntro}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, includeIntro: e.currentTarget.checked }))
+                  }
+                />
+                <span>{ui.includeIntro}</span>
+              </label>
+              <label className="bp-check-row">
+                <input
+                  type="checkbox"
+                  checked={draft.includeBackCover !== false}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      includeBackCover: e.currentTarget.checked,
+                    }))
+                  }
+                />
+                <span>{ui.includeBackCover}</span>
+              </label>
+            </div>
+
+            {draft.includeIntro && (
+              <div className="bp-grid-2">
+                <div className="bp-field">
+                  <label>{ui.introTitle}</label>
+                  <input
+                    className="bp-input"
+                    dir="auto"
+                    value={draft.introTitle}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, introTitle: e.currentTarget.value }))
+                    }
+                  />
+                </div>
+                <div className="bp-field">
+                  <label>{ui.introText}</label>
+                  <textarea
+                    className="bp-textarea"
+                    dir="auto"
+                    value={draft.introText}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, introText: e.currentTarget.value }))
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {draft.includeBackCover !== false && (
+              <div className="bp-grid-2">
+                <div className="bp-field">
+                  <label>{ui.backCoverTitle}</label>
+                  <input
+                    className="bp-input"
+                    dir="auto"
+                    value={draft.backCoverTitle ?? ""}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        backCoverTitle: e.currentTarget.value,
+                      }))
+                    }
+                  />
+                </div>
+                <div className="bp-field">
+                  <label>{ui.backCoverText}</label>
+                  <textarea
+                    className="bp-textarea"
+                    dir="auto"
+                    value={draft.backCoverText ?? ""}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        backCoverText: e.currentTarget.value,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="bp-grid-2">
+              <div className="bp-field">
+                <label>{ui.copyrightLabel}</label>
+                <input
+                  className="bp-input"
+                  dir="auto"
+                  value={draft.copyrightText}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, copyrightText: e.currentTarget.value }))
+                  }
+                />
+              </div>
+              <div className="bp-field">
+                <label>
+                  <ShieldAlert size={13} style={{ verticalAlign: "middle", marginInlineEnd: 4 }} />
+                  {ui.rightsLabel}
+                </label>
+                <textarea
+                  className="bp-textarea"
+                  dir="auto"
+                  value={draft.rightsNotice}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, rightsNotice: e.currentTarget.value }))
+                  }
+                />
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
-      {/* TAB 2: CHAPTERS & IMAGE ORDERING */}
+      {/* ==================== TAB 2: CHAPTERS ==================== */}
       {tab === "chapters" && (
         <div className="bp-panel">
           <div className="bp-head-row">
-            <strong>
+            <strong style={{ fontSize: 15 }}>
               {ui.tabChapters} ({draft.chapters.length})
             </strong>
-            <button
-              type="button"
-              className="bp-btn is-primary"
-              onClick={() =>
-                setDraft((prev) => ({
-                  ...prev,
-                  chapters: [
-                    ...prev.chapters,
-                    {
-                      id: `ch_${Date.now()}`,
-                      title:
-                        prev.design.direction === "rtl"
-                          ? `الفصل ${prev.chapters.length + 1}`
-                          : `Chapter ${prev.chapters.length + 1}`,
-                      body: "",
-                      images: [],
-                    },
-                  ],
-                }))
-              }
-            >
-              <Plus size={14} />
-              <span>{ui.addChapter}</span>
-            </button>
+            <div className="bp-row">
+              <button
+                type="button"
+                className="bp-btn"
+                onClick={handleRebuildEditorialPages}
+              >
+                <Wand2 size={14} />
+                <span>{ui.syncPagesBtn}</span>
+              </button>
+              <button
+                type="button"
+                className="bp-btn is-primary"
+                onClick={() =>
+                  setDraft((p) => ({
+                    ...p,
+                    chapters: [
+                      ...p.chapters,
+                      {
+                        id: `ch_${Date.now()}`,
+                        title:
+                          p.design.direction === "rtl"
+                            ? `الفصل ${p.chapters.length + 1}`
+                            : `Chapter ${p.chapters.length + 1}`,
+                        body: "",
+                        images: [],
+                      },
+                    ],
+                  }))
+                }
+              >
+                <Plus size={14} />
+                <span>{ui.addChapter}</span>
+              </button>
+            </div>
           </div>
 
           {draft.chapters.map((ch, idx) => (
-            <article key={ch.id} className="bp-chapter-card">
+            <div key={ch.id} className="bp-chapter-card">
               <div className="bp-head-row">
-                <strong>
+                <strong style={{ fontSize: 13.5, color: "var(--app-accent-text)" }}>
                   #{idx + 1} · {ch.title}
                 </strong>
                 <div className="bp-row">
@@ -867,7 +1363,6 @@ export default function BookPublisher({
                     className="bp-btn"
                     disabled={idx === 0}
                     onClick={() => moveChapter(idx, -1)}
-                    aria-label="Move up"
                   >
                     <ArrowUp size={13} />
                   </button>
@@ -876,7 +1371,6 @@ export default function BookPublisher({
                     className="bp-btn"
                     disabled={idx === draft.chapters.length - 1}
                     onClick={() => moveChapter(idx, 1)}
-                    aria-label="Move down"
                   >
                     <ArrowDown size={13} />
                   </button>
@@ -885,9 +1379,9 @@ export default function BookPublisher({
                       type="button"
                       className="bp-btn is-danger"
                       onClick={() =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          chapters: prev.chapters.filter((_, i) => i !== idx),
+                        setDraft((p) => ({
+                          ...p,
+                          chapters: p.chapters.filter((_, i) => i !== idx),
                         }))
                       }
                     >
@@ -897,22 +1391,47 @@ export default function BookPublisher({
                 </div>
               </div>
 
+              <div className="bp-grid-2">
+                <div className="bp-field">
+                  <label>{ui.chapterTitle}</label>
+                  <input
+                    className="bp-input"
+                    dir="auto"
+                    value={ch.title}
+                    onChange={(e) =>
+                      updateChapter(idx, { title: e.currentTarget.value })
+                    }
+                  />
+                </div>
+                <div className="bp-field">
+                  <label>{ui.chapterSubtitle}</label>
+                  <input
+                    className="bp-input"
+                    dir="auto"
+                    value={ch.subtitle ?? ""}
+                    onChange={(e) =>
+                      updateChapter(idx, { subtitle: e.currentTarget.value })
+                    }
+                  />
+                </div>
+              </div>
+
               <div className="bp-field">
-                <label>{ui.chapterTitleLbl}</label>
+                <label>{ui.chapterQuote}</label>
                 <input
                   className="bp-input"
                   dir="auto"
-                  value={ch.title}
+                  value={ch.quote ?? ""}
                   onChange={(e) =>
-                    updateChapter(idx, { title: e.currentTarget.value })
+                    updateChapter(idx, { quote: e.currentTarget.value })
                   }
                 />
               </div>
 
               <div className="bp-field">
-                <label>{ui.chapterBodyLbl}</label>
+                <label>{ui.chapterBody}</label>
                 <textarea
-                  className="bp-textarea"
+                  className="bp-textarea bp-textarea-tall"
                   dir="auto"
                   value={ch.body}
                   onChange={(e) =>
@@ -921,25 +1440,39 @@ export default function BookPublisher({
                 />
               </div>
 
-              {ch.images.length > 0 && (
-                <div className="bp-field">
-                  <label>{ui.chapterImgsLbl}</label>
+              <div className="bp-field">
+                <label>
+                  {ui.chapterImages} ({ch.images.length})
+                </label>
+                {ch.images.length > 0 && (
                   <div className="bp-img-strip">
-                    {ch.images.map((img, iIdx) => (
-                      <div key={`${img.imageId}-${iIdx}`} className="bp-img-thumb">
-                        <img src={img.url} alt="" loading="lazy" />
+                    {ch.images.map((im, imgIdx) => (
+                      <div key={`${im.imageId}_${imgIdx}`} className="bp-img-thumb">
+                        <img src={im.url} alt="" />
                         <div className="bp-img-thumb-actions">
                           <button
                             type="button"
-                            disabled={iIdx === 0}
-                            onClick={() => moveChapterImage(idx, iIdx, -1)}
+                            disabled={imgIdx === 0}
+                            onClick={() => {
+                              const next = [...ch.images];
+                              const tmp = next[imgIdx]!;
+                              next[imgIdx] = next[imgIdx - 1]!;
+                              next[imgIdx - 1] = tmp;
+                              updateChapter(idx, { images: next });
+                            }}
                           >
                             ◀
                           </button>
                           <button
                             type="button"
-                            disabled={iIdx === ch.images.length - 1}
-                            onClick={() => moveChapterImage(idx, iIdx, 1)}
+                            disabled={imgIdx === ch.images.length - 1}
+                            onClick={() => {
+                              const next = [...ch.images];
+                              const tmp = next[imgIdx]!;
+                              next[imgIdx] = next[imgIdx + 1]!;
+                              next[imgIdx + 1] = tmp;
+                              updateChapter(idx, { images: next });
+                            }}
                           >
                             ▶
                           </button>
@@ -947,7 +1480,7 @@ export default function BookPublisher({
                             type="button"
                             onClick={() =>
                               updateChapter(idx, {
-                                images: ch.images.filter((_, k) => k !== iIdx),
+                                images: ch.images.filter((_, j) => j !== imgIdx),
                               })
                             }
                           >
@@ -957,281 +1490,246 @@ export default function BookPublisher({
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
 
-              {storyImages.length > 0 && (
-                <AppSelect
-                  title={ui.addStoryImgLbl}
-                  value=""
-                  placeholder={`+ ${ui.addStoryImgLbl}`}
-                  dir={isRtl ? "rtl" : "ltr"}
-                  options={storyImages.map((img, sIdx) => {
-                    const fmt = formatStoryImageLabel(img, sIdx, isAr);
-                    return {
-                      value: img.id,
-                      label: fmt.label,
-                      subtitle: fmt.subtitle,
-                      imageUrl: img.url,
-                    };
-                  })}
-                  onChange={(val) => {
-                    const picked = storyImages.find((s) => s.id === val);
-                    if (!picked) return;
-                    updateChapter(idx, {
-                      images: [
-                        ...ch.images,
-                        {
-                          imageId: picked.id,
-                          storyId: picked.storyId,
-                          url: picked.url,
-                          caption: formatStoryImageLabel(picked, 0, isAr).subtitle ?? "",
-                        },
-                      ],
-                    });
-                  }}
-                />
-              )}
-            </article>
+                {storyImages.length > 0 && (
+                  <AppSelect
+                    title={ui.addImgToChapter}
+                    value=""
+                    placeholder={`+ ${ui.addImgToChapter}`}
+                    searchable={storyImages.length >= 6}
+                    dir={isRtl ? "rtl" : "ltr"}
+                    options={storyImages.map((img, i) => {
+                      const fmt = formatStoryImageLabel(img, i, isAr);
+                      return {
+                        value: img.id,
+                        label: fmt.label,
+                        subtitle: fmt.subtitle,
+                        imageUrl: img.url,
+                      };
+                    })}
+                    onChange={(imgId) => {
+                      const found = storyImages.find((s) => s.id === imgId);
+                      if (!found) return;
+                      updateChapter(idx, {
+                        images: [
+                          ...ch.images,
+                          {
+                            imageId: found.id,
+                            storyId: found.storyId,
+                            url: found.url,
+                            caption: found.narration?.slice(0, 120) || "",
+                          },
+                        ],
+                      });
+                    }}
+                  />
+                )}
+              </div>
+            </div>
           ))}
         </div>
       )}
 
-      {/* TAB 3: 6 TEMPLATES & DESIGN SETTINGS */}
+      {/* ==================== TAB 3: VISUAL IDENTITY & DESIGN ==================== */}
       {tab === "design" && (
         <div className="bp-panel">
-          <div className="bp-field">
-            <label>{ui.templatesLbl}</label>
-            <div className="bp-template-grid">
-              {BOOK_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  className={`bp-template-card${
-                    draft.design.template === tpl.id ? " is-selected" : ""
-                  }`}
-                  onClick={() => applyTemplate(tpl.id)}
-                  data-testid={`book-template-${tpl.id}`}
-                >
-                  <div className="bp-swatch-row">
-                    <span
-                      className="bp-swatch"
-                      style={{ background: tpl.coverBg }}
-                    />
-                    <span
-                      className="bp-swatch"
-                      style={{ background: tpl.accentColor }}
-                    />
-                    <span
-                      className="bp-swatch"
-                      style={{ background: tpl.paperColor }}
-                    />
-                  </div>
-                  <strong style={{ fontSize: 13.5 }}>
-                    {isAr ? tpl.nameAr : tpl.nameEn}
-                  </strong>
-                  <small style={{ color: "var(--app-secondary)", fontSize: 11.5 }}>
-                    {isAr ? tpl.descAr : tpl.descEn}
-                  </small>
-                </button>
-              ))}
-            </div>
+          <strong style={{ fontSize: 15 }}>{ui.templateHeading}</strong>
+          <div className="bp-template-grid">
+            {BOOK_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                className={`bp-template-card${draft.design.template === tpl.id ? " is-selected" : ""}`}
+                onClick={() => applyTemplate(tpl.id)}
+              >
+                <div className="bp-swatch-row">
+                  <span className="bp-swatch" style={{ background: tpl.coverBg }} />
+                  <span className="bp-swatch" style={{ background: tpl.accentColor }} />
+                  <span className="bp-swatch" style={{ background: tpl.paperColor }} />
+                </div>
+                <strong style={{ fontSize: 13.5 }}>
+                  {isAr ? tpl.nameAr : tpl.nameEn}
+                </strong>
+                <span style={{ fontSize: 11.5, color: "var(--app-secondary)" }}>
+                  {isAr ? tpl.descAr : tpl.descEn}
+                </span>
+              </button>
+            ))}
           </div>
 
           <div className="bp-grid-2">
             <div className="bp-field">
-              <label>{ui.dirLbl}</label>
+              <label>{ui.pageSize}</label>
               <AppSelect
-                title={ui.dirLbl}
-                value={draft.design.direction}
-                dir={isRtl ? "rtl" : "ltr"}
-                options={[
-                  { value: "rtl", label: "Arabic / RTL (من اليمين لليسار)" },
-                  { value: "ltr", label: "English / LTR (Left-to-Right)" },
-                ]}
-                onChange={(val) =>
-                  setDraft({
-                    ...draft,
-                    design: { ...draft.design, direction: val as BookDirection },
-                  })
-                }
-              />
-            </div>
-
-            <div className="bp-field">
-              <label>{ui.pageSizeLbl}</label>
-              <AppSelect
-                title={ui.pageSizeLbl}
+                title={ui.pageSize}
                 value={draft.design.pageSize}
                 dir={isRtl ? "rtl" : "ltr"}
                 options={(Object.keys(PAGE_SIZE_SPECS) as BookPageSize[]).map(
-                  (k) => ({
-                    value: k,
+                  (sz) => ({
+                    value: sz,
                     label: isAr
-                      ? PAGE_SIZE_SPECS[k].labelAr
-                      : PAGE_SIZE_SPECS[k].labelEn,
+                      ? PAGE_SIZE_SPECS[sz].labelAr
+                      : PAGE_SIZE_SPECS[sz].labelEn,
                   }),
                 )}
                 onChange={(val) =>
-                  setDraft({
-                    ...draft,
-                    design: { ...draft.design, pageSize: val as BookPageSize },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, pageSize: val as BookPageSize },
+                  }))
                 }
               />
             </div>
 
             <div className="bp-field">
-              <label>{ui.fontLbl}</label>
+              <label>{ui.fontFamily}</label>
               <AppSelect
-                title={ui.fontLbl}
+                title={ui.fontFamily}
                 value={draft.design.fontFamily}
                 dir={isRtl ? "rtl" : "ltr"}
+                valueDir="ltr"
                 options={FONT_OPTIONS.map((f) => ({
                   value: f.value,
                   label: f.label,
                 }))}
                 onChange={(val) =>
-                  setDraft({
-                    ...draft,
-                    design: { ...draft.design, fontFamily: val },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, fontFamily: val },
+                  }))
                 }
               />
             </div>
 
             <div className="bp-field">
-              <label>{ui.marginLbl}</label>
+              <label>{ui.fontSize}</label>
               <AppSelect
-                title={ui.marginLbl}
-                value={draft.design.marginPreset}
-                dir={isRtl ? "rtl" : "ltr"}
-                options={[
-                  { value: "narrow", label: isAr ? "ضيق" : "Narrow" },
-                  { value: "standard", label: isAr ? "قياسي للنشر" : "Standard Book" },
-                  { value: "wide", label: isAr ? "واسع فاخر" : "Wide Editorial" },
-                ]}
-                onChange={(val) =>
-                  setDraft({
-                    ...draft,
-                    design: {
-                      ...draft.design,
-                      marginPreset: val as BookMarginPreset,
-                    },
-                  })
-                }
-              />
-            </div>
-
-            <div className="bp-field">
-              <label>{ui.textSizeLbl}</label>
-              <AppSelect
-                title={ui.textSizeLbl}
+                title={ui.fontSize}
                 value={draft.design.fontSize}
                 dir={isRtl ? "rtl" : "ltr"}
                 options={[
-                  { value: "small", label: isAr ? "صغير" : "Small" },
-                  { value: "medium", label: isAr ? "متوسط" : "Medium" },
-                  { value: "large", label: isAr ? "كبير" : "Large" },
+                  { value: "small", label: isAr ? "صغير (كثافة عالية)" : "Small (Compact)" },
+                  { value: "medium", label: isAr ? "متوسط (قياسي للنشر)" : "Medium (Editorial)" },
+                  { value: "large", label: isAr ? "كبير (مريح وكتب الأطفال)" : "Large (Easy Reading)" },
                 ]}
                 onChange={(val) =>
-                  setDraft({
-                    ...draft,
-                    design: { ...draft.design, fontSize: val as BookFontSize },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, fontSize: val as BookFontSize },
+                  }))
                 }
               />
             </div>
 
             <div className="bp-field">
-              <label>{ui.imgLayoutLbl}</label>
+              <label>{ui.margins}</label>
               <AppSelect
-                title={ui.imgLayoutLbl}
-                value={draft.design.imageLayout}
+                title={ui.margins}
+                value={draft.design.marginPreset}
                 dir={isRtl ? "rtl" : "ltr"}
                 options={[
-                  { value: "top", label: isAr ? "الصورة أعلى الصفحة" : "Image Top" },
-                  { value: "bottom", label: isAr ? "الصورة أسفل الصفحة" : "Image Bottom" },
-                  { value: "alternating", label: isAr ? "متناوب" : "Alternating" },
-                  { value: "full_page", label: isAr ? "صفحة مستقلة لكل صورة" : "Dedicated Full-Page Images" },
+                  { value: "narrow", label: isAr ? "ضيقة" : "Narrow" },
+                  { value: "standard", label: isAr ? "قياسية متوازنة" : "Standard" },
+                  { value: "wide", label: isAr ? "واسعة فاخرة" : "Wide Luxury" },
                 ]}
                 onChange={(val) =>
-                  setDraft({
-                    ...draft,
-                    design: {
-                      ...draft.design,
-                      imageLayout: val as BookImageLayout,
-                    },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, marginPreset: val as BookMarginPreset },
+                  }))
                 }
               />
             </div>
 
             <div className="bp-field">
-              <label>{ui.coverStyleLbl}</label>
+              <label>{ui.coverStyle}</label>
               <AppSelect
-                title={ui.coverStyleLbl}
+                title={ui.coverStyle}
                 value={draft.design.coverStyle}
                 dir={isRtl ? "rtl" : "ltr"}
                 options={[
                   { value: "ornate_gold", label: isAr ? "إطار ذهبي مزخرف" : "Ornate Gold Frame" },
-                  { value: "classic_framed", label: isAr ? "غلاف كلاسيكي بإطار" : "Classic Framed" },
-                  { value: "full_bleed", label: isAr ? "صورة كاملة على الغلاف" : "Full-Bleed Artwork" },
-                  { value: "minimal_editorial", label: isAr ? "تحريري عصري" : "Minimal Editorial" },
+                  { value: "classic_framed", label: isAr ? "كلاسيكي بإطار" : "Classic Framed" },
+                  { value: "full_bleed", label: isAr ? "غلاف سينمائي كامل" : "Full-Bleed Cinematic" },
+                  { value: "minimal_editorial", label: isAr ? "تحريري عصري بسيط" : "Minimal Editorial" },
                 ]}
                 onChange={(val) =>
-                  setDraft({
-                    ...draft,
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, coverStyle: val as BookCoverStyle },
+                  }))
+                }
+              />
+            </div>
+
+            <div className="bp-field">
+              <label>{ui.direction}</label>
+              <AppSelect
+                title={ui.direction}
+                value={draft.design.direction}
+                dir={isRtl ? "rtl" : "ltr"}
+                options={[
+                  { value: "rtl", label: isAr ? "يمين إلى يسار (العربية RTL)" : "Right-to-Left (Arabic RTL)" },
+                  { value: "ltr", label: isAr ? "يسار إلى يمين (الإنجليزية LTR)" : "Left-to-Right (LTR)" },
+                ]}
+                onChange={(val) =>
+                  setDraft((p) => ({
+                    ...p,
                     design: {
-                      ...draft.design,
-                      coverStyle: val as BookCoverStyle,
+                      ...p.design,
+                      direction: val as BookDirection,
+                      imageLayout: p.design.imageLayout as BookImageLayout,
                     },
-                  })
+                  }))
                 }
               />
             </div>
           </div>
 
-          <div className="bp-grid-2">
+          <div className="bp-grid-3">
             <div className="bp-field">
-              <label>{ui.accentLbl}</label>
+              <label>{ui.accentColor}</label>
               <input
                 type="color"
                 className="bp-input"
+                style={{ padding: 4 }}
                 value={draft.design.accentColor}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    design: { ...draft.design, accentColor: e.currentTarget.value },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, accentColor: e.currentTarget.value },
+                  }))
                 }
               />
             </div>
             <div className="bp-field">
-              <label>{ui.paperLbl}</label>
+              <label>{ui.paperColor}</label>
               <input
                 type="color"
                 className="bp-input"
+                style={{ padding: 4 }}
                 value={draft.design.paperColor}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    design: { ...draft.design, paperColor: e.currentTarget.value },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, paperColor: e.currentTarget.value },
+                  }))
                 }
               />
             </div>
             <div className="bp-field">
-              <label>{ui.textColorLbl}</label>
+              <label>{ui.textColor}</label>
               <input
                 type="color"
                 className="bp-input"
+                style={{ padding: 4 }}
                 value={draft.design.textColor}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    design: { ...draft.design, textColor: e.currentTarget.value },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, textColor: e.currentTarget.value },
+                  }))
                 }
               />
             </div>
@@ -1243,13 +1741,10 @@ export default function BookPublisher({
                 type="checkbox"
                 checked={draft.design.showPageNumbers}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    design: {
-                      ...draft.design,
-                      showPageNumbers: e.currentTarget.checked,
-                    },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, showPageNumbers: e.currentTarget.checked },
+                  }))
                 }
               />
               <span>{ui.optPageNums}</span>
@@ -1259,13 +1754,10 @@ export default function BookPublisher({
                 type="checkbox"
                 checked={draft.design.showRunningHeader}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    design: {
-                      ...draft.design,
-                      showRunningHeader: e.currentTarget.checked,
-                    },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, showRunningHeader: e.currentTarget.checked },
+                  }))
                 }
               />
               <span>{ui.optHeader}</span>
@@ -1275,13 +1767,10 @@ export default function BookPublisher({
                 type="checkbox"
                 checked={draft.design.highQualityImages}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    design: {
-                      ...draft.design,
-                      highQualityImages: e.currentTarget.checked,
-                    },
-                  })
+                  setDraft((p) => ({
+                    ...p,
+                    design: { ...p.design, highQualityImages: e.currentTarget.checked },
+                  }))
                 }
               />
               <span>{ui.optHiRes}</span>
@@ -1290,391 +1779,61 @@ export default function BookPublisher({
         </div>
       )}
 
-      {/* TAB 4: LIVE PREVIEW & PDF EXPORT */}
-      {tab === "preview" && (
-        <div className="bp-panel">
-          <div className="bp-head-row">
-            <strong>{ui.pageOf(safePreviewIdx + 1, pages.length)}</strong>
-            <div className="bp-row">
-              <button
-                type="button"
-                className="bp-btn"
-                onClick={() => void handlePrintVectorPdf()}
-                data-testid="button-book-print-pdf"
-              >
-                <Printer size={14} />
-                <span>{ui.printPdfBtn}</span>
-              </button>
-              <button
-                type="button"
-                className="bp-btn is-primary"
-                disabled={Boolean(exportProgress)}
-                onClick={() => void handleExportDirectPdf()}
-              >
-                <Download size={14} />
-                <span>{ui.exportPdfBtn}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="bp-preview-stage">
-            <div
-              className={`bp-page-sheet${
-                draft.design.pageSize === "square_8x8" ? " is-square" : ""
-              }`}
-              dir={draft.design.direction}
-              style={{
-                background:
-                  currentPage.kind === "cover"
-                    ? activePreset.coverBg
-                    : draft.design.paperColor,
-                color:
-                  currentPage.kind === "cover"
-                    ? activePreset.coverText
-                    : draft.design.textColor,
-                fontFamily:
-                  FONT_OPTIONS.find((f) => f.value === draft.design.fontFamily)
-                    ?.stack ?? "serif",
-              }}
-            >
-              {currentPage.kind === "cover" && (
-                <div
-                  className="bp-cover-frame"
-                  style={{ borderColor: draft.design.accentColor }}
-                >
-                  <div>
-                    <h2 style={{ margin: 0, fontSize: 21 }}>{draft.title}</h2>
-                    {draft.subtitle && (
-                      <p
-                        style={{
-                          margin: "6px 0 0",
-                          fontSize: 12,
-                          color: draft.design.accentColor,
-                        }}
-                      >
-                        {draft.subtitle}
-                      </p>
-                    )}
-                  </div>
-                  {draft.coverImageUrl && (
-                    <img
-                      className="bp-cover-img"
-                      src={draft.coverImageUrl}
-                      alt=""
-                      style={{ borderColor: draft.design.accentColor }}
-                    />
-                  )}
-                  <div>
-                    {draft.authorName && (
-                      <strong style={{ fontSize: 13 }}>{draft.authorName}</strong>
-                    )}
-                    <div style={{ fontSize: 9.5, opacity: 0.65 }}>
-                      YFactory Publishing Studio
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {currentPage.kind === "copyright" && (
-                <div style={{ marginTop: "auto", marginBottom: "auto", fontSize: 11.5 }}>
-                  <h3 style={{ margin: "0 0 6px" }}>{draft.title}</h3>
-                  {draft.authorName && <p style={{ margin: "0 0 12px" }}>{draft.authorName}</p>}
-                  <p style={{ lineHeight: 1.6 }}>{draft.copyrightText}</p>
-                  {draft.rightsNotice && (
-                    <p
-                      style={{
-                        fontSize: 10.5,
-                        color: draft.design.accentColor,
-                        lineHeight: 1.55,
-                      }}
-                    >
-                      {draft.rightsNotice}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {currentPage.kind === "intro" && (
-                <>
-                  <div style={{ overflow: "hidden" }}>
-                    <h3
-                      style={{
-                        margin: "0 0 10px",
-                        color: draft.design.accentColor,
-                        fontSize: 17,
-                      }}
-                    >
-                      {currentPage.title}
-                    </h3>
-                    {currentPage.paragraphs.map((p, i) => (
-                      <p key={i} style={{ fontSize: 12, lineHeight: 1.65 }}>
-                        {p}
-                      </p>
-                    ))}
-                  </div>
-                  {draft.design.showPageNumbers && (
-                    <div
-                      style={{
-                        textAlign: "center",
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: draft.design.accentColor,
-                      }}
-                    >
-                      {currentPage.pageNumber}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {currentPage.kind === "toc" && (
-                <>
-                  <div>
-                    <h3
-                      style={{
-                        margin: "0 0 12px",
-                        color: draft.design.accentColor,
-                        fontSize: 17,
-                      }}
-                    >
-                      {draft.design.direction === "rtl"
-                        ? "فهرس المحتويات"
-                        : "Table of Contents"}
-                    </h3>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      {currentPage.entries.map((entry) => (
-                        <div
-                          key={entry.index}
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            fontSize: 12,
-                            borderBottom: "1px solid rgba(0,0,0,0.09)",
-                            paddingBottom: 4,
-                          }}
-                        >
-                          <span>
-                            {entry.index}. {entry.title}
-                          </span>
-                          <strong style={{ color: draft.design.accentColor }}>
-                            {entry.startPage}
-                          </strong>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  {draft.design.showPageNumbers && (
-                    <div
-                      style={{
-                        textAlign: "center",
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: draft.design.accentColor,
-                      }}
-                    >
-                      {currentPage.pageNumber}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {currentPage.kind === "full_image" && (
-                <>
-                  <div
-                    style={{
-                      flex: 1,
-                      display: "flex",
-                      flexDirection: "column",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: 8,
-                    }}
-                  >
-                    <img
-                      src={currentPage.image.url}
-                      alt=""
-                      style={{
-                        maxWidth: "100%",
-                        maxHeight: "82%",
-                        borderRadius: 8,
-                        objectFit: "contain",
-                      }}
-                    />
-                    {currentPage.image.caption && (
-                      <small style={{ opacity: 0.7, textAlign: "center", fontSize: 10 }}>
-                        {currentPage.image.caption}
-                      </small>
-                    )}
-                  </div>
-                  {draft.design.showPageNumbers && (
-                    <div
-                      style={{
-                        textAlign: "center",
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: draft.design.accentColor,
-                      }}
-                    >
-                      {currentPage.pageNumber}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {currentPage.kind === "chapter" && (
-                <>
-                  <div style={{ overflow: "hidden", flex: 1 }}>
-                    {currentPage.isChapterStart && (
-                      <div style={{ marginBottom: 10 }}>
-                        <small
-                          style={{
-                            color: draft.design.accentColor,
-                            fontWeight: 700,
-                            fontSize: 10,
-                          }}
-                        >
-                          {draft.design.direction === "rtl"
-                            ? `الفصل ${currentPage.chapterIndex}`
-                            : `CHAPTER ${currentPage.chapterIndex}`}
-                        </small>
-                        <h3 style={{ margin: "2px 0 0", fontSize: 16 }}>
-                          {currentPage.chapterTitle}
-                        </h3>
-                      </div>
-                    )}
-                    {currentPage.image && currentPage.imagePosition === "top" && (
-                      <img
-                        src={currentPage.image.url}
-                        alt=""
-                        style={{
-                          width: "100%",
-                          maxHeight: 150,
-                          objectFit: "contain",
-                          borderRadius: 8,
-                          marginBottom: 8,
-                        }}
-                      />
-                    )}
-                    {currentPage.paragraphs.map((p, i) => (
-                      <p
-                        key={i}
-                        style={{ margin: "0 0 8px", fontSize: 11.5, lineHeight: 1.6 }}
-                      >
-                        {p}
-                      </p>
-                    ))}
-                    {currentPage.image && currentPage.imagePosition === "bottom" && (
-                      <img
-                        src={currentPage.image.url}
-                        alt=""
-                        style={{
-                          width: "100%",
-                          maxHeight: 150,
-                          objectFit: "contain",
-                          borderRadius: 8,
-                          marginTop: 8,
-                        }}
-                      />
-                    )}
-                  </div>
-                  {draft.design.showPageNumbers && (
-                    <div
-                      style={{
-                        textAlign: "center",
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: draft.design.accentColor,
-                      }}
-                    >
-                      {currentPage.pageNumber}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            <div className="bp-row">
-              <button
-                type="button"
-                className="bp-btn"
-                disabled={safePreviewIdx === 0}
-                onClick={() => setPreviewIdx((p) => Math.max(0, p - 1))}
-              >
-                <ArrowLeft size={14} />
-                <span>{ui.prevPage}</span>
-              </button>
-              <button
-                type="button"
-                className="bp-btn"
-                disabled={safePreviewIdx >= pages.length - 1}
-                onClick={() =>
-                  setPreviewIdx((p) => Math.min(pages.length - 1, p + 1))
-                }
-              >
-                <span>{ui.nextPage}</span>
-                <ArrowRight size={14} />
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* ==================== TAB 4: LIVE PREVIEW + PAGE EDITOR + QA ==================== */}
+      {tab === "studio" && (
+        <BookPageEditor
+          book={draft}
+          storyImages={storyImages}
+          locale={locale}
+          getIdToken={getIdToken}
+          exportProgress={exportProgress}
+          onUpdateBook={setDraft}
+          onRebuildPages={handleRebuildEditorialPages}
+          onExportDirectPdf={() => void handleExportDirectPdf()}
+          onPrintPdf={handlePrintPdf}
+          onNotify={(msg) => setNotice(msg)}
+        />
       )}
 
-      {/* TAB 5: SAVED BOOKS IN USER ACCOUNT */}
+      {/* ==================== TAB 5: SAVED BOOKS ==================== */}
       {tab === "saved" && (
         <div className="bp-panel">
-          <div className="bp-head-row">
-            <strong>
-              {ui.tabSaved} ({savedBooks.length})
-            </strong>
-            <button
-              type="button"
-              className="bp-btn is-primary"
-              onClick={() => {
-                setActiveBookId(null);
-                setDraft(makeInitialDraft(locale, authorDefaultName));
-                setTab("setup");
-              }}
-            >
-              <Plus size={14} />
-              <span>{ui.newBook}</span>
-            </button>
-          </div>
-
           {savedBooks.length === 0 ? (
-            <p style={{ color: "var(--app-secondary)", fontSize: 13 }}>
+            <p style={{ margin: 0, fontSize: 13, color: "var(--app-secondary)" }}>
               {ui.noSaved}
             </p>
           ) : (
             <div className="bp-saved-list">
-              {savedBooks.map((book) => (
-                <article key={book.id} className="bp-saved-row">
+              {savedBooks.map((b) => (
+                <div key={b.id} className="bp-saved-row">
                   <div>
-                    <strong dir="auto">{book.title}</strong>
-                    <div style={{ fontSize: 12, color: "var(--app-secondary)" }}>
-                      {book.chapters.length} ch · {book.design.template} ·{" "}
-                      {book.design.pageSize.toUpperCase()} ·{" "}
-                      {book.design.direction.toUpperCase()}
-                      {book.exportCount > 0 ? ` · ${book.exportCount} PDF` : ""}
+                    <strong style={{ fontSize: 14 }}>{b.title}</strong>
+                    <div style={{ fontSize: 11.5, color: "var(--app-secondary)" }}>
+                      {b.authorName || "—"} · {(b.bookLanguage || b.design.direction).toUpperCase()} ·{" "}
+                      {b.chapters.length} {isAr ? "فصول" : "ch"} ·{" "}
+                      {b.editorialPages?.length ?? b.lastExportPageCount ?? "—"} {isAr ? "صفحة" : "pg"} ·{" "}
+                      {b.exportCount} PDF
                     </div>
                   </div>
                   <div className="bp-row">
                     <button
                       type="button"
                       className="bp-btn is-primary"
-                      onClick={() => void handleOpenSavedBook(book)}
+                      onClick={() => void handleOpenSavedBook(b)}
                     >
-                      {ui.openEdit}
+                      <Printer size={13} />
+                      <span>{ui.openEdit}</span>
                     </button>
                     <button
                       type="button"
                       className="bp-btn is-danger"
-                      onClick={() => void handleDeleteSavedBook(book.id)}
+                      onClick={() => void handleDeleteSavedBook(b.id)}
                     >
                       <Trash2 size={13} />
                       <span>{ui.delBook}</span>
                     </button>
                   </div>
-                </article>
+                </div>
               ))}
             </div>
           )}
