@@ -768,9 +768,9 @@ export default function BookPageEditor({
                   value={activePage.heading ?? ""}
                   onChange={(e) =>
                     patchActivePage({
-                      heading: e.currentTarget.value,
+                      heading: e.target.value,
                       ...(activePage.layout === "chapter_opener"
-                        ? { chapterTitle: e.currentTarget.value }
+                        ? { chapterTitle: e.target.value }
                         : {}),
                     })
                   }
@@ -789,8 +789,8 @@ export default function BookPageEditor({
                     }
                     onChange={(e) =>
                       activePage.layout === "quote_callout"
-                        ? patchActivePage({ quote: e.currentTarget.value })
-                        : patchActivePage({ subheading: e.currentTarget.value })
+                        ? patchActivePage({ quote: e.target.value })
+                        : patchActivePage({ subheading: e.target.value })
                     }
                   />
                 </div>
@@ -813,7 +813,7 @@ export default function BookPageEditor({
                   dir="auto"
                   value={activePage.body}
                   onChange={(e) =>
-                    patchActivePage({ body: e.currentTarget.value })
+                    patchActivePage({ body: e.target.value })
                   }
                 />
               </div>
@@ -870,7 +870,7 @@ export default function BookPageEditor({
                             value={im.caption}
                             onChange={(e) =>
                               handleUpdatePageImage(imgIdx, {
-                                caption: e.currentTarget.value,
+                                caption: e.target.value,
                               })
                             }
                           />
@@ -889,7 +889,7 @@ export default function BookPageEditor({
                                 value={Math.round((im.scale ?? 1) * 100)}
                                 onChange={(e) =>
                                   handleUpdatePageImage(imgIdx, {
-                                    scale: Number(e.currentTarget.value) / 100,
+                                    scale: Number(e.target.value) / 100,
                                   })
                                 }
                               />

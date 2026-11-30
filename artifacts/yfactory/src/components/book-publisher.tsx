@@ -1052,7 +1052,7 @@ export default function BookPublisher({
                 <input
                   type="checkbox"
                   checked={preservePlot}
-                  onChange={(e) => setPreservePlot(e.currentTarget.checked)}
+                  onChange={(e) => setPreservePlot(e.target.checked)}
                 />
                 <span>{ui.preservePlotLbl}</span>
               </label>
@@ -1060,7 +1060,7 @@ export default function BookPublisher({
                 <input
                   type="checkbox"
                   checked={includeDialogue}
-                  onChange={(e) => setIncludeDialogue(e.currentTarget.checked)}
+                  onChange={(e) => setIncludeDialogue(e.target.checked)}
                 />
                 <span>{ui.includeDialogueLbl}</span>
               </label>
@@ -1073,7 +1073,7 @@ export default function BookPublisher({
                 dir="auto"
                 placeholder={ui.authorNotesPh}
                 value={authorInstructions}
-                onChange={(e) => setAuthorInstructions(e.currentTarget.value)}
+                onChange={(e) => setAuthorInstructions(e.target.value)}
               />
             </div>
 
@@ -1105,7 +1105,7 @@ export default function BookPublisher({
                   dir="auto"
                   value={draft.title}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, title: e.currentTarget.value }))
+                    setDraft((p) => ({ ...p, title: e.target.value }))
                   }
                 />
               </div>
@@ -1116,7 +1116,7 @@ export default function BookPublisher({
                   dir="auto"
                   value={draft.authorName}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, authorName: e.currentTarget.value }))
+                    setDraft((p) => ({ ...p, authorName: e.target.value }))
                   }
                 />
               </div>
@@ -1130,7 +1130,7 @@ export default function BookPublisher({
                   dir="auto"
                   value={draft.subtitle}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, subtitle: e.currentTarget.value }))
+                    setDraft((p) => ({ ...p, subtitle: e.target.value }))
                   }
                 />
               </div>
@@ -1174,7 +1174,7 @@ export default function BookPublisher({
                   onChange={(e) =>
                     setDraft((p) => ({
                       ...p,
-                      includeTitlePage: e.currentTarget.checked,
+                      includeTitlePage: e.target.checked,
                     }))
                   }
                 />
@@ -1185,7 +1185,7 @@ export default function BookPublisher({
                   type="checkbox"
                   checked={draft.includeToc}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, includeToc: e.currentTarget.checked }))
+                    setDraft((p) => ({ ...p, includeToc: e.target.checked }))
                   }
                 />
                 <span>{ui.includeToc}</span>
@@ -1195,7 +1195,7 @@ export default function BookPublisher({
                   type="checkbox"
                   checked={draft.includeIntro}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, includeIntro: e.currentTarget.checked }))
+                    setDraft((p) => ({ ...p, includeIntro: e.target.checked }))
                   }
                 />
                 <span>{ui.includeIntro}</span>
@@ -1207,7 +1207,7 @@ export default function BookPublisher({
                   onChange={(e) =>
                     setDraft((p) => ({
                       ...p,
-                      includeBackCover: e.currentTarget.checked,
+                      includeBackCover: e.target.checked,
                     }))
                   }
                 />
@@ -1224,7 +1224,7 @@ export default function BookPublisher({
                     dir="auto"
                     value={draft.introTitle}
                     onChange={(e) =>
-                      setDraft((p) => ({ ...p, introTitle: e.currentTarget.value }))
+                      setDraft((p) => ({ ...p, introTitle: e.target.value }))
                     }
                   />
                 </div>
@@ -1235,7 +1235,7 @@ export default function BookPublisher({
                     dir="auto"
                     value={draft.introText}
                     onChange={(e) =>
-                      setDraft((p) => ({ ...p, introText: e.currentTarget.value }))
+                      setDraft((p) => ({ ...p, introText: e.target.value }))
                     }
                   />
                 </div>
@@ -1253,7 +1253,7 @@ export default function BookPublisher({
                     onChange={(e) =>
                       setDraft((p) => ({
                         ...p,
-                        backCoverTitle: e.currentTarget.value,
+                        backCoverTitle: e.target.value,
                       }))
                     }
                   />
@@ -1267,7 +1267,7 @@ export default function BookPublisher({
                     onChange={(e) =>
                       setDraft((p) => ({
                         ...p,
-                        backCoverText: e.currentTarget.value,
+                        backCoverText: e.target.value,
                       }))
                     }
                   />
@@ -1283,7 +1283,7 @@ export default function BookPublisher({
                   dir="auto"
                   value={draft.copyrightText}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, copyrightText: e.currentTarget.value }))
+                    setDraft((p) => ({ ...p, copyrightText: e.target.value }))
                   }
                 />
               </div>
@@ -1297,7 +1297,7 @@ export default function BookPublisher({
                   dir="auto"
                   value={draft.rightsNotice}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, rightsNotice: e.currentTarget.value }))
+                    setDraft((p) => ({ ...p, rightsNotice: e.target.value }))
                   }
                 />
               </div>
@@ -1397,7 +1397,7 @@ export default function BookPublisher({
                     dir="auto"
                     value={ch.title}
                     onChange={(e) =>
-                      updateChapter(idx, { title: e.currentTarget.value })
+                      updateChapter(idx, { title: e.target.value })
                     }
                   />
                 </div>
@@ -1408,7 +1408,7 @@ export default function BookPublisher({
                     dir="auto"
                     value={ch.subtitle ?? ""}
                     onChange={(e) =>
-                      updateChapter(idx, { subtitle: e.currentTarget.value })
+                      updateChapter(idx, { subtitle: e.target.value })
                     }
                   />
                 </div>
@@ -1421,7 +1421,7 @@ export default function BookPublisher({
                   dir="auto"
                   value={ch.quote ?? ""}
                   onChange={(e) =>
-                    updateChapter(idx, { quote: e.currentTarget.value })
+                    updateChapter(idx, { quote: e.target.value })
                   }
                 />
               </div>
@@ -1433,7 +1433,7 @@ export default function BookPublisher({
                   dir="auto"
                   value={ch.body}
                   onChange={(e) =>
-                    updateChapter(idx, { body: e.currentTarget.value })
+                    updateChapter(idx, { body: e.target.value })
                   }
                 />
               </div>
@@ -1696,7 +1696,7 @@ export default function BookPublisher({
                 onChange={(e) =>
                   setDraft((p) => ({
                     ...p,
-                    design: { ...p.design, accentColor: e.currentTarget.value },
+                    design: { ...p.design, accentColor: e.target.value },
                   }))
                 }
               />
@@ -1711,7 +1711,7 @@ export default function BookPublisher({
                 onChange={(e) =>
                   setDraft((p) => ({
                     ...p,
-                    design: { ...p.design, paperColor: e.currentTarget.value },
+                    design: { ...p.design, paperColor: e.target.value },
                   }))
                 }
               />
@@ -1726,7 +1726,7 @@ export default function BookPublisher({
                 onChange={(e) =>
                   setDraft((p) => ({
                     ...p,
-                    design: { ...p.design, textColor: e.currentTarget.value },
+                    design: { ...p.design, textColor: e.target.value },
                   }))
                 }
               />
@@ -1741,7 +1741,7 @@ export default function BookPublisher({
                 onChange={(e) =>
                   setDraft((p) => ({
                     ...p,
-                    design: { ...p.design, showPageNumbers: e.currentTarget.checked },
+                    design: { ...p.design, showPageNumbers: e.target.checked },
                   }))
                 }
               />
@@ -1754,7 +1754,7 @@ export default function BookPublisher({
                 onChange={(e) =>
                   setDraft((p) => ({
                     ...p,
-                    design: { ...p.design, showRunningHeader: e.currentTarget.checked },
+                    design: { ...p.design, showRunningHeader: e.target.checked },
                   }))
                 }
               />
@@ -1767,7 +1767,7 @@ export default function BookPublisher({
                 onChange={(e) =>
                   setDraft((p) => ({
                     ...p,
-                    design: { ...p.design, highQualityImages: e.currentTarget.checked },
+                    design: { ...p.design, highQualityImages: e.target.checked },
                   }))
                 }
               />
