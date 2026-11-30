@@ -481,9 +481,7 @@ export default function BookPublisher({
         setNotice(ui.storyLoaded(assets.images.length));
       } catch (err) {
         setError(
-          err instanceof BookApiError
-            ? err.message
-            : "Could not load story assets.",
+          err instanceof Error && err.message ? err.message : "Could not load story assets.",
         );
       } finally {
         setLoadingStory(false);

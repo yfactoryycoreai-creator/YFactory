@@ -163,10 +163,10 @@ export function createBooksRouter(): IRouter {
         return;
       }
       res.json(assets);
-    } catch {
-      res
-        .status(500)
-        .json({ error: "Could not load story assets.", code: "assets_failed" });
+    } catch (err) {
+      console.error("[books/assets]", err);
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Could not load story assets: ${msg}`, code: "assets_failed" });
     }
   });
 
