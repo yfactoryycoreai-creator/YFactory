@@ -272,6 +272,7 @@ export default function HiggsfieldConnector({
     const unsub = subscribeToStories(
       uid,
       (items) => setStories(items),
+      () => undefined,
       () => setStories([]),
     );
     return () => unsub();

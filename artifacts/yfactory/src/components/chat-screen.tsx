@@ -13,34 +13,39 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
   BookOpen,
   Camera,
   Check,
+  CheckCircle2,
+  ExternalLink,
+  Link2,
+  XCircle,
   ChevronDown,
-  ChevronRight,
   Clock,
   Code2,
   Copy,
   Download,
+  Eye,
+  FileAudio,
   FileCode2,
+  FilePlus2,
   FileText,
+  FileVideo,
   Video,
   Folder,
   FolderPlus,
-  Globe,
   GraduationCap,
   History,
   Image,
   Layers,
-  Lightbulb,
   ListChecks,
   LoaderCircle,
   MessageSquare,
   Mic,
   MicOff,
-  MoreHorizontal,
   MoreVertical,
-  Paperclip,
   Pencil,
   Pin,
   PinOff,
@@ -48,7 +53,6 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
-  Scan,
   Search,
   Send,
   Share2,
@@ -70,6 +74,19 @@ import ChatAgentCard, {
   type ChatAgentCardState,
 } from "@/components/chat-agent-card";
 import ChatMarkdown from "@/components/chat-markdown";
+import ChatAttachmentPreview, {
+  type PreviewableAttachment,
+} from "@/components/chat-attachment-preview";
+import {
+  CircularConvSearchButton,
+  FloatingDragHandle,
+} from "@/components/chat-floating-controls";
+import {
+  createAndPersistChatFile,
+  GENERATED_FILE_FORMATS,
+  triggerFileDownload,
+  type GeneratedFileFormat,
+} from "@/lib/chatFileCreator";
 import ChatStoryPicker from "@/components/chat-story-picker";
 import AgentTaskDrawer from "@/components/agent-task-drawer";
 import InAppCameraModal from "@/components/in-app-camera-modal";
@@ -124,8 +141,10 @@ import {
   getChatConversation,
   listChatConversations,
   loadChatModels,
+  searchChatConversationsApi,
   streamChatCompletion,
   updateChatConversation,
+  type ChatConversationSearchResult,
   type ChatConversationSummary,
   type ChatFailureCode,
   type ChatImageAttachment,
@@ -134,13 +153,27 @@ import {
   type StoredChatAttachmentMeta,
   type StoredChatFeedback,
   type StoredChatMessage,
+  type StoredChatSource,
+  type StoredGeneratedFileRef,
   type StoredGeneratedImageRef,
 } from "@/lib/chatApi";
 import {
+  buildChatProgressSteps,
+  extractRealSourcesFromText,
+  isSafeExternalUrl,
+  type ChatProgressStage,
+  type ChatProgressStep,
+} from "@/lib/chatMessageUtils";
+import {
+  findPreferredSpeechVoice,
+  isSpeechSynthesisSupported,
+} from "@/lib/appPreferences";
+import {
   buildFileContextSuffix,
   buildStorySystemPrompt,
+  cancelServerUploadSession,
+  detectAttachmentKind,
   formatFileSize,
-  isImageFile,
   isVoiceInputSupported,
   makeAttachmentId,
   MAX_PENDING_ATTACHMENTS,
@@ -148,7 +181,9 @@ import {
   processImageAttachment,
   resolveSpeechLocale,
   startVoiceRecognition,
+  uploadChatAttachmentChunked,
   type PendingAttachment,
+  type PendingAttachmentKind,
 } from "@/lib/chatAttachments";
 import {
   buildConversationPlainText,
@@ -189,11 +224,14 @@ type ChatMessage = {
   text: string;
   modelName?: string;
   feedback?: StoredChatFeedback;
+  bookmarked?: boolean;
   stopped?: boolean;
   attachments?: StoredChatAttachmentMeta[];
   previewImages?: string[];
   generatedImages?: StoredGeneratedImageRef[];
-  agentAction?: ChatAgentCardState;
+  generatedFiles?: StoredGeneratedFileRef[];
+  sources?: StoredChatSource[];
+  progressSteps?: ChatProgressStep[];
   createdAt: number;
 };
 
@@ -223,31 +261,6 @@ const MODEL_STORE_KEY = "yfactory.chat.selectedModel";
 const CONV_STORE_KEY = "yfactory.chat.activeConversationId";
 const MAX_CTX = 40;
 
-const iconForOption = (name: string) => {
-  switch (name) {
-    case "camera":
-      return <Camera aria-hidden="true" />;
-    case "recordVideo":
-      return <Video aria-hidden="true" />;
-    case "photos":
-    case "image":
-      return <Image aria-hidden="true" />;
-    case "files":
-      return <Folder aria-hidden="true" />;
-    case "webSearch":
-      return <Globe aria-hidden="true" />;
-    case "connectors":
-      return <Puzzle aria-hidden="true" />;
-    case "myStories":
-      return <BookOpen aria-hidden="true" />;
-    case "skills":
-      return <Sparkles aria-hidden="true" />;
-    case "more":
-      return <MoreHorizontal aria-hidden="true" />;
-    default:
-      return <Sparkles aria-hidden="true" />;
-  }
-};
 
 function modelKey(entry: ChatModelOption): string {
   return `${entry.provider}:${entry.id}:${entry.modelName}`;
@@ -383,17 +396,22 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
     text: m.text,
     ...(m.modelName ? { modelName: m.modelName } : {}),
     feedback: m.feedback ?? null,
+    ...(m.bookmarked ? { bookmarked: true } : {}),
     ...(m.stopped ? { stopped: true } : {}),
     ...(m.attachments && m.attachments.length > 0
       ? { attachments: m.attachments }
       : {}),
     ...(m.generatedImages && m.generatedImages.length > 0
       ? {
-          generatedImages: m.generatedImages.filter((g) =>
-            g.url.startsWith("https://"),
+          generatedImages: m.generatedImages.filter(
+            (g) => g.url.startsWith("https://") || g.url.startsWith("/api/"),
           ),
         }
       : {}),
+    ...(m.generatedFiles && m.generatedFiles.length > 0
+      ? { generatedFiles: m.generatedFiles }
+      : {}),
+    ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
     createdAt: m.createdAt,
   }));
 }
@@ -406,12 +424,21 @@ function sortConvs(
   );
 }
 
-function attachmentErrLabel(code: string | undefined, ui: ChatUiStrings): string {
+function attachmentErrLabel(code: string | undefined, ui: ChatUiStrings, isAr = false): string {
   if (code === "image_too_large" || code === "file_too_large") {
-    return ui.attTooLarge;
+    return isAr ? "الحجم يتجاوز الحد المسموح (100 MB)" : "Exceeds 100 MB limit";
+  }
+  if (code === "unsafe_file_type") {
+    return isAr ? "نوع ملف غير آمن وغير مسموح" : "Unsafe executable file blocked";
   }
   if (code === "unsupported_file_type") return ui.attUnsupported;
   if (code === "empty_file") return ui.attEmpty;
+  if (code === "upload_session_expired") {
+    return isAr ? "انتهت جلسة الرفع — أعد المحاولة" : "Upload expired — tap retry";
+  }
+  if (code === "network_error") {
+    return isAr ? "انقطع الاتصال — أعد المحاولة" : "Network dropped — tap retry";
+  }
   return ui.attReadErr;
 }
 
@@ -436,13 +463,36 @@ export default function ChatScreen({
   const ui = getChatUiStrings(locale);
 
   const [draft, setDraft] = useState("");
-  const [ideasOpen, setIdeasOpen] = useState(true);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [fullListOpen, setFullListOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [storyPickerOpen, setStoryPickerOpen] = useState(false);
   const [convsOpen, setConvsOpen] = useState(false);
   const [convSearch, setConvSearch] = useState("");
+  const [searchResults, setSearchResults] = useState<ChatConversationSearchResult[] | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [sourcesSheet, setSourcesSheet] = useState<{
+    messageId: string;
+    sources: StoredChatSource[];
+  } | null>(null);
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [createFileTarget, setCreateFileTarget] = useState<{
+    messageId: string;
+    title: string;
+    content: string;
+  } | null>(null);
+  const [createFileBusy, setCreateFileBusy] = useState<{
+    format: GeneratedFileFormat;
+    progress: number;
+  } | null>(null);
+  const [createFileErr, setCreateFileErr] = useState("");
+  const [genFileCache, setGenFileCache] = useState<
+    Record<string, { file: File; localUrl: string }>
+  >({});
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkInputUrl, setLinkInputUrl] = useState("");
+  const [linkInputErr, setLinkInputErr] = useState("");
+  const sheetTouchStartYRef = useRef<number | null>(null);
 
   const [convs, setConvs] = useState<ChatConversationSummary[]>([]);
   const [convsBusy, setConvsBusy] = useState(false);
@@ -573,6 +623,8 @@ export default function ChatScreen({
   };
   const [listening, setListening] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [previewAttachment, setPreviewAttachment] =
+    useState<PreviewableAttachment | null>(null);
 
   const [menu, setMenu] = useState<FloatingMenuState>(null);
   const [delConfirm, setDelConfirm] = useState<ConfirmDeleteState>(null);
@@ -674,9 +726,12 @@ export default function ChatScreen({
             text: m.text,
             modelName: m.modelName,
             feedback: m.feedback ?? null,
+            bookmarked: m.bookmarked === true,
             stopped: m.stopped,
             attachments: m.attachments,
             generatedImages: m.generatedImages,
+            generatedFiles: m.generatedFiles,
+            sources: m.sources,
             createdAt: m.createdAt,
           })),
         );
@@ -732,23 +787,18 @@ export default function ChatScreen({
         setConvs(savedConvs);
 
         let savedM = "";
-        let lastC = "";
         try {
           savedM = window.localStorage.getItem(MODEL_STORE_KEY) ?? "";
-          lastC = window.localStorage.getItem(CONV_STORE_KEY) ?? "";
+          // Always open on a clean new chat on return; previous chats stay safe in History.
+          window.localStorage.removeItem(CONV_STORE_KEY);
         } catch {
           savedM = "";
-          lastC = "";
         }
         const matched = nextModels.find((x) => modelKey(x) === savedM);
         const chosen = matched ?? nextModels[0];
         setSelModelKey(chosen ? modelKey(chosen) : "");
         setSetupKey(sk ? { provider: sk.provider, id: sk.id } : null);
         setFailCode("");
-
-        if (lastC && savedConvs.some((c) => c.id === lastC)) {
-          await openConv(lastC, nextModels, tok);
-        }
       } catch (err) {
         if (active) {
           setModels([]);
@@ -836,17 +886,96 @@ export default function ChatScreen({
       const ctrl = new AbortController();
       attCtrlRef.current.set(item.id, ctrl);
       try {
+        let visionImage: ChatImageAttachment | undefined;
+        let localPreviewUrl: string | undefined;
+
         if (item.kind === "image") {
-          const res = await processImageAttachment(item.file, ctrl.signal);
+          try {
+            const res = await processImageAttachment(item.file, ctrl.signal);
+            visionImage = res.image;
+            localPreviewUrl = res.previewUrl;
+          } catch {
+            // Very large raw image: still upload full original for preview & download
+          }
+        }
+        if (ctrl.signal.aborted) return;
+
+        if (getIdToken) {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === item.id
+                ? {
+                    ...a,
+                    status: "uploading",
+                    progress: 2,
+                    ...(localPreviewUrl ? { previewUrl: localPreviewUrl } : {}),
+                  }
+                : a,
+            ),
+          );
+
+          const uploaded = await uploadChatAttachmentChunked({
+            file: item.file,
+            getIdToken,
+            conversationId: activeIdRef.current,
+            signal: ctrl.signal,
+            onSessionCreated: (uploadId) => {
+              setAttachments((prev) =>
+                prev.map((a) => (a.id === item.id ? { ...a, uploadId } : a)),
+              );
+            },
+            onProgress: (pct, uploadedBytes) => {
+              setAttachments((prev) =>
+                prev.map((a) =>
+                  a.id === item.id
+                    ? { ...a, status: "uploading", progress: pct, uploadedBytes }
+                    : a,
+                ),
+              );
+            },
+          });
           if (ctrl.signal.aborted) return;
+
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === item.id
+                ? {
+                    ...a,
+                    kind: uploaded.kind,
+                    name: uploaded.name,
+                    mimeType: uploaded.mimeType,
+                    sizeBytes: uploaded.sizeBytes,
+                    status: "ready",
+                    progress: 100,
+                    uploadedBytes: uploaded.sizeBytes,
+                    attachmentId: uploaded.id,
+                    remoteUrl: uploaded.url,
+                    image: visionImage,
+                    previewUrl: localPreviewUrl,
+                    textContent: uploaded.extractedText ?? undefined,
+                    textPreview: uploaded.textPreview ?? undefined,
+                    modelReadable: uploaded.modelReadable,
+                    error: undefined,
+                  }
+                : a,
+            ),
+          );
+          return;
+        }
+
+        // Local fallback when auth token callback is absent
+        if (item.kind === "image" && visionImage) {
           setAttachments((prev) =>
             prev.map((a) =>
               a.id === item.id
                 ? {
                     ...a,
                     status: "ready",
-                    image: res.image,
-                    previewUrl: res.previewUrl,
+                    progress: 100,
+                    uploadedBytes: item.file.size,
+                    image: visionImage,
+                    previewUrl: localPreviewUrl,
+                    modelReadable: true,
                     error: undefined,
                   }
                 : a,
@@ -861,7 +990,11 @@ export default function ChatScreen({
                 ? {
                     ...a,
                     status: "ready",
+                    progress: 100,
+                    uploadedBytes: item.file.size,
                     textContent: content,
+                    textPreview: content.slice(0, 1200),
+                    modelReadable: true,
                     error: undefined,
                   }
                 : a,
@@ -880,12 +1013,12 @@ export default function ChatScreen({
         attCtrlRef.current.delete(item.id);
       }
     },
-    [],
+    [getIdToken],
   );
 
   const enqueueFiles = (
     fileList: FileList | File[] | null,
-    forcedKind?: "image" | "file",
+    forcedKind?: PendingAttachmentKind,
   ) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.isArray(fileList) ? fileList : Array.from(fileList);
@@ -899,10 +1032,13 @@ export default function ChatScreen({
 
     const newItems: PendingAttachment[] = picked.map((file) => ({
       id: makeAttachmentId(),
-      kind: forcedKind ?? (isImageFile(file) ? "image" : "file"),
+      kind: detectAttachmentKind(file, forcedKind),
       name: file.name || "attachment",
+      mimeType: file.type || "application/octet-stream",
       sizeBytes: file.size,
       status: "processing",
+      progress: 0,
+      uploadedBytes: 0,
       file,
     }));
     setAttachments((prev) => [...prev, ...newItems]);
@@ -913,17 +1049,23 @@ export default function ChatScreen({
 
   const onFileInputChange = (
     e: ChangeEvent<HTMLInputElement>,
-    forcedKind?: "image" | "file",
+    forcedKind?: PendingAttachmentKind,
   ) => {
     enqueueFiles(e.currentTarget.files, forcedKind);
-    e.currentTarget.value = "";
+    e.target.value = "";
   };
 
   const removeAttachment = (id: string) => {
+    const target = attachments.find((a) => a.id === id);
     const ctrl = attCtrlRef.current.get(id);
     if (ctrl) {
       ctrl.abort();
       attCtrlRef.current.delete(id);
+    }
+    if (target?.uploadId && target.status !== "ready" && getIdToken) {
+      void getIdToken()
+        .then((tok) => cancelServerUploadSession(tok, target.uploadId!))
+        .catch(() => undefined);
     }
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
@@ -934,6 +1076,8 @@ export default function ChatScreen({
     const reset: PendingAttachment = {
       ...target,
       status: "processing",
+      progress: 0,
+      uploadedBytes: 0,
       error: undefined,
     };
     setAttachments((prev) => prev.map((a) => (a.id === id ? reset : a)));
@@ -1036,7 +1180,6 @@ export default function ChatScreen({
     } catch {
       // ignore
     }
-    requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   useEffect(() => {
@@ -1044,6 +1187,41 @@ export default function ChatScreen({
     if (!el || !autoScrollRef.current) return;
     el.scrollTop = el.scrollHeight;
   }, [messages, sending]);
+
+  useEffect(() => {
+    const q = convSearch.trim();
+    if (!convsOpen || !q) {
+      setSearchResults(null);
+      setSearchLoading(false);
+      setSearchError(false);
+      return;
+    }
+    if (!getIdToken) return;
+    let cancelled = false;
+    setSearchLoading(true);
+    setSearchError(false);
+    const timer = window.setTimeout(async () => {
+      try {
+        const tok = await getIdToken();
+        const found = await searchChatConversationsApi(tok, q);
+        if (!cancelled) {
+          setSearchResults(found);
+          setSearchError(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setSearchResults([]);
+          setSearchError(true);
+        }
+      } finally {
+        if (!cancelled) setSearchLoading(false);
+      }
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [convSearch, convsOpen, getIdToken]);
 
   useEffect(() => {
     const ta = inputRef.current;
@@ -1072,26 +1250,13 @@ export default function ChatScreen({
   }, [menu]);
 
   useEffect(() => {
-    if (!sheetOpen && !fullListOpen) return;
+    if (!sheetOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (fullListOpen) setFullListOpen(false);
-        else setSheetOpen(false);
-      }
+      if (e.key === "Escape") setSheetOpen(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [sheetOpen, fullListOpen]);
-
-  useEffect(() => {
-    if (!sheetOpen && !fullListOpen) {
-      focusRef.current?.focus();
-      return;
-    }
-    requestAnimationFrame(() =>
-      sheetRef.current?.querySelector("button")?.focus(),
-    );
-  }, [sheetOpen, fullListOpen]);
+  }, [sheetOpen]);
 
   const onThreadScroll = () => {
     const el = threadRef.current;
@@ -1109,42 +1274,156 @@ export default function ChatScreen({
     setShowDown(false);
   };
 
-  const fillDraft = (text: string) => {
-    setDraft(text);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  };
 
   const openSheet = (target: HTMLElement) => {
     focusRef.current = target;
     setMenu(null);
-    setFullListOpen(false);
     setSheetOpen(true);
   };
 
   const triggerSheetOption = (opt: string) => {
     setSheetOpen(false);
-    setFullListOpen(false);
     if (opt === "camera") {
       setCameraMode("photo");
     } else if (opt === "recordVideo") {
-      if (!videoSupported) {
-        showToast(
-          locale.startsWith("ar")
-            ? "النموذج المختار لا يدعم تحليل الفيديو — اختر Gemini أو نموذج رؤية."
-            : "Selected model does not support video — switch to Gemini or a vision model.",
-        );
-        return;
-      }
+      // Keep video recording always accessible; honest notice shown if model cannot analyze video frames
       setCameraMode("video");
     } else if (opt === "photos") {
       photoRef.current?.click();
     } else if (opt === "files") {
       fileRef.current?.click();
+    } else if (opt === "addLink") {
+      setLinkInputUrl("");
+      setLinkInputErr("");
+      setLinkModalOpen(true);
     } else if (opt === "myStories") {
       setStoryPickerOpen(true);
     } else if (opt === "connectors") {
       openChatConnectorsHub();
     }
+  };
+
+  const handleInsertLink = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const raw = linkInputUrl.trim();
+    const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    if (!isSafeExternalUrl(candidate)) {
+      setLinkInputErr(
+        locale.startsWith("ar")
+          ? "أدخل رابطاً صحيحاً يبدأ بـ https://"
+          : "Enter a valid http(s) link.",
+      );
+      return;
+    }
+    setDraft((prev) => (prev.trim() ? `${prev.trim()}
+${candidate}` : candidate));
+    setLinkModalOpen(false);
+    setLinkInputUrl("");
+    setLinkInputErr("");
+  };
+
+  const handleGenerateRealFile = async (format: GeneratedFileFormat) => {
+    if (!createFileTarget || createFileBusy) return;
+    setCreateFileErr("");
+    setCreateFileBusy({ format, progress: 10 });
+    try {
+      const built = await createAndPersistChatFile({
+        title: createFileTarget.title,
+        content: createFileTarget.content,
+        format,
+        conversationId: activeIdRef.current,
+        getIdToken,
+        onProgress: (progress) =>
+          setCreateFileBusy({ format, progress }),
+      });
+      setGenFileCache((prev) => ({
+        ...prev,
+        [built.meta.id]: { file: built.file, localUrl: built.localUrl },
+      }));
+      const nextMsgs = messages.map((m) =>
+        m.id === createFileTarget.messageId
+          ? {
+              ...m,
+              generatedFiles: [...(m.generatedFiles ?? []), built.meta],
+            }
+          : m,
+      );
+      setMessages(nextMsgs);
+      if (activeIdRef.current) void persistMsgs(nextMsgs);
+      setCreateFileTarget(null);
+      showToast(
+        locale.startsWith("ar")
+          ? `تم إنشاء الملف ${built.meta.name} (${formatFileSize(built.meta.sizeBytes)})`
+          : `Created ${built.meta.name} (${formatFileSize(built.meta.sizeBytes)})`,
+      );
+    } catch {
+      setCreateFileErr(
+        locale.startsWith("ar")
+          ? "تعذّر إنشاء الملف. حاول مرة أخرى أو اختر صيغة أخرى."
+          : "Could not create file. Please retry or choose another format.",
+      );
+    } finally {
+      setCreateFileBusy(null);
+    }
+  };
+
+  const handleDownloadGeneratedFile = async (gf: StoredGeneratedFileRef) => {
+    const cached = genFileCache[gf.id];
+    if (cached) {
+      triggerFileDownload(cached.file, cached.localUrl);
+      return;
+    }
+    if (gf.url && getIdToken) {
+      try {
+        const tok = await getIdToken();
+        const resp = await fetch(gf.url, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        if (resp.ok) {
+          const blob = await resp.blob();
+          const f = new File([blob], gf.name, { type: gf.mimeType });
+          triggerFileDownload(f);
+          return;
+        }
+      } catch {
+        // Fallback to inline text below
+      }
+    }
+    if (gf.contentText) {
+      const f = new File([gf.contentText], gf.name, {
+        type: gf.mimeType || "text/plain;charset=utf-8",
+      });
+      triggerFileDownload(f);
+      return;
+    }
+    showToast(
+      locale.startsWith("ar")
+        ? "الملف غير متاح للتحميل حالياً."
+        : "File is currently unavailable for download.",
+    );
+  };
+
+  const handleShareGeneratedFile = async (gf: StoredGeneratedFileRef) => {
+    const cached = genFileCache[gf.id];
+    if (
+      cached &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function" &&
+      typeof navigator.canShare === "function" &&
+      navigator.canShare({ files: [cached.file] })
+    ) {
+      try {
+        await navigator.share({ title: gf.name, files: [cached.file] });
+        return;
+      } catch {
+        // Fall back to text share
+      }
+    }
+    if (gf.contentText) {
+      await shareText(gf.contentText, gf.name);
+      return;
+    }
+    await handleDownloadGeneratedFile(gf);
   };
 
   const stopGen = () => {
@@ -1427,6 +1706,28 @@ export default function ChatScreen({
     setSending(true);
     setStreamId(aid);
 
+    const hasTaskAttachments = Boolean(
+      (imgs && imgs.length > 0) || fileSuffix || attachedStory,
+    );
+    const isMultiStepTask = hasTaskAttachments || modeAtSend !== "chat";
+    let currentStage: ChatProgressStage = hasTaskAttachments
+      ? "analyzing"
+      : "understanding";
+    const stepsFor = (
+      stage: ChatProgressStage,
+      opts?: { failed?: boolean; cancelled?: boolean },
+    ) =>
+      isMultiStepTask
+        ? buildChatProgressSteps({
+            locale,
+            hasAttachments: hasTaskAttachments,
+            isAgentTask: modeAtSend !== "chat",
+            stage,
+            failed: opts?.failed,
+            cancelled: opts?.cancelled,
+          })
+        : undefined;
+
     setMessages([
       ...hist,
       {
@@ -1435,6 +1736,7 @@ export default function ChatScreen({
         text: "",
         modelName: selModel.modelName,
         feedback: null,
+        progressSteps: stepsFor(currentStage),
         createdAt: ats,
       },
     ]);
@@ -1444,6 +1746,13 @@ export default function ChatScreen({
     let parsedCmd: ChatAgentCommand | null = null;
     try {
       const tok = await getIdToken();
+      if (isMultiStepTask) {
+        currentStage = modeAtSend !== "chat" ? "executing" : "generating";
+        const nextSteps = stepsFor(currentStage);
+        setMessages((cur) =>
+          cur.map((m) => (m.id === aid ? { ...m, progressSteps: nextSteps } : m)),
+        );
+      }
       await streamChatCompletion(
         tok,
         {
@@ -1457,8 +1766,16 @@ export default function ChatScreen({
           onDelta: (chunk) => {
             acc += chunk;
             const snap = acc;
+            if (isMultiStepTask && currentStage !== "generating") {
+              currentStage = "generating";
+            }
+            const nextSteps = stepsFor("generating");
             setMessages((cur) =>
-              cur.map((m) => (m.id === aid ? { ...m, text: snap } : m)),
+              cur.map((m) =>
+                m.id === aid
+                  ? { ...m, text: snap, ...(nextSteps ? { progressSteps: nextSteps } : {}) }
+                  : m,
+              ),
             );
           },
         },
@@ -1474,6 +1791,8 @@ export default function ChatScreen({
         attachedStory,
       );
       parsedCmd = extracted.command;
+      const realSources = extractRealSourcesFromText(extracted.cleanText);
+      const doneSteps = stepsFor(parsedCmd ? "executing" : "done");
       finalMsgs = [
         ...hist,
         {
@@ -1481,6 +1800,8 @@ export default function ChatScreen({
           role: "assistant",
           text: extracted.cleanText,
           modelName: selModel.modelName,
+          ...(realSources.length > 0 ? { sources: realSources } : {}),
+          ...(doneSteps ? { progressSteps: doneSteps } : {}),
           ...(parsedCmd
             ? {
                 agentAction: {
@@ -1497,7 +1818,12 @@ export default function ChatScreen({
     } catch (err) {
       const aborted =
         err instanceof ChatStreamAbortedError || ctrl.signal.aborted;
+      const stoppedSteps = stepsFor(currentStage, {
+        cancelled: aborted,
+        failed: !aborted,
+      });
       if (acc.trim()) {
+        const partialSources = extractRealSourcesFromText(acc);
         finalMsgs = [
           ...hist,
           {
@@ -1506,6 +1832,8 @@ export default function ChatScreen({
             text: acc,
             modelName: selModel.modelName,
             feedback: null,
+            ...(partialSources.length > 0 ? { sources: partialSources } : {}),
+            ...(stoppedSteps ? { progressSteps: stoppedSteps } : {}),
             ...(aborted ? { stopped: true } : {}),
             createdAt: ats,
           },
@@ -1526,11 +1854,12 @@ export default function ChatScreen({
       if (parsedCmd) {
         await executeAgentCommand(aid, parsedCmd, finalMsgs);
       }
-      requestAnimationFrame(() => inputRef.current?.focus());
     }
   };
 
-  const hasProcessingAtt = attachments.some((a) => a.status === "processing");
+  const hasProcessingAtt = attachments.some(
+    (a) => a.status === "processing" || a.status === "uploading",
+  );
   const readyAttachments = attachments.filter((a) => a.status === "ready");
 
   const handleApproveChatMcp = async () => {
@@ -1607,7 +1936,15 @@ ${res.contentText.slice(0, 4500)}`,
     const fileSuffix = buildFileContextSuffix(readyAttachments);
 
     const attMeta: StoredChatAttachmentMeta[] = [
-      ...readyAttachments.map((a) => ({ kind: a.kind, name: a.name })),
+      ...readyAttachments.map((a) => ({
+        ...(a.attachmentId ? { id: a.attachmentId } : {}),
+        kind: a.kind,
+        name: a.name,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        ...(a.remoteUrl ? { url: a.remoteUrl } : {}),
+        ...(a.textPreview ? { textPreview: a.textPreview } : {}),
+      })),
       ...(attachedStory
         ? [
             {
@@ -1688,8 +2025,10 @@ ${res.contentText.slice(0, 4500)}`,
     document.body.removeChild(a);
   };
 
+  const speechSupported = isSpeechSynthesisSupported();
+
   const readAloud = (msg: ChatMessage) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    if (!isSpeechSynthesisSupported()) {
       return;
     }
     const synth = window.speechSynthesis;
@@ -1700,7 +2039,14 @@ ${res.contentText.slice(0, 4500)}`,
     }
     synth.cancel();
     const utt = new SpeechSynthesisUtterance(msg.text);
-    utt.lang = speechLang(msg.text, locale);
+    const detectedLang = speechLang(msg.text, locale);
+    const preferredVoice = findPreferredSpeechVoice(detectedLang);
+    if (preferredVoice) {
+      utt.voice = preferredVoice;
+      utt.lang = preferredVoice.lang || detectedLang;
+    } else {
+      utt.lang = detectedLang;
+    }
     utt.onend = () => setSpeakId((c) => (c === msg.id ? null : c));
     utt.onerror = () => setSpeakId((c) => (c === msg.id ? null : c));
     setSpeakId(msg.id);
@@ -1713,6 +2059,26 @@ ${res.contentText.slice(0, 4500)}`,
     );
     setMessages(next);
     if (activeIdRef.current) void persistMsgs(next);
+  };
+
+  const toggleBookmark = (id: string) => {
+    let savedNow = false;
+    const next = messages.map((m) => {
+      if (m.id !== id) return m;
+      savedNow = !m.bookmarked;
+      return { ...m, bookmarked: savedNow };
+    });
+    setMessages(next);
+    if (activeIdRef.current) void persistMsgs(next);
+    showToast(
+      savedNow
+        ? locale.startsWith("ar")
+          ? "تم حفظ الإجابة في المفضلة."
+          : "Saved reply to favorites."
+        : locale.startsWith("ar")
+          ? "تمت إزالة الإجابة من المفضلة."
+          : "Removed from favorites.",
+    );
   };
 
   const regenerateMsg = async (aid: string) => {
@@ -1960,42 +2326,8 @@ ${res.contentText.slice(0, 4500)}`,
     setMenu({ kind: "conv", convId: cid, top: p.top, left: p.left });
   };
 
-  const ideaKeys = ["idea1", "idea2", "idea3"] as const;
-  const quickActionItems = [
-    {
-      key: "useStories",
-      icon: <BookOpen aria-hidden="true" />,
-      enabled: true,
-      onClick: () => {
-        setAgentMode("story");
-        requestAnimationFrame(() => inputRef.current?.focus());
-      },
-    },
-    {
-      key: "generateImage",
-      icon: <Image aria-hidden="true" />,
-      enabled: true,
-      onClick: () => {
-        setAgentMode("image");
-        requestAnimationFrame(() => inputRef.current?.focus());
-      },
-    },
-    {
-      key: "analyzeImage",
-      icon: <Scan aria-hidden="true" />,
-      enabled: true,
-      onClick: () => {
-        setAgentMode("chat");
-        photoRef.current?.click();
-      },
-    },
-    {
-      key: "browseWeb",
-      icon: <Globe aria-hidden="true" />,
-      enabled: false,
-      onClick: () => undefined,
-    },
-  ] as const;
+  const isArChat = locale.startsWith("ar");
+  const isFrChat = locale.startsWith("fr");
 
   const videoSupported = modelSupportsVideoInput(selModel);
 
@@ -2003,31 +2335,26 @@ ${res.contentText.slice(0, 4500)}`,
     if (key === "recordVideo") {
       return locale.startsWith("ar") ? "تسجيل فيديو" : "Record video";
     }
-    return t(`chat:options.${key}`);
-  };
-
-  const optionDisabledHint = (key: string) => {
-    if (key === "recordVideo") {
-      return locale.startsWith("ar")
-        ? "يتطلب نموذج رؤية/فيديو"
-        : "Vision/video model required";
+    if (key === "addLink") {
+      return locale.startsWith("ar") ? "إضافة رابط" : "Add link";
     }
-    return t("chat:comingSoon");
+    return t(`chat:options.${key}`);
   };
 
   const openChatConnectorsHub = () => {
     if (onOpenConnectors) onOpenConnectors();
     else setLocalConnectorsOpen(true);
   };
-  const allOptions = [
-    { key: "camera", enabled: true },
-    { key: "photos", enabled: true },
-    { key: "files", enabled: true },
-    { key: "recordVideo", enabled: videoSupported },
-    { key: "webSearch", enabled: false },
-    { key: "connectors", enabled: true },
-    { key: "myStories", enabled: true },
-    { key: "more", enabled: true },
+
+  // Working tools ONLY — "More" view and non-working "Coming soon" items removed cleanly
+  const addSheetOptions = [
+    { key: "files", icon: <Folder size={20} aria-hidden="true" /> },
+    { key: "photos", icon: <Image size={20} aria-hidden="true" /> },
+    { key: "camera", icon: <Camera size={20} aria-hidden="true" /> },
+    { key: "recordVideo", icon: <Video size={20} aria-hidden="true" /> },
+    { key: "addLink", icon: <Link2 size={20} aria-hidden="true" /> },
+    { key: "myStories", icon: <BookOpen size={20} aria-hidden="true" /> },
+    { key: "connectors", icon: <Puzzle size={20} aria-hidden="true" /> },
   ] as const;
 
   const canRetry = Boolean(
@@ -2135,10 +2462,43 @@ ${res.contentText.slice(0, 4500)}`,
       <input
         ref={fileRef}
         type="file"
-        accept={[".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".html", ".css", ".js", ".ts", ".tsx", ".py", ".sql", ".log", "text/*"].join(",")}
+        accept={[
+          ".pdf",
+          ".docx",
+          ".xlsx",
+          ".pptx",
+          ".txt",
+          ".md",
+          ".csv",
+          ".tsv",
+          ".json",
+          ".xml",
+          ".yaml",
+          ".yml",
+          ".html",
+          ".css",
+          ".js",
+          ".ts",
+          ".tsx",
+          ".py",
+          ".sql",
+          ".log",
+          ".mp3",
+          ".wav",
+          ".m4a",
+          ".ogg",
+          ".mp4",
+          ".webm",
+          ".mov",
+          "application/pdf",
+          "text/*",
+          "image/*",
+          "audio/*",
+          "video/*",
+        ].join(",")}
         multiple
         className="chat-hidden-input"
-        onChange={(e) => onFileInputChange(e, "file")}
+        onChange={(e) => onFileInputChange(e)}
       />
 
       <header className="chat-header">
@@ -2180,6 +2540,14 @@ ${res.contentText.slice(0, 4500)}`,
 
           {!convsOpen && (
             <div className="chat-header-actions">
+              <CircularConvSearchButton
+                locale={locale}
+                onOpenConversationSearch={() => {
+                  setMenu(null);
+                  setConvsOpen(true);
+                  void refreshConvs();
+                }}
+              />
               <button
                 type="button"
                 className="chat-icon-button"
@@ -2279,16 +2647,32 @@ ${res.contentText.slice(0, 4500)}`,
           data-testid="chat-conversations-view"
         >
           <div className="chat-conversations-toolbar">
-            <label className="chat-conversations-search">
+            <div className="chat-conversations-search">
               <Search size={16} aria-hidden="true" />
               <input
                 type="search"
+                inputMode="search"
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
                 value={convSearch}
-                onChange={(e) => setConvSearch(e.currentTarget.value)}
+                onChange={(e) => setConvSearch(e.target.value)}
                 placeholder={ui.searchConvs}
                 aria-label={ui.searchConvs}
+                data-testid="input-conversations-search"
               />
-            </label>
+              {convSearch && (
+                <button
+                  type="button"
+                  className="yf-select-search-clear"
+                  onClick={() => setConvSearch("")}
+                  aria-label={ui.cancel}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              )}
+            </div>
             <button
               type="button"
               className="chat-new-chat-cta"
@@ -2301,21 +2685,77 @@ ${res.contentText.slice(0, 4500)}`,
           </div>
 
           <div className="chat-conversations-scroll">
-            {convsBusy && convs.length === 0 ? (
-              <div className="chat-conversations-empty">
-                <LoaderCircle
-                  className="loading-spinner"
-                  size={20}
-                  aria-hidden="true"
-                />
+            {convSearch.trim() ? (
+              searchLoading ? (
+                <div className="chat-conversations-empty" role="status">
+                  <span className="yf-thinking-dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span>
+                    {isArChat ? "جارٍ البحث في المحادثات..." : "Searching conversations..."}
+                  </span>
+                </div>
+              ) : searchError ? (
+                <div className="chat-conversations-empty" role="alert">
+                  <AlertCircle size={20} aria-hidden="true" />
+                  <span>
+                    {isArChat
+                      ? "تعذّر البحث في المحادثات حالياً."
+                      : "Could not search conversations right now."}
+                  </span>
+                </div>
+              ) : (searchResults ?? []).length === 0 ? (
+                <div className="chat-conversations-empty">
+                  <MessageSquare size={22} aria-hidden="true" />
+                  <span>{ui.noResults}</span>
+                </div>
+              ) : (
+                <div className="chat-conv-list" data-testid="chat-search-results">
+                  {(searchResults ?? []).map((hit) => (
+                    <div
+                      key={hit.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`chat-conv-row ${hit.id === activeConvId ? "is-active" : ""}`}
+                      onClick={() => void openConv(hit.id, models)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void openConv(hit.id, models);
+                        }
+                      }}
+                    >
+                      <span className="chat-conv-icon" aria-hidden="true">
+                        <Search size={15} />
+                      </span>
+                      <div className="chat-conv-info">
+                        <strong dir="auto">{hit.title}</strong>
+                        <p className="chat-search-snippet" dir="auto">
+                          {hit.snippet}
+                        </p>
+                      </div>
+                      <span className="chat-conv-time">
+                        {relTime(hit.updatedAt, ui)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : convsBusy && convs.length === 0 ? (
+              <div className="chat-conversations-empty" role="status">
+                <span className="yf-thinking-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
                 <span>{ui.loadingConvs}</span>
               </div>
             ) : filteredConvs.length === 0 ? (
               <div className="chat-conversations-empty">
                 <MessageSquare size={22} aria-hidden="true" />
-                <span>
-                  {convSearch.trim() ? ui.noResults : ui.noConvs}
-                </span>
+                <span>{ui.noConvs}</span>
               </div>
             ) : (
               <>
@@ -2380,145 +2820,22 @@ ${res.contentText.slice(0, 4500)}`,
               )}
 
             {switching ? (
-              <div className="chat-conversations-empty">
-                <LoaderCircle
-                  className="loading-spinner"
-                  size={22}
-                  aria-hidden="true"
-                />
+              <div className="chat-conversations-empty" role="status">
+                <span className="yf-thinking-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
                 <span>{ui.openingConv}</span>
               </div>
             ) : messages.length === 0 ? (
-              <div className="chat-empty">
+              <div className="chat-empty chat-clean-empty" data-testid="chat-clean-empty">
                 <div className="chat-greeting">
-                  <div className="chat-robot" aria-hidden="true">
-                    <svg viewBox="0 0 120 100" fill="none">
-                      <path
-                        d={`m18 11 2.7 6.3L27 20l-6.3 2.7L18 29l-2.7-6.3L9 20l6.3-2.7L18 11Z`}
-                        fill="currentColor"
-                      />
-                      <path
-                        d={`m102 20 2 4.5 4.5 2-4.5 2-2 4.5-2-4.5-4.5-2 4.5-2 2-4.5Z`}
-                        fill="currentColor"
-                      />
-                      <path
-                        d={`m105 70 2 4.5 4.5 2-4.5 2-2 4.5-2-4.5-4.5-2 4.5-2 2-4.5Z`}
-                        fill="currentColor"
-                      />
-                      <path
-                        d="M60 17v10"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                        strokeLinecap="round"
-                      />
-                      <circle cx="60" cy="13" r="4" fill="currentColor" />
-                      <rect
-                        x="31"
-                        y="27"
-                        width="58"
-                        height="43"
-                        rx="17"
-                        fill="var(--chat-bg)"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                      />
-                      <rect
-                        x="24"
-                        y="39"
-                        width="8"
-                        height="19"
-                        rx="4"
-                        fill="currentColor"
-                      />
-                      <rect
-                        x="88"
-                        y="39"
-                        width="8"
-                        height="19"
-                        rx="4"
-                        fill="currentColor"
-                      />
-                      <circle cx="49" cy="46" r="4" fill="currentColor" />
-                      <circle cx="71" cy="46" r="4" fill="currentColor" />
-                      <rect
-                        x="49"
-                        y="74"
-                        width="22"
-                        height="11"
-                        rx="5.5"
-                        fill="currentColor"
-                      />
-                      <path
-                        d="M43 90h34"
-                        stroke="currentColor"
-                        strokeWidth="6"
-                        strokeLinecap="round"
-                      />
-                    </svg>
+                  <div className="chat-clean-emblem" aria-hidden="true">
+                    <Sparkles size={26} />
                   </div>
                   <h2 className="chat-hello">{t("chat:hello")}</h2>
-                  <p className="chat-greeting-help">{t("chat:help")}</p>
                 </div>
-
-                <div
-                  className="chat-quick-actions"
-                  aria-label={t("chat:title")}
-                >
-                  {quickActionItems.map(({ key, icon, enabled, onClick }) => (
-                    <button
-                      type="button"
-                      className="chat-action"
-                      key={key}
-                      disabled={!enabled}
-                      title={!enabled ? t("chat:comingSoon") : undefined}
-                      data-testid={`button-chat-action-${key}`}
-                      onClick={onClick}
-                    >
-                      <span className="chat-action-icon">{icon}</span>
-                      <span className="chat-action-label">
-                        {t(`chat:actions.${key}`)}
-                      </span>
-                      {!enabled && <small>{t("chat:comingSoon")}</small>}
-                    </button>
-                  ))}
-                </div>
-
-                <section
-                  className="chat-ideas"
-                  data-testid="chat-suggested-ideas"
-                >
-                  <button
-                    type="button"
-                    className="chat-ideas-toggle"
-                    aria-expanded={ideasOpen}
-                    onClick={() => setIdeasOpen((o) => !o)}
-                    data-testid="button-chat-ideas-toggle"
-                  >
-                    <span className="chat-ideas-title">
-                      <Lightbulb aria-hidden="true" />
-                      <span>{t("chat:suggestedTitle")}</span>
-                    </span>
-                    <ChevronDown
-                      className={ideasOpen ? "chat-chevron-open" : ""}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  {ideasOpen && (
-                    <div className="chat-idea-list">
-                      {ideaKeys.map((key) => (
-                        <button
-                          type="button"
-                          className="chat-idea-chip"
-                          key={key}
-                          onClick={() => fillDraft(t(`chat:ideas.${key}`))}
-                          data-testid={`button-chat-idea-${key}`}
-                        >
-                          {t(`chat:ideas.${key}`)}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </section>
               </div>
             ) : (
               <div className="chat-messages">
@@ -2537,13 +2854,10 @@ ${res.contentText.slice(0, 4500)}`,
                           <div className="chat-inline-edit">
                             <textarea
                               value={editText}
-                              onChange={(e) =>
-                                setEditText(e.currentTarget.value)
-                              }
+                              onChange={(e) => setEditText(e.target.value)}
                               rows={3}
                               maxLength={8000}
                               dir="auto"
-                              autoFocus
                             />
                             <div className="chat-inline-edit-actions">
                               <button
@@ -2571,46 +2885,104 @@ ${res.contentText.slice(0, 4500)}`,
                             {msg.previewImages &&
                               msg.previewImages.length > 0 && (
                                 <div className="chat-user-img-grid">
-                                  {msg.previewImages.map((src, i) => (
-                                    <button
-                                      type="button"
-                                      key={i}
-                                      className="chat-user-img-thumb"
-                                      onClick={() => setLightboxUrl(src)}
-                                    >
-                                      <img src={src} alt="" loading="lazy" />
-                                    </button>
-                                  ))}
+                                  {msg.previewImages.map((src, i) => {
+                                    const matchingImgAtt = (msg.attachments ?? []).filter(
+                                      (a) => a.kind === "image",
+                                    )[i];
+                                    return (
+                                      <button
+                                        type="button"
+                                        key={i}
+                                        className="chat-user-img-thumb"
+                                        onClick={() =>
+                                          setPreviewAttachment({
+                                            ...(matchingImgAtt ?? {
+                                              kind: "image",
+                                              name: `image-${i + 1}.jpg`,
+                                              mimeType: "image/jpeg",
+                                            }),
+                                            localObjectUrl: src,
+                                          })
+                                        }
+                                      >
+                                        <img src={src} alt="" loading="lazy" />
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                               )}
                             {msg.attachments && msg.attachments.length > 0 && (
-                              <div className="chat-user-att-chips">
-                                {msg.attachments.map((att, i) => (
-                                  <span
-                                    className="chat-msg-att-chip"
-                                    key={`${att.name}-${i}`}
-                                  >
-                                    {att.kind === "story" ? (
-                                      <BookOpen size={11} aria-hidden="true" />
-                                    ) : att.kind === "image" ? (
-                                      <Image size={11} aria-hidden="true" />
-                                    ) : (
-                                      <Paperclip size={11} aria-hidden="true" />
-                                    )}
-                                    <span>{att.name}</span>
-                                  </span>
-                                ))}
+                              <div className="chat-user-att-cards" data-testid="chat-message-attachments">
+                                {msg.attachments.map((att, i) => {
+                                  const isStoryRef = att.kind === "story";
+                                  return (
+                                    <button
+                                      type="button"
+                                      className="yf-msg-att-card"
+                                      key={`${att.id || att.name}-${i}`}
+                                      disabled={isStoryRef}
+                                      onClick={() => {
+                                        if (!isStoryRef) {
+                                          setPreviewAttachment(att);
+                                        }
+                                      }}
+                                      data-testid={`button-msg-att-${i}`}
+                                    >
+                                      <span className="yf-msg-att-icon" aria-hidden="true">
+                                        {att.kind === "story" ? (
+                                          <BookOpen size={15} />
+                                        ) : att.kind === "image" ? (
+                                          <Image size={15} />
+                                        ) : att.kind === "video" ? (
+                                          <FileVideo size={15} />
+                                        ) : att.kind === "audio" ? (
+                                          <FileAudio size={15} />
+                                        ) : (
+                                          <FileText size={15} />
+                                        )}
+                                      </span>
+                                      <span className="yf-msg-att-copy">
+                                        <strong dir="auto">{att.name}</strong>
+                                        <small dir="ltr">
+                                          {att.sizeBytes
+                                            ? formatFileSize(att.sizeBytes)
+                                            : att.kind.toUpperCase()}
+                                          {!isStoryRef
+                                            ? isArChat
+                                              ? " · اضغط للمعاينة"
+                                              : " · Tap to preview"
+                                            : ""}
+                                        </small>
+                                      </span>
+                                      {!isStoryRef && (
+                                        <Eye
+                                          size={14}
+                                          className="yf-msg-att-eye"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             )}
-                            <button
-                              type="button"
-                              className="chat-user-bubble chat-user-bubble-btn"
-                              onClick={(e) => openUserMenu(e, msg)}
-                              aria-haspopup="menu"
-                              aria-label={ui.moreOpts}
-                            >
-                              <p dir="auto">{msg.text}</p>
-                            </button>
+                            <div className="chat-user-row-wrap">
+                              <div className="chat-user-bubble chat-msg-bubble">
+                                <p className="chat-msg-body" dir="auto">
+                                  {msg.text}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                className="chat-user-menu-trigger"
+                                onClick={(e) => openUserMenu(e, msg)}
+                                aria-haspopup="menu"
+                                aria-label={ui.moreOpts}
+                                title={ui.moreOpts}
+                              >
+                                <MoreVertical size={15} aria-hidden="true" />
+                              </button>
+                            </div>
                           </>
                         )}
                       </article>
@@ -2637,21 +3009,112 @@ ${res.contentText.slice(0, 4500)}`,
                           )}
                         </span>
                       </div>
-                      <div className="chat-assistant-body">
+                      <div className="chat-assistant-body chat-msg-bubble">
+                        {msg.progressSteps && msg.progressSteps.length > 0 && (
+                          <div
+                            className="yf-progress-card"
+                            data-testid="chat-progress-steps"
+                          >
+                            <button
+                              type="button"
+                              className="yf-progress-toggle"
+                              aria-expanded={Boolean(expandedSteps[msg.id])}
+                              onClick={() =>
+                                setExpandedSteps((prev) => ({
+                                  ...prev,
+                                  [msg.id]: !prev[msg.id],
+                                }))
+                              }
+                            >
+                              <span className="yf-progress-summary">
+                                {msg.progressSteps.some((s) => s.status === "running") ? (
+                                  <span className="yf-thinking-dots" aria-hidden="true">
+                                    <span />
+                                    <span />
+                                    <span />
+                                  </span>
+                                ) : msg.progressSteps.some((s) => s.status === "failed") ? (
+                                  <XCircle size={15} className="is-fail" aria-hidden="true" />
+                                ) : (
+                                  <CheckCircle2 size={15} className="is-ok" aria-hidden="true" />
+                                )}
+                                <span>
+                                  {msg.progressSteps.find((s) => s.status === "running")?.label ??
+                                    (msg.progressSteps.some((s) => s.status === "failed")
+                                      ? isArChat
+                                        ? "تعذّر إكمال الخطوة"
+                                        : "Step failed"
+                                      : msg.progressSteps.some((s) => s.status === "cancelled")
+                                        ? isArChat
+                                          ? "تم إيقاف التنفيذ"
+                                          : "Execution stopped"
+                                        : isArChat
+                                          ? `اكتمل (${msg.progressSteps.length} خطوات)`
+                                          : `Completed (${msg.progressSteps.length} steps)`)}
+                                </span>
+                              </span>
+                              <ChevronDown
+                                size={15}
+                                className={expandedSteps[msg.id] ? "is-open" : ""}
+                                aria-hidden="true"
+                              />
+                            </button>
+                            {expandedSteps[msg.id] && (
+                              <ol className="yf-progress-steps-list">
+                                {msg.progressSteps.map((step) => (
+                                  <li
+                                    key={step.id}
+                                    className={`yf-progress-step is-${step.status}`}
+                                  >
+                                    <span className="yf-step-dot" aria-hidden="true" />
+                                    <span className="yf-step-label">{step.label}</span>
+                                    <span className="yf-step-state">
+                                      {step.status === "running"
+                                        ? isArChat
+                                          ? "قيد التنفيذ"
+                                          : "Running"
+                                        : step.status === "completed"
+                                          ? isArChat
+                                            ? "اكتمل"
+                                            : "Done"
+                                          : step.status === "failed"
+                                            ? isArChat
+                                              ? "تعذّر"
+                                              : "Failed"
+                                            : step.status === "cancelled"
+                                              ? isArChat
+                                                ? "ملغى"
+                                                : "Cancelled"
+                                              : isArChat
+                                                ? "بانتظار"
+                                                : "Pending"}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ol>
+                            )}
+                          </div>
+                        )}
+
                         {isStr && !msg.text ? (
                           <div
-                            className="chat-generating-indicator"
+                            className="yf-thinking-pill"
                             role="status"
+                            data-testid="chat-thinking-indicator"
                           >
-                            <LoaderCircle
-                              className="loading-spinner"
-                              size={16}
-                              aria-hidden="true"
-                            />
+                            <span className="yf-thinking-dots" aria-hidden="true">
+                              <span />
+                              <span />
+                              <span />
+                            </span>
                             <span>
                               {msg.modelName === "Image Generator"
                                 ? ui.generatingImg
-                                : ui.generating}
+                                : isArChat
+                                  ? "يفكر..."
+                                  : isFrChat
+                                    ? "Réflexion..."
+                                    : "Thinking..."}
                             </span>
                           </div>
                         ) : (
@@ -2701,8 +3164,114 @@ ${res.contentText.slice(0, 4500)}`,
                                 copyLabel={ui.copy}
                                 copiedLabel={ui.copied}
                                 streaming={isStr}
+                                locale={locale}
+                                onCopyLink={() => showToast(ui.copied)}
                               />
                             )}
+                            {isStr && msg.text.trim().length > 0 && (
+                              <div className="yf-writing-status" role="status">
+                                <span className="yf-thinking-dots" aria-hidden="true">
+                                  <span />
+                                  <span />
+                                  <span />
+                                </span>
+                                <span>
+                                  {isArChat
+                                    ? "يكتب..."
+                                    : isFrChat
+                                      ? "Rédaction..."
+                                      : "Writing..."}
+                                </span>
+                              </div>
+                            )}
+                            {msg.generatedFiles &&
+                              msg.generatedFiles.length > 0 && (
+                                <div
+                                  className="yf-gen-files-list"
+                                  data-testid="chat-generated-files"
+                                >
+                                  {msg.generatedFiles.map((gf) => {
+                                    const cached = genFileCache[gf.id];
+                                    const isTextual =
+                                      Boolean(gf.contentText) &&
+                                      !["pdf", "docx", "xlsx"].includes(gf.format);
+                                    return (
+                                      <div
+                                        key={gf.id}
+                                        className="yf-gen-file-card"
+                                        data-testid={`gen-file-card-${gf.id}`}
+                                      >
+                                        <div className="yf-gen-file-head">
+                                          <span className="yf-gen-file-badge" dir="ltr">
+                                            {gf.format.toUpperCase()}
+                                          </span>
+                                          <div className="yf-gen-file-info">
+                                            <strong dir="auto">{gf.name}</strong>
+                                            <small dir="ltr">
+                                              {formatFileSize(gf.sizeBytes)} ·{" "}
+                                              {isArChat ? "جاهز للتحميل" : "Ready"}
+                                            </small>
+                                          </div>
+                                        </div>
+                                        <div className="yf-gen-file-actions">
+                                          <button
+                                            type="button"
+                                            className="yf-gen-file-btn"
+                                            onClick={() =>
+                                              setPreviewAttachment({
+                                                id: gf.id,
+                                                kind: "file",
+                                                name: gf.name,
+                                                mimeType: gf.mimeType,
+                                                sizeBytes: gf.sizeBytes,
+                                                url: gf.url,
+                                                textPreview: gf.contentText,
+                                                localFile: cached?.file,
+                                                localObjectUrl: cached?.localUrl,
+                                              })
+                                            }
+                                          >
+                                            <Eye size={13} aria-hidden="true" />
+                                            <span>{isArChat ? "معاينة" : "Preview"}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="yf-gen-file-btn is-gold"
+                                            onClick={() =>
+                                              void handleDownloadGeneratedFile(gf)
+                                            }
+                                          >
+                                            <Download size={13} aria-hidden="true" />
+                                            <span>{isArChat ? "تحميل" : "Download"}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="yf-gen-file-btn"
+                                            onClick={() =>
+                                              void handleShareGeneratedFile(gf)
+                                            }
+                                          >
+                                            <Share2 size={13} aria-hidden="true" />
+                                            <span>{ui.share}</span>
+                                          </button>
+                                          {isTextual && gf.contentText && (
+                                            <button
+                                              type="button"
+                                              className="yf-gen-file-btn"
+                                              onClick={() =>
+                                                void copyText(gf.contentText!)
+                                              }
+                                            >
+                                              <Copy size={13} aria-hidden="true" />
+                                              <span>{ui.copy}</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             {msg.agentAction && (
                               <ChatAgentCard
                                 state={msg.agentAction}
@@ -2725,93 +3294,156 @@ ${res.contentText.slice(0, 4500)}`,
                           </p>
                         )}
                       </div>
-                      {!isStr && msg.text.trim().length > 0 && (
-                        <div
-                          className="chat-assistant-actions"
-                          role="toolbar"
-                        >
-                          <button
-                            type="button"
-                            className="chat-msg-action-btn"
-                            onClick={() => void copyText(msg.text, msg.id)}
-                            aria-label={ui.copy}
-                            title={ui.copy}
+                      {!isStr && msg.text.trim().length > 0 && (() => {
+                        const msgSources =
+                          msg.sources && msg.sources.length > 0
+                            ? msg.sources
+                            : extractRealSourcesFromText(msg.text);
+                        return (
+                          <div
+                            className="chat-assistant-actions"
+                            role="toolbar"
                           >
-                            {copiedId === msg.id ? (
-                              <Check size={15} />
-                            ) : (
-                              <Copy size={15} />
+                            <button
+                              type="button"
+                              className="chat-msg-action-btn"
+                              onClick={() => void copyText(msg.text, msg.id)}
+                              aria-label={ui.copy}
+                              title={ui.copy}
+                            >
+                              {copiedId === msg.id ? (
+                                <Check size={15} />
+                              ) : (
+                                <Copy size={15} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="chat-msg-action-btn"
+                              onClick={() => void shareText(msg.text)}
+                              aria-label={ui.share}
+                              title={ui.share}
+                            >
+                              <Share2 size={15} />
+                            </button>
+                            {speechSupported && (
+                              <button
+                                type="button"
+                                className={`chat-msg-action-btn ${
+                                  speakId === msg.id ? "is-active" : ""
+                                }`}
+                                onClick={() => readAloud(msg)}
+                                aria-label={ui.readAloud}
+                                title={ui.readAloud}
+                              >
+                                {speakId === msg.id ? (
+                                  <VolumeX size={15} />
+                                ) : (
+                                  <Volume2 size={15} />
+                                )}
+                              </button>
                             )}
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-msg-action-btn"
-                            onClick={() => void shareText(msg.text)}
-                            aria-label={ui.share}
-                            title={ui.share}
-                          >
-                            <Share2 size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className={`chat-msg-action-btn ${
-                              speakId === msg.id ? "is-active" : ""
-                            }`}
-                            onClick={() => readAloud(msg)}
-                            aria-label={ui.readAloud}
-                            title={ui.readAloud}
-                          >
-                            {speakId === msg.id ? (
-                              <VolumeX size={15} />
-                            ) : (
-                              <Volume2 size={15} />
+                            <button
+                              type="button"
+                              className={`chat-msg-action-btn ${
+                                msg.bookmarked ? "is-active" : ""
+                              }`}
+                              onClick={() => toggleBookmark(msg.id)}
+                              aria-label={isArChat ? "حفظ في المفضلة" : "Save reply"}
+                              title={isArChat ? "حفظ في المفضلة" : "Save reply"}
+                              data-testid={`button-chat-bookmark-${msg.id}`}
+                            >
+                              {msg.bookmarked ? (
+                                <BookmarkCheck size={15} />
+                              ) : (
+                                <Bookmark size={15} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className={`chat-msg-action-btn ${
+                                msg.feedback === "like" ? "is-active" : ""
+                              }`}
+                              onClick={() => setFeedback(msg.id, "like")}
+                              aria-label={ui.like}
+                              title={ui.like}
+                            >
+                              <ThumbsUp size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className={`chat-msg-action-btn ${
+                                msg.feedback === "dislike" ? "is-negative" : ""
+                              }`}
+                              onClick={() => setFeedback(msg.id, "dislike")}
+                              aria-label={ui.dislike}
+                              title={ui.dislike}
+                            >
+                              <ThumbsDown size={15} />
+                            </button>
+                            {msgSources.length > 0 && (
+                              <button
+                                type="button"
+                                className="yf-sources-btn"
+                                onClick={() =>
+                                  setSourcesSheet({
+                                    messageId: msg.id,
+                                    sources: msgSources,
+                                  })
+                                }
+                                data-testid={`button-chat-sources-${msg.id}`}
+                              >
+                                <Link2 size={13} aria-hidden="true" />
+                                <span>
+                                  {isArChat
+                                    ? `المصادر (${msgSources.length})`
+                                    : isFrChat
+                                      ? `Sources (${msgSources.length})`
+                                      : `Sources (${msgSources.length})`}
+                                </span>
+                              </button>
                             )}
-                          </button>
-                          <button
-                            type="button"
-                            className={`chat-msg-action-btn ${
-                              msg.feedback === "like" ? "is-active" : ""
-                            }`}
-                            onClick={() => setFeedback(msg.id, "like")}
-                            aria-label={ui.like}
-                            title={ui.like}
-                          >
-                            <ThumbsUp size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className={`chat-msg-action-btn ${
-                              msg.feedback === "dislike" ? "is-negative" : ""
-                            }`}
-                            onClick={() => setFeedback(msg.id, "dislike")}
-                            aria-label={ui.dislike}
-                            title={ui.dislike}
-                          >
-                            <ThumbsDown size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-msg-action-btn"
-                            disabled={sending}
-                            onClick={() => void regenerateMsg(msg.id)}
-                            aria-label={ui.regenerate}
-                            title={ui.regenerate}
-                          >
-                            <RefreshCw size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-msg-action-btn"
-                            disabled={sending}
-                            onClick={(e) => openAsstMenu(e, msg)}
-                            aria-haspopup="menu"
-                            aria-label={ui.moreOpts}
-                            title={ui.moreOpts}
-                          >
-                            <MoreVertical size={15} />
-                          </button>
-                        </div>
-                      )}
+                            <button
+                              type="button"
+                              className="chat-msg-action-btn"
+                              onClick={() => {
+                                setCreateFileErr("");
+                                setCreateFileTarget({
+                                  messageId: msg.id,
+                                  title: convTitle || (isArChat ? "ملف-YFactory" : "YFactory-File"),
+                                  content: msg.text,
+                                });
+                              }}
+                              aria-label={isArChat ? "إنشاء ملف من الإجابة" : "Create file from reply"}
+                              title={isArChat ? "إنشاء ملف من الإجابة" : "Create file from reply"}
+                              data-testid={`button-chat-create-file-${msg.id}`}
+                            >
+                              <FilePlus2 size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="chat-msg-action-btn"
+                              disabled={sending}
+                              onClick={() => void regenerateMsg(msg.id)}
+                              aria-label={ui.regenerate}
+                              title={ui.regenerate}
+                            >
+                              <RefreshCw size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="chat-msg-action-btn"
+                              disabled={sending}
+                              onClick={(e) => openAsstMenu(e, msg)}
+                              aria-haspopup="menu"
+                              aria-label={ui.moreOpts}
+                              title={ui.moreOpts}
+                            >
+                              <MoreVertical size={15} />
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </article>
                   );
                 })}
@@ -2901,37 +3533,73 @@ ${res.contentText.slice(0, 4500)}`,
                   <div
                     key={att.id}
                     className={`chat-att-card is-${att.status}`}
+                    data-testid={`pending-att-${att.id}`}
                   >
-                    {att.kind === "image" && att.previewUrl ? (
-                      <img
-                        className="chat-att-thumb"
-                        src={att.previewUrl}
-                        alt={att.name}
-                      />
-                    ) : (
-                      <span className="chat-att-icon" aria-hidden="true">
-                        {att.status === "processing" ? (
-                          <LoaderCircle
-                            className="loading-spinner"
-                            size={15}
-                          />
-                        ) : att.status === "error" ? (
-                          <AlertCircle size={15} />
-                        ) : (
-                          <FileText size={15} />
+                    <button
+                      type="button"
+                      className="yf-att-preview-trigger"
+                      disabled={att.status === "error"}
+                      onClick={() =>
+                        setPreviewAttachment({
+                          id: att.attachmentId,
+                          kind: att.kind,
+                          name: att.name,
+                          mimeType: att.mimeType,
+                          sizeBytes: att.sizeBytes,
+                          url: att.remoteUrl,
+                          textPreview: att.textPreview,
+                          localFile: att.file,
+                          localObjectUrl: att.previewUrl,
+                        })
+                      }
+                      aria-label={att.name}
+                    >
+                      {att.kind === "image" && att.previewUrl ? (
+                        <img
+                          className="chat-att-thumb"
+                          src={att.previewUrl}
+                          alt={att.name}
+                        />
+                      ) : (
+                        <span className="chat-att-icon" aria-hidden="true">
+                          {att.status === "processing" || att.status === "uploading" ? (
+                            <span className="yf-thinking-dots" style={{ transform: "scale(0.75)" }}>
+                              <span />
+                              <span />
+                              <span />
+                            </span>
+                          ) : att.status === "error" ? (
+                            <AlertCircle size={15} />
+                          ) : att.kind === "video" ? (
+                            <FileVideo size={15} />
+                          ) : att.kind === "audio" ? (
+                            <FileAudio size={15} />
+                          ) : (
+                            <FileText size={15} />
+                          )}
+                        </span>
+                      )}
+                      <div className="chat-att-meta">
+                        <strong dir="auto">{att.name}</strong>
+                        <small>
+                          {att.status === "uploading"
+                            ? `${att.progress}% · ${formatFileSize(att.uploadedBytes)} / ${formatFileSize(att.sizeBytes)}`
+                            : att.status === "processing"
+                              ? ui.attProcessing
+                              : att.status === "error"
+                                ? attachmentErrLabel(att.error, ui, isArChat)
+                                : formatFileSize(att.sizeBytes)}
+                        </small>
+                        {(att.status === "uploading" || att.status === "processing") && (
+                          <span className="yf-att-progress-track" aria-hidden="true">
+                            <span
+                              className="yf-att-progress-fill"
+                              style={{ width: `${Math.max(6, att.progress)}%` }}
+                            />
+                          </span>
                         )}
-                      </span>
-                    )}
-                    <div className="chat-att-meta">
-                      <strong dir="ltr">{att.name}</strong>
-                      <small>
-                        {att.status === "processing"
-                          ? ui.attProcessing
-                          : att.status === "error"
-                            ? attachmentErrLabel(att.error, ui)
-                            : formatFileSize(att.sizeBytes)}
-                      </small>
-                    </div>
+                      </div>
+                    </button>
                     {att.status === "error" && (
                       <button
                         type="button"
@@ -2948,6 +3616,7 @@ ${res.contentText.slice(0, 4500)}`,
                       className="chat-att-btn"
                       onClick={() => removeAttachment(att.id)}
                       aria-label={ui.cancel}
+                      title={ui.cancel}
                     >
                       <X size={13} aria-hidden="true" />
                     </button>
@@ -3272,6 +3941,13 @@ ${res.contentText.slice(0, 4500)}`,
           requestAnimationFrame(() => inputRef.current?.focus());
         }}
         onClear={() => setAttachedStory(null)}
+      />
+
+      <ChatAttachmentPreview
+        attachment={previewAttachment}
+        locale={locale}
+        getIdToken={getIdToken}
+        onClose={() => setPreviewAttachment(null)}
       />
 
       {lightboxUrl && (
@@ -3804,10 +4480,9 @@ ${res.contentText.slice(0, 4500)}`,
                 textModal.kind === "rename" ? ui.renameHint : ui.projectHint
               }
               onChange={(e) =>
-                setTextModal({ ...textModal, value: e.currentTarget.value })
+                setTextModal({ ...textModal, value: e.target.value })
               }
               dir="auto"
-              autoFocus
             />
             <div className="chat-dialog-actions">
               {textModal.kind === "project" && textModal.value.trim() && (
@@ -3872,112 +4547,270 @@ ${res.contentText.slice(0, 4500)}`,
 
       {sheetOpen && (
         <div
-          className={`chat-sheet-backdrop ${
-            fullListOpen ? "chat-sheet-backdrop-expanded" : ""
-          }`}
+          className="yf-add-sheet-backdrop"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setSheetOpen(false);
-              setFullListOpen(false);
-            }
+            if (e.target === e.currentTarget) setSheetOpen(false);
           }}
           data-testid="chat-add-backdrop"
         >
           <section
-            className={`chat-sheet ${
-              fullListOpen ? "chat-sheet-expanded" : ""
-            }`}
+            className="yf-add-sheet"
             role="dialog"
             aria-modal="true"
             aria-labelledby="chat-sheet-title"
+            dir={isRtl ? "rtl" : "ltr"}
             ref={sheetRef}
+            onTouchStart={(e) => {
+              sheetTouchStartYRef.current = e.touches[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(e) => {
+              const startY = sheetTouchStartYRef.current;
+              const endY = e.changedTouches[0]?.clientY ?? null;
+              sheetTouchStartYRef.current = null;
+              if (startY !== null && endY !== null && endY - startY > 70) {
+                setSheetOpen(false);
+              }
+            }}
             data-testid="chat-add-sheet"
           >
-            <div className="chat-sheet-grabber" aria-hidden="true" />
-            <div className="chat-sheet-heading">
+            <div className="yf-add-sheet-grabber" aria-hidden="true" />
+            <div className="yf-add-sheet-head">
+              <h2 id="chat-sheet-title">{t("chat:addToConversation")}</h2>
               <button
                 type="button"
-                className="chat-icon-button chat-sheet-close"
-                onClick={() => {
-                  setSheetOpen(false);
-                  setFullListOpen(false);
-                }}
+                className="yf-link-action-close"
+                onClick={() => setSheetOpen(false)}
                 aria-label={t("chat:close")}
                 data-testid="button-chat-close-sheet"
               >
-                <X aria-hidden="true" />
+                <X size={17} aria-hidden="true" />
               </button>
-              <h2 id="chat-sheet-title">
-                {fullListOpen
-                  ? t("chat:attachmentsTitle")
-                  : t("chat:addToConversation")}
-              </h2>
             </div>
-            {!fullListOpen ? (
-              <div className="chat-attachment-grid">
-                {allOptions.map(({ key, enabled }) =>
-                  key === "more" ? (
-                    <button
-                      type="button"
-                      className="chat-attachment-option"
-                      key={key}
-                      onClick={() => setFullListOpen(true)}
-                      data-testid="button-chat-option-more"
-                    >
-                      <span className="chat-option-icon">
-                        {iconForOption(key)}
-                      </span>
-                      <span>{t(`chat:options.${key}`)}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="chat-attachment-option"
-                      key={key}
-                      disabled={!enabled}
-                      onClick={() => enabled && triggerSheetOption(key)}
-                      title={!enabled ? optionDisabledHint(key) : undefined}
-                      data-testid={`button-chat-option-${key}`}
-                    >
-                      <span className="chat-option-icon">
-                        {iconForOption(key)}
-                      </span>
-                      <span>{optionLabel(key)}</span>
-                      {!enabled && <small>{optionDisabledHint(key)}</small>}
-                    </button>
-                  ),
-                )}
-              </div>
-            ) : (
-              <div className="chat-option-list" data-testid="chat-all-options">
-                {allOptions
-                  .filter((item) => item.key !== "more")
-                  .map(({ key, enabled }) => (
-                    <button
-                      type="button"
-                      className="chat-option-row"
-                      key={key}
-                      disabled={!enabled}
-                      onClick={() => enabled && triggerSheetOption(key)}
-                      title={!enabled ? optionDisabledHint(key) : undefined}
-                      data-testid={`button-chat-full-option-${key}`}
-                    >
-                      <span className="chat-option-icon">
-                        {iconForOption(key)}
-                      </span>
-                      <span className="chat-option-name">
-                        {optionLabel(key)}
-                      </span>
-                      {!enabled && (
-                        <span className="chat-coming-soon">
-                          {optionDisabledHint(key)}
-                        </span>
-                      )}
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  ))}
+            <div className="yf-add-sheet-grid">
+              {addSheetOptions.map(({ key, icon }) => (
+                <button
+                  type="button"
+                  className="yf-add-sheet-tile"
+                  key={key}
+                  onClick={() => triggerSheetOption(key)}
+                  data-testid={`button-chat-option-${key}`}
+                >
+                  <span className="yf-add-sheet-icon">{icon}</span>
+                  <span className="yf-add-sheet-label">{optionLabel(key)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {linkModalOpen && (
+        <div
+          className="chat-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setLinkModalOpen(false);
+          }}
+          data-testid="chat-add-link-modal"
+        >
+          <form
+            className="chat-dialog-card"
+            dir={isRtl ? "rtl" : "ltr"}
+            onSubmit={handleInsertLink}
+          >
+            <h2>{isArChat ? "إضافة رابط إلى المحادثة" : "Add link to conversation"}</h2>
+            <input
+              type="url"
+              inputMode="url"
+              autoComplete="url"
+              dir="ltr"
+              className="chat-dialog-input"
+              placeholder="https://example.com"
+              value={linkInputUrl}
+              onChange={(e) => {
+                setLinkInputUrl(e.target.value);
+                setLinkInputErr("");
+              }}
+              data-testid="input-add-link-url"
+            />
+            {linkInputErr && (
+              <p className="chat-failure-message" role="alert">
+                {linkInputErr}
+              </p>
+            )}
+            <div className="chat-dialog-actions">
+              <button
+                type="button"
+                className="chat-edit-cancel"
+                onClick={() => setLinkModalOpen(false)}
+              >
+                {ui.cancel}
+              </button>
+              <button
+                type="submit"
+                className="chat-edit-save"
+                disabled={!linkInputUrl.trim()}
+                data-testid="button-confirm-add-link"
+              >
+                {isArChat ? "إضافة الرابط" : "Insert Link"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {createFileTarget && (
+        <div
+          className="chat-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !createFileBusy) {
+              setCreateFileTarget(null);
+            }
+          }}
+          data-testid="chat-create-file-modal"
+        >
+          <section className="yf-sources-sheet" dir={isRtl ? "rtl" : "ltr"}>
+            <div className="yf-sources-head">
+              <span className="yf-sources-title">
+                <FilePlus2 size={17} aria-hidden="true" />
+                <h2>
+                  {isArChat
+                    ? "إنشاء ملف حقيقي من الإجابة"
+                    : "Create real file from reply"}
+                </h2>
+              </span>
+              <button
+                type="button"
+                className="yf-link-action-close"
+                disabled={Boolean(createFileBusy)}
+                onClick={() => setCreateFileTarget(null)}
+                aria-label={ui.cancel}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <input
+              type="text"
+              inputMode="text"
+              className="chat-dialog-input"
+              dir="auto"
+              disabled={Boolean(createFileBusy)}
+              value={createFileTarget.title}
+              onChange={(e) =>
+                setCreateFileTarget((cur) =>
+                  cur ? { ...cur, title: e.target.value } : null,
+                )
+              }
+              placeholder={isArChat ? "اسم الملف..." : "File name..."}
+            />
+            {createFileBusy && (
+              <div className="yf-thinking-pill" role="status">
+                <span className="yf-thinking-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                <span>
+                  {isArChat
+                    ? `جارٍ إنشاء ورفع الملف (${createFileBusy.format.toUpperCase()}) · ${createFileBusy.progress}%`
+                    : `Building & saving ${createFileBusy.format.toUpperCase()} · ${createFileBusy.progress}%`}
+                </span>
               </div>
             )}
+            {createFileErr && (
+              <p className="chat-failure-message" role="alert">
+                {createFileErr}
+              </p>
+            )}
+            <div className="yf-format-grid">
+              {GENERATED_FILE_FORMATS.map((fmt) => (
+                <button
+                  key={fmt.format}
+                  type="button"
+                  className="yf-format-btn"
+                  disabled={Boolean(createFileBusy)}
+                  onClick={() => void handleGenerateRealFile(fmt.format)}
+                  data-testid={`button-create-fmt-${fmt.format}`}
+                >
+                  <strong dir="ltr">.{fmt.format.toUpperCase()}</strong>
+                  <span>{isArChat ? fmt.labelAr : fmt.labelEn}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {sourcesSheet && (
+        <div
+          className="chat-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={isArChat ? "المصادر والروابط" : "Sources & Links"}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSourcesSheet(null);
+          }}
+          data-testid="chat-sources-sheet"
+        >
+          <section
+            className="yf-sources-sheet"
+            dir={isRtl ? "rtl" : "ltr"}
+          >
+            <div className="yf-sources-head">
+              <span className="yf-sources-title">
+                <Link2 size={16} aria-hidden="true" />
+                <h2>
+                  {isArChat
+                    ? `المصادر والروابط (${sourcesSheet.sources.length})`
+                    : isFrChat
+                      ? `Sources et liens (${sourcesSheet.sources.length})`
+                      : `Sources & Links (${sourcesSheet.sources.length})`}
+                </h2>
+              </span>
+              <button
+                type="button"
+                className="yf-link-action-close"
+                onClick={() => setSourcesSheet(null)}
+                aria-label={ui.cancel}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="yf-sources-list">
+              {sourcesSheet.sources.map((src, sIdx) => (
+                <div className="yf-source-row" key={`${src.url}-${sIdx}`}>
+                  <div className="yf-source-meta">
+                    <strong dir="auto">{src.title}</strong>
+                    <span dir="ltr">{src.url}</span>
+                  </div>
+                  <div className="yf-source-actions">
+                    <button
+                      type="button"
+                      className="yf-link-action-btn is-primary"
+                      onClick={() => {
+                        if (isSafeExternalUrl(src.url)) {
+                          window.open(src.url, "_blank", "noopener,noreferrer");
+                        }
+                      }}
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                      <span>{isArChat ? "فتح" : "Open"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="yf-link-action-btn"
+                      onClick={() => void copyText(src.url)}
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                      <span>{ui.copy}</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
         </div>
       )}
@@ -4002,18 +4835,32 @@ ${res.contentText.slice(0, 4500)}`,
         mode={cameraMode ?? "photo"}
         onClose={() => setCameraMode(null)}
         onCapture={(file) => enqueueFiles([file], "image")}
-        onCaptureVideoFrames={(files, durationSec) => {
-          enqueueFiles(files, "image");
-          setDraft((cur) =>
-            cur.trim()
-              ? cur
-              : locale.startsWith("ar")
-                ? `حلّل هذا الفيديو المسجّل (${durationSec} ثانية) عبر هذه اللقطات المتتابعة واشرح ما يظهر فيه:`
-                : `Analyze this recorded video (${durationSec}s) across these sequential frames:`,
-          );
-          requestAnimationFrame(() => inputRef.current?.focus());
+        onCaptureVideoFrames={(files, durationSec, recordedVideoFile) => {
+          if (videoSupported && files.length > 0) {
+            const bundle = recordedVideoFile
+              ? [recordedVideoFile, ...files.slice(0, 3)]
+              : files;
+            enqueueFiles(bundle);
+            setDraft((cur) =>
+              cur.trim()
+                ? cur
+                : locale.startsWith("ar")
+                  ? `حلّل هذا الفيديو المسجّل (${durationSec} ثانية) واشرح ما يظهر فيه:`
+                  : `Analyze this recorded video (${durationSec}s) and explain what happens:`,
+            );
+          } else if (recordedVideoFile) {
+            enqueueFiles([recordedVideoFile], "video");
+            showToast(
+              locale.startsWith("ar")
+                ? "تم إرفاق الفيديو للمعاينة. النموذج الحالي نصي فقط ولا يحلّل الفيديو مباشرة."
+                : "Video clip attached for preview. The selected model is text-only and cannot analyze video directly.",
+            );
+          } else if (files.length > 0) {
+            enqueueFiles(files, "image");
+          }
         }}
       />
+      <FloatingDragHandle locale={locale} />
       {!onOpenConnectors && (
         <ConnectorsHubModal
           open={localConnectorsOpen}

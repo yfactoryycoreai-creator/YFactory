@@ -132,16 +132,31 @@ export default function AppSelect({
             </div>
 
             {showSearch && (
-              <label className="yf-select-search">
+              <div className="yf-select-search">
                 <Search size={15} aria-hidden="true" />
                 <input
                   type="search"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={query}
-                  onChange={(e) => setQuery(e.currentTarget.value)}
+                  onChange={(e) => setQuery(e.target.value)}
                   placeholder={searchPlaceholder}
-                  autoFocus
+                  aria-label={searchPlaceholder}
                 />
-              </label>
+                {query && (
+                  <button
+                    type="button"
+                    className="yf-select-search-clear"
+                    onClick={() => setQuery("")}
+                    aria-label="Clear search"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
             )}
 
             <div className="yf-select-list" role="listbox" aria-label={title}>

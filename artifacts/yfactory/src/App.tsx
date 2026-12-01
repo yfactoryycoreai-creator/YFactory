@@ -72,6 +72,17 @@ import {
   isRtlLanguage,
 } from '@/lib/languages';
 import {
+  DEFAULT_SECTION_CHANGE_EVENT,
+  PROFILE_NAME_CHANGE_EVENT,
+  hasCompletedDisplayNamePrompt,
+  markDisplayNamePromptCompleted,
+  readDefaultAppSection,
+  readSavedDisplayName,
+  sanitizeDisplayName,
+  writeSavedDisplayName,
+  type DefaultAppSection,
+} from '@/lib/appPreferences';
+import {
   type ChatAgentRunResult,
   type ImageAgentCommand,
   type StoryAgentCommand,
@@ -122,6 +133,7 @@ import {
   missingFirebaseFields,
   signInWithGoogle,
   signOutFromFirebase,
+  updateFirebaseDisplayName,
 } from '@/lib/firebase';
 import {
   Route,
@@ -183,8 +195,21 @@ function Home() {
   const [notifState, setNotifState] = useState<NotificationUiState>(getNotificationUiState);
   const storyCountsRef = useRef<Map<string, number> | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
-  const [activeSection, setActiveSection] = useState<AppSection>('image');
-  const lastNonChatSectionRef = useRef<Exclude<AppSection, 'chat'>>('image');
+  const [activeSection, setActiveSection] = useState<AppSection>(() =>
+    readDefaultAppSection(),
+  );
+  const lastNonChatSectionRef = useRef<Exclude<AppSection, 'chat'>>(
+    (() => {
+      const def = readDefaultAppSection();
+      return def === 'chat' ? 'image' : def;
+    })(),
+  );
+  const [customDisplayName, setCustomDisplayName] = useState<string>(() =>
+    user?.uid ? readSavedDisplayName(user.uid) : '',
+  );
+  const [namePromptOpen, setNamePromptOpen] = useState(false);
+  const [namePromptDraft, setNamePromptDraft] = useState('');
+  const [namePromptSaving, setNamePromptSaving] = useState(false);
   const tabButtonRefs = useRef<Partial<Record<AppSection, HTMLButtonElement | null>>>({});
   const chatOpen = activeSection === 'chat';
   const storiesOpen = activeSection === 'stories';
@@ -326,9 +351,71 @@ function Home() {
         storyCountsRef.current = nextMap;
       },
       () => undefined,
+      () => undefined,
     );
     return () => unsub();
   }, [user?.uid, locale]);
+
+  // First-login optional display name step (with Skip) & live profile name sync
+  useEffect(() => {
+    if (!user?.uid) return;
+    const saved = readSavedDisplayName(user.uid);
+    if (saved) {
+      setCustomDisplayName(saved);
+    } else if (user.displayName?.trim()) {
+      setCustomDisplayName(user.displayName.trim());
+      markDisplayNamePromptCompleted(user.uid);
+    } else if (!hasCompletedDisplayNamePrompt(user.uid)) {
+      setNamePromptDraft('');
+      setNamePromptOpen(true);
+    }
+
+    const onNameChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid: string; displayName: string }>).detail;
+      if (detail?.uid === user.uid) {
+        setCustomDisplayName(detail.displayName);
+      }
+    };
+    const onDefaultSec = (ev: Event) => {
+      const next = (ev as CustomEvent<DefaultAppSection>).detail;
+      if (next && next !== 'chat') {
+        lastNonChatSectionRef.current = next;
+      }
+    };
+    window.addEventListener(PROFILE_NAME_CHANGE_EVENT, onNameChange);
+    window.addEventListener(DEFAULT_SECTION_CHANGE_EVENT, onDefaultSec);
+    return () => {
+      window.removeEventListener(PROFILE_NAME_CHANGE_EVENT, onNameChange);
+      window.removeEventListener(DEFAULT_SECTION_CHANGE_EVENT, onDefaultSec);
+    };
+  }, [user?.uid, user?.displayName]);
+
+  const handleConfirmFirstLoginName = async () => {
+    if (!user?.uid || namePromptSaving) return;
+    const clean = sanitizeDisplayName(namePromptDraft);
+    if (!clean) {
+      markDisplayNamePromptCompleted(user.uid);
+      setNamePromptOpen(false);
+      return;
+    }
+    setNamePromptSaving(true);
+    try {
+      await updateFirebaseDisplayName(clean).catch(() => undefined);
+      writeSavedDisplayName(user.uid, clean);
+      markDisplayNamePromptCompleted(user.uid);
+      setCustomDisplayName(clean);
+      setNamePromptOpen(false);
+    } finally {
+      setNamePromptSaving(false);
+    }
+  };
+
+  const handleSkipFirstLoginName = () => {
+    if (user?.uid) {
+      markDisplayNamePromptCompleted(user.uid);
+    }
+    setNamePromptOpen(false);
+  };
 
   const handleToggleNotifications = useCallback(async () => {
     if (notifState.enabled) {
@@ -856,8 +943,8 @@ function Home() {
     }
   };
 
-  const profileName = user?.displayName || user?.email || t('settings.creator');
-  const profileInitials = (user?.displayName || user?.email || 'Y')
+  const profileName = customDisplayName || user?.displayName || user?.email || t('settings.creator');
+  const profileInitials = (customDisplayName || user?.displayName || user?.email || 'Y')
     .split(/[\s@]+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -1544,6 +1631,66 @@ function Home() {
         onClose={() => setConnectorsOpen(false)}
         onOpenCodeTab={() => selectSection('code')}
       />
+      {namePromptOpen && (
+        <div
+          className="lang-picker-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={locale.startsWith('ar') ? 'اختر اسم العرض' : 'Choose your display name'}
+          dir={isRtl ? 'rtl' : 'ltr'}
+          data-testid="first-login-name-dialog"
+        >
+          <section className="yf-onboard-name-card">
+            <div className="yf-onboard-name-head">
+              <UserRound size={22} style={{ color: 'var(--app-accent)' }} aria-hidden="true" />
+              <h2>{locale.startsWith('ar') ? 'مرحباً بك في YFactory AI' : 'Welcome to YFactory AI'}</h2>
+            </div>
+            <p>
+              {locale.startsWith('ar')
+                ? 'يمكنك اختيار اسم العرض الذي يظهر في حسابك وكتبك (خطوة اختيارية يمكنك تخطيها وتعديلها لاحقاً من الإعدادات).'
+                : 'Choose an optional display name for your profile and books. You can skip this or change it anytime in Settings.'}
+            </p>
+            <input
+              type="text"
+              inputMode="text"
+              autoComplete="name"
+              maxLength={60}
+              dir="auto"
+              className="yf-settings-text-input"
+              value={namePromptDraft}
+              onChange={(e) => setNamePromptDraft(e.target.value)}
+              placeholder={locale.startsWith('ar') ? 'اكتب اسمك (اختياري)...' : 'Your name (optional)...'}
+              data-testid="input-first-login-name"
+            />
+            <div className="yf-onboard-name-actions">
+              <button
+                type="button"
+                className="lang-picker-cancel-btn"
+                disabled={namePromptSaving}
+                onClick={handleSkipFirstLoginName}
+                data-testid="button-skip-first-login-name"
+              >
+                {locale.startsWith('ar') ? 'تخطي' : 'Skip'}
+              </button>
+              <button
+                type="button"
+                className="lang-picker-confirm-btn"
+                disabled={namePromptSaving}
+                onClick={() => void handleConfirmFirstLoginName()}
+                data-testid="button-save-first-login-name"
+              >
+                {namePromptSaving
+                  ? locale.startsWith('ar')
+                    ? 'جارٍ الحفظ...'
+                    : 'Saving...'
+                  : locale.startsWith('ar')
+                    ? 'حفظ والمتابعة'
+                    : 'Save & Continue'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

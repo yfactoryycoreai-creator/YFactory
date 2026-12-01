@@ -948,7 +948,6 @@ export default function ProviderCenter({
                                 value: e.currentTarget.value,
                               })
                             }
-                            autoFocus
                           />
                           <button
                             type="submit"

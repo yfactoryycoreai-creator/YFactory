@@ -620,3 +620,417 @@
   background: color-mix(in srgb, var(--app-accent) 16%, #ffffff);
   color: var(--app-accent-text);
 }
+
+
+/* === Batch 24A: Unified Native-Like Design System, Safe Area, RTL, Font Scale & Thinking Dots === */
+
+:root {
+  --yf-safe-top: env(safe-area-inset-top, 0px);
+  --yf-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --yf-safe-left: env(safe-area-inset-left, 0px);
+  --yf-safe-right: env(safe-area-inset-right, 0px);
+  --yf-chat-font-scale: 1;
+  --yf-sheet-radius: 22px;
+  --yf-card-radius: 16px;
+  --yf-btn-radius: 12px;
+}
+
+html,
+body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Keep native-like top/bottom safe area clearance without layout jumps when Android keyboard closes */
+.topbar,
+.settings-topbar {
+  padding-top: max(10px, var(--yf-safe-top));
+}
+
+/* Guarantee long-press text selection and copy inside chat messages & markdown on mobile */
+.chat-msg-bubble,
+.chat-msg-body,
+.chat-md,
+.chat-md p,
+.chat-md li,
+.chat-md td,
+.chat-md pre,
+.chat-md code {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+
+/* Apply live user-configured chat text scale cleanly without clipping or overlapping buttons */
+.chat-msg-body,
+.chat-md {
+  font-size: calc(15px * var(--yf-chat-font-scale, 1));
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.chat-md pre,
+.chat-md code {
+  font-size: calc(13.2px * var(--yf-chat-font-scale, 1));
+}
+
+/* Unified YFactory 3-Dot Modern Thinking Indicator (replaces lone spinning circle) */
+.yf-thinking-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 32%, var(--app-separator));
+  background: color-mix(in srgb, var(--app-accent) 8%, var(--app-surface));
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.yf-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 14px;
+}
+
+.yf-thinking-dots span {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--app-accent);
+  animation: yfDotPulse 1.25s infinite ease-in-out both;
+}
+
+.yf-thinking-dots span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.yf-thinking-dots span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes yfDotPulse {
+  0%, 80%, 100% {
+    opacity: 0.28;
+    transform: translateY(0) scale(0.84);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2.5px) scale(1.08);
+  }
+}
+
+/* Language Picker Confirm Footer */
+.lang-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.lang-picker-confirm-btn {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--app-accent);
+  border-radius: 13px;
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+  font-size: 14px;
+  font-weight: 660;
+  cursor: pointer;
+  transition: opacity 140ms ease, transform 120ms ease;
+}
+
+.lang-picker-confirm-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.lang-picker-cancel-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--app-separator);
+  border-radius: 13px;
+  background: var(--app-raised);
+  color: var(--app-text);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lang-picker-search-clear,
+.yf-select-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--app-secondary);
+  cursor: pointer;
+  flex: none;
+}
+
+.lang-picker-search-clear:hover,
+.yf-select-search-clear:hover {
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-separator) 50%, transparent);
+}
+
+/* Unified dark-gold solid backdrop for sheets without unreadable heavy transparency */
+.lang-picker-backdrop,
+.yf-select-backdrop {
+  background: rgba(5, 6, 10, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yf-thinking-dots span {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+
+/* === Batch 24F: Settings Profile Editor, Font Slider, Voice Picker, Default Section, Onboarding & Unified Students Progress === */
+
+.yf-profile-edit-row {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--app-separator);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yf-settings-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-secondary);
+}
+
+.yf-profile-edit-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yf-settings-text-input {
+  flex: 1;
+  min-width: 180px;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--app-separator);
+  border-radius: 12px;
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-size: 14px;
+  outline: 0;
+  box-sizing: border-box;
+}
+
+.yf-settings-text-input:focus {
+  border-color: var(--app-accent);
+}
+
+.yf-settings-save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 15px;
+  border: 1px solid var(--app-accent);
+  border-radius: 12px;
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+  font-size: 13px;
+  font-weight: 660;
+  cursor: pointer;
+}
+
+.yf-settings-save-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.yf-settings-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 13px;
+  border: 1px solid var(--app-separator);
+  border-radius: 12px;
+  background: var(--app-raised);
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yf-settings-ok {
+  margin: 0;
+  font-size: 12.2px;
+  font-weight: 600;
+  color: var(--app-success-text);
+}
+
+.yf-settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 0;
+  border-top: 1px solid var(--app-separator);
+}
+
+.yf-font-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--app-secondary);
+}
+
+.yf-font-slider-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--app-accent);
+}
+
+.yf-font-live-preview {
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 34%, var(--app-separator));
+  background: var(--app-bg);
+  color: var(--app-text);
+  line-height: 1.6;
+}
+
+.yf-voice-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yf-settings-save-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px;
+  margin-top: 4px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 40%, var(--app-separator));
+  background: color-mix(in srgb, var(--app-accent) 8%, var(--app-bg));
+}
+
+.yf-onboard-name-card {
+  width: min(100%, 420px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 40%, var(--app-separator));
+  border-radius: 20px;
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.56);
+}
+
+.yf-onboard-name-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.yf-onboard-name-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.yf-onboard-name-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--app-secondary);
+}
+
+.yf-onboard-name-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+/* Global collapsible progress card styles so Students & other workspaces share Chat's progress UI */
+.yf-global-progress-card {
+  margin: 8px 0;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 34%, var(--app-separator));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--app-accent) 7%, var(--app-surface));
+  overflow: hidden;
+}
+
+.yf-global-progress-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border: 0;
+  background: transparent;
+  color: var(--app-text);
+  font-size: 12.8px;
+  font-weight: 620;
+  cursor: pointer;
+  text-align: start;
+}
+
+.yf-global-progress-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 13px 10px;
+  border-top: 1px solid var(--app-separator);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.yf-global-progress-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.yf-global-progress-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--app-tertiary);
+}
+
+.yf-global-progress-step.is-running .yf-global-progress-dot {
+  background: var(--app-accent);
+}
+
+.yf-global-progress-step.is-completed .yf-global-progress-dot {
+  background: var(--app-success);
+}

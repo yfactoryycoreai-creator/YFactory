@@ -6,12 +6,14 @@ import {
   getChatConversation,
   listChatConversations,
   sanitizeMessages,
+  searchChatConversations,
   updateChatConversation,
 } from "../lib/chatConversations";
 
 type ConversationDependencies = {
   verifyIdToken: typeof verifyFirebaseIdToken;
   list: typeof listChatConversations;
+  search: typeof searchChatConversations;
   get: typeof getChatConversation;
   create: typeof createChatConversation;
   update: typeof updateChatConversation;
@@ -28,6 +30,7 @@ export function createConversationsRouter(
   const dependencies: ConversationDependencies = {
     verifyIdToken: verifyFirebaseIdToken,
     list: listChatConversations,
+    search: searchChatConversations,
     get: getChatConversation,
     create: createChatConversation,
     update: updateChatConversation,
@@ -64,6 +67,26 @@ export function createConversationsRouter(
         "Could not list chat conversations.",
       );
       res.status(503).json({ error: "Could not load conversations.", code: "storage_unavailable" });
+    }
+  });
+
+  router.get("/chat/conversations/search", async (req, res): Promise<void> => {
+    const uid = await authenticatedUid(req, res);
+    if (!uid) return;
+    const rawQ = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (!rawQ) {
+      res.json({ results: [] });
+      return;
+    }
+    try {
+      const results = await dependencies.search(uid, rawQ);
+      res.json({ results });
+    } catch (error) {
+      req.log?.error(
+        { reason: error instanceof Error ? error.message : "unknown" },
+        "Could not search chat conversations.",
+      );
+      res.status(503).json({ error: "Could not search conversations.", code: "storage_unavailable" });
     }
   });
 

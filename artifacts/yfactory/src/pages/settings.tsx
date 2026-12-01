@@ -10,13 +10,20 @@ import {
   HardDrive,
   Info,
   LogOut,
+  Check,
+  Home,
   LockKeyhole,
   Moon,
-  Sparkles,
+  Pencil,
+  Save,
   ShieldCheck,
+  Sparkles,
   Sun,
   Trash2,
+  Type,
   UserRound,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import ConfirmActionDialog, {
   type ConfirmActionDialogHandle,
@@ -29,15 +36,35 @@ import {
   loadStorageUsage,
   type KeyPoolProviderStatus,
 } from '@/lib/apiKeyVault';
+import AppSelect from '@/components/app-select';
 import {
+  CHAT_FONT_SIZE_SPECS,
   getNotificationAvailability,
+  isSpeechSynthesisSupported,
+  listRealSpeechVoices,
+  markDisplayNamePromptCompleted,
+  previewSpeechVoice,
   readAppTheme,
+  readChatFontSize,
+  readDefaultAppSection,
   readNotificationsEnabled,
+  readPreferredVoiceUri,
+  readSavedDisplayName,
+  sanitizeDisplayName,
+  stopSpeechPreview,
   toggleAppNotifications,
   writeAppTheme,
+  writeChatFontSize,
+  writeDefaultAppSection,
+  writePreferredVoiceUri,
+  writeSavedDisplayName,
   type AppTheme,
+  type ChatFontSizeLevel,
+  type DefaultAppSection,
   type NotificationAvailability,
+  type RealSpeechVoiceOption,
 } from '@/lib/appPreferences';
+import { updateFirebaseDisplayName } from '@/lib/firebase';
 import {
   readChatAutoNavigate,
   writeChatAutoNavigate,
@@ -438,10 +465,130 @@ export default function SettingsPage({
   const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
   const [settingsSubview, setSettingsSubview] = useState<'about' | 'premium' | 'api-keys' | null>(initialSubview);
 
+  // Batch 24F: Profile Display Name, Chat Font Size, Real Voices & Default Startup Section
+  const isAr = locale.startsWith('ar');
+  const isFr = locale.startsWith('fr');
+  const savedLocalName = user.uid ? readSavedDisplayName(user.uid) : '';
+  const initialDisplayName = savedLocalName || user.displayName || '';
+  const [nameDraft, setNameDraft] = useState(initialDisplayName);
+  const [savedName, setSavedName] = useState(initialDisplayName);
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameFeedback, setNameFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [savedFontSize, setSavedFontSize] = useState<ChatFontSizeLevel>(readChatFontSize);
+  const [fontSizeDraft, setFontSizeDraft] = useState<ChatFontSizeLevel>(readChatFontSize);
+
+  const [savedDefaultSec, setSavedDefaultSec] = useState<DefaultAppSection>(readDefaultAppSection);
+  const [defaultSecDraft, setDefaultSecDraft] = useState<DefaultAppSection>(readDefaultAppSection);
+
+  const speechSupported = isSpeechSynthesisSupported();
+  const [voices, setVoices] = useState<RealSpeechVoiceOption[]>(listRealSpeechVoices);
+  const [savedVoiceUri, setSavedVoiceUri] = useState<string>(readPreferredVoiceUri);
+  const [voiceDraft, setVoiceDraft] = useState<string>(readPreferredVoiceUri);
+  const [previewingVoice, setPreviewingVoice] = useState(false);
+
+  const [prefsFeedback, setPrefsFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!speechSupported) return;
+    const refreshVoices = () => setVoices(listRealSpeechVoices());
+    refreshVoices();
+    const synth = window.speechSynthesis;
+    synth.addEventListener?.('voiceschanged', refreshVoices);
+    return () => {
+      synth.removeEventListener?.('voiceschanged', refreshVoices);
+      stopSpeechPreview();
+    };
+  }, [speechSupported]);
+
+  const hasPendingPrefs =
+    fontSizeDraft !== savedFontSize ||
+    defaultSecDraft !== savedDefaultSec ||
+    voiceDraft !== savedVoiceUri;
+
+  const handleSaveProfileName = async () => {
+    const clean = sanitizeDisplayName(nameDraft);
+    if (!clean || nameSaving) return;
+    setNameSaving(true);
+    setNameFeedback(null);
+    try {
+      await updateFirebaseDisplayName(clean);
+      if (user.uid) {
+        writeSavedDisplayName(user.uid, clean);
+        markDisplayNamePromptCompleted(user.uid);
+      }
+      setSavedName(clean);
+      setNameDraft(clean);
+      setNameFeedback({
+        ok: true,
+        text: isAr ? 'تم حفظ اسم العرض في حسابك بنجاح.' : 'Display name saved to your account.',
+      });
+    } catch {
+      if (user.uid) {
+        writeSavedDisplayName(user.uid, clean);
+        markDisplayNamePromptCompleted(user.uid);
+        setSavedName(clean);
+        setNameFeedback({
+          ok: true,
+          text: isAr ? 'تم حفظ اسم العرض محلياً لحسابك.' : 'Display name saved locally for your profile.',
+        });
+      } else {
+        setNameFeedback({
+          ok: false,
+          text: isAr ? 'تعذّر حفظ اسم العرض. حاول مرة أخرى.' : 'Could not update display name.',
+        });
+      }
+    } finally {
+      setNameSaving(false);
+    }
+  };
+
+  const handleSavePreferences = () => {
+    try {
+      writeChatFontSize(fontSizeDraft);
+      writeDefaultAppSection(defaultSecDraft);
+      writePreferredVoiceUri(voiceDraft);
+      setSavedFontSize(fontSizeDraft);
+      setSavedDefaultSec(defaultSecDraft);
+      setSavedVoiceUri(voiceDraft);
+      setPrefsFeedback({
+        ok: true,
+        text: isAr
+          ? 'تم حفظ الإعدادات وتطبيقها بنجاح.'
+          : isFr
+            ? 'Paramètres enregistrés avec succès.'
+            : 'Settings saved and applied.',
+      });
+    } catch {
+      setPrefsFeedback({
+        ok: false,
+        text: isAr ? 'تعذّر حفظ الإعدادات.' : 'Could not save settings.',
+      });
+    }
+  };
+
+  const handlePreviewSelectedVoice = () => {
+    if (previewingVoice) {
+      stopSpeechPreview();
+      setPreviewingVoice(false);
+      return;
+    }
+    const sample = isAr
+      ? 'مرحباً بك في YFactory AI، هذا اختبار للصوت المختار.'
+      : isFr
+        ? 'Bienvenue dans YFactory AI, ceci est un aperçu de la voix.'
+        : 'Welcome to YFactory AI. This is a preview of the selected voice.';
+    const started = previewSpeechVoice(voiceDraft, sample, isAr ? 'ar-SA' : 'en-US');
+    if (started) {
+      setPreviewingVoice(true);
+      window.setTimeout(() => setPreviewingVoice(false), 3800);
+    }
+  };
+
   const signOutDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
   const deleteAccountDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
-  const displayName = user.displayName || user.email || t('settings.creator');
-  const initials = (user.displayName || user.email || 'Y')
+  const displayName = savedName || user.displayName || user.email || t('settings.creator');
+  const initials = (displayName || 'Y')
     .split(/[\s@]+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -653,6 +800,53 @@ export default function SettingsPage({
               </div>
               <span className="account-verified"><ShieldCheck size={15} /> <span>{t('settings.signedIn')}</span></span>
             </div>
+
+            <div className="yf-profile-edit-row">
+              <label className="yf-settings-field-label" htmlFor="yf-profile-display-name">
+                <Pencil size={13} aria-hidden="true" />
+                <span>{isAr ? 'اسم العرض (لا يغيّر البريد أو تسجيل Google)' : 'Display name (does not change email or Google login)'}</span>
+              </label>
+              <div className="yf-profile-edit-controls">
+                <input
+                  id="yf-profile-display-name"
+                  type="text"
+                  inputMode="text"
+                  autoComplete="name"
+                  maxLength={60}
+                  dir="auto"
+                  className="yf-settings-text-input"
+                  value={nameDraft}
+                  onChange={(e) => {
+                    setNameDraft(e.target.value);
+                    setNameFeedback(null);
+                  }}
+                  placeholder={isAr ? 'اكتب اسمك هنا...' : 'Enter your display name...'}
+                  data-testid="input-profile-display-name"
+                />
+                <button
+                  type="button"
+                  className="yf-settings-save-btn"
+                  disabled={
+                    nameSaving ||
+                    !sanitizeDisplayName(nameDraft) ||
+                    sanitizeDisplayName(nameDraft) === savedName
+                  }
+                  onClick={() => void handleSaveProfileName()}
+                  data-testid="button-save-profile-name"
+                >
+                  <Save size={14} aria-hidden="true" />
+                  <span>{nameSaving ? (isAr ? 'جارٍ الحفظ...' : 'Saving...') : (isAr ? 'حفظ الاسم' : 'Save Name')}</span>
+                </button>
+              </div>
+              {nameFeedback && (
+                <p
+                  className={nameFeedback.ok ? 'yf-settings-ok' : 'settings-inline-error'}
+                  role="status"
+                >
+                  {nameFeedback.text}
+                </p>
+              )}
+            </div>
           </section>
 
           <section className="settings-preferences-panel" aria-label={t('settings.language')}>
@@ -773,6 +967,169 @@ export default function SettingsPage({
               </div>
             </div>
 
+            {/* Default Startup Section (Independent from New-Chat Behavior) */}
+            <div className="yf-settings-block">
+              <div className="settings-preference-copy">
+                <Home size={19} aria-hidden="true" />
+                <span className="settings-secrets-link-copy">
+                  <strong>
+                    {isAr ? 'الواجهة الافتراضية عند تشغيل التطبيق' : isFr ? 'Écran par défaut au démarrage' : 'Default Startup Screen'}
+                  </strong>
+                  <small>
+                    {isAr
+                      ? 'تُفتح هذه الواجهة تلقائياً عند العودة للتطبيق (مستقلة عن بدء محادثة جديدة في الشات).'
+                      : 'Opens automatically when launching the app (independent of new-chat reset).'}
+                  </small>
+                </span>
+              </div>
+              <AppSelect
+                title={isAr ? 'الواجهة الافتراضية' : 'Default Startup Screen'}
+                value={defaultSecDraft}
+                dir={isRtl ? 'rtl' : 'ltr'}
+                testId="select-default-section"
+                options={[
+                  { value: 'chat', label: isAr ? 'الدردشة (Chat)' : 'Chat' },
+                  { value: 'image', label: isAr ? 'الصور (Image Studio)' : 'Images' },
+                  { value: 'stories', label: isAr ? 'قصصي (My Stories)' : 'My Stories' },
+                  { value: 'code', label: isAr ? 'البرمجة (YF Code)' : 'Code' },
+                  { value: 'students', label: isAr ? 'الطلاب (Students)' : 'Students' },
+                ]}
+                onChange={(val) => {
+                  setDefaultSecDraft(val as DefaultAppSection);
+                  setPrefsFeedback(null);
+                }}
+              />
+            </div>
+
+            {/* Chat Text Size Slider with Live Preview */}
+            <div className="yf-settings-block">
+              <div className="settings-preference-copy">
+                <Type size={19} aria-hidden="true" />
+                <span className="settings-secrets-link-copy">
+                  <strong>
+                    {isAr ? 'حجم النص في المحادثة' : isFr ? 'Taille du texte du chat' : 'Chat Text Size'}
+                  </strong>
+                  <small>
+                    {(() => {
+                      const sp = CHAT_FONT_SIZE_SPECS.find((s) => s.level === fontSizeDraft) ?? CHAT_FONT_SIZE_SPECS[2]!;
+                      return isAr ? sp.labelAr : isFr ? sp.labelFr : sp.labelEn;
+                    })()}
+                  </small>
+                </span>
+              </div>
+              <div className="yf-font-slider-row">
+                <span style={{ fontSize: 12 }}>A</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={CHAT_FONT_SIZE_SPECS.length - 1}
+                  step={1}
+                  value={Math.max(0, CHAT_FONT_SIZE_SPECS.findIndex((s) => s.level === fontSizeDraft))}
+                  onChange={(e) => {
+                    const idx = Number(e.target.value);
+                    const next = CHAT_FONT_SIZE_SPECS[idx]?.level ?? 'md';
+                    setFontSizeDraft(next);
+                    setPrefsFeedback(null);
+                  }}
+                  aria-label={isAr ? 'حجم النص في المحادثة' : 'Chat text size'}
+                  data-testid="slider-chat-font-size"
+                />
+                <span style={{ fontSize: 18, fontWeight: 700 }}>A</span>
+              </div>
+              <div
+                className="yf-font-live-preview"
+                style={{
+                  fontSize: `${CHAT_FONT_SIZE_SPECS.find((s) => s.level === fontSizeDraft)?.pxExample ?? 15}px`,
+                }}
+                dir="auto"
+              >
+                {isAr
+                  ? 'معاينة مباشرة: هكذا سيظهر نص الإجابات داخل محادثات YFactory AI.'
+                  : 'Live preview: This is how replies will appear inside YFactory AI Chat.'}
+              </div>
+            </div>
+
+            {/* Real Supported Speech Voices ONLY */}
+            {speechSupported && voices.length > 0 && (
+              <div className="yf-settings-block">
+                <div className="settings-preference-copy">
+                  <Volume2 size={19} aria-hidden="true" />
+                  <span className="settings-secrets-link-copy">
+                    <strong>
+                      {isAr ? 'صوت القراءة المسموعة' : isFr ? 'Voix de lecture' : 'Read-Aloud Voice'}
+                    </strong>
+                    <small>
+                      {isAr
+                        ? `الأصوات الحقيقية المتوفرة على جهازك (${voices.length})`
+                        : `Real supported voices on this device (${voices.length})`}
+                    </small>
+                  </span>
+                </div>
+                <div className="yf-voice-controls-row">
+                  <div style={{ flex: 1, minWidth: 180 }}>
+                    <AppSelect
+                      title={isAr ? 'اختر صوت القراءة' : 'Select Voice'}
+                      value={voiceDraft}
+                      searchable={voices.length >= 6}
+                      dir={isRtl ? 'rtl' : 'ltr'}
+                      testId="select-speech-voice"
+                      options={[
+                        {
+                          value: '',
+                          label: isAr ? 'تلقائي حسب لغة الرسالة' : 'Automatic (match message language)',
+                        },
+                        ...voices.map((v) => ({
+                          value: v.voiceURI,
+                          label: v.name,
+                          subtitle: v.lang,
+                          badge: v.localService ? 'Local' : 'Cloud',
+                        })),
+                      ]}
+                      onChange={(val) => {
+                        setVoiceDraft(val);
+                        setPrefsFeedback(null);
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="yf-settings-secondary-btn"
+                    onClick={handlePreviewSelectedVoice}
+                    data-testid="button-preview-voice"
+                  >
+                    {previewingVoice ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    <span>{previewingVoice ? (isAr ? 'إيقاف' : 'Stop') : (isAr ? 'معاينة' : 'Preview')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Explicit Confirm / Save Settings Bar whenever changes are pending */}
+            {(hasPendingPrefs || prefsFeedback) && (
+              <div className="yf-settings-save-bar">
+                {prefsFeedback && (
+                  <span
+                    className={prefsFeedback.ok ? 'yf-settings-ok' : 'settings-inline-error'}
+                    role="status"
+                  >
+                    {prefsFeedback.ok && <Check size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 4 }} />}
+                    {prefsFeedback.text}
+                  </span>
+                )}
+                {hasPendingPrefs && (
+                  <button
+                    type="button"
+                    className="yf-settings-save-btn"
+                    onClick={handleSavePreferences}
+                    data-testid="button-confirm-settings"
+                  >
+                    <Save size={15} aria-hidden="true" />
+                    <span>{isAr ? 'تأكيد وحفظ الإعدادات' : isFr ? 'Enregistrer' : 'Confirm & Save Settings'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <button
               className="settings-preference-link"
               type="button"
@@ -782,18 +1139,6 @@ export default function SettingsPage({
               <span className="settings-preference-copy">
                 <Info size={19} aria-hidden="true" />
                 <strong>{t('settings.aboutYFactory')}</strong>
-              </span>
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
-            <button
-              className="settings-preference-link"
-              type="button"
-              onClick={() => setSettingsSubview('premium')}
-              data-testid="button-premium-features"
-            >
-              <span className="settings-preference-copy">
-                <Sparkles size={19} aria-hidden="true" />
-                <strong>{t('settings.premiumFeatures')}</strong>
               </span>
               <ChevronRight size={18} aria-hidden="true" />
             </button>

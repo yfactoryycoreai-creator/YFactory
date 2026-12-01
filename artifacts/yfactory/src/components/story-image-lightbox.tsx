@@ -227,7 +227,6 @@ export default function StoryImageLightbox({
       <button
         className="story-lightbox-close"
         type="button"
-        autoFocus
         aria-label={t('stories.closePreview')}
         onClick={onClose}
       >

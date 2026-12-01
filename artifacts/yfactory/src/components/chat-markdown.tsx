@@ -1,15 +1,19 @@
 import { Fragment, useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, ExternalLink, Link2, X } from "lucide-react";
+import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
 
 type ChatMarkdownProps = {
   content: string;
   copyLabel?: string;
   copiedLabel?: string;
   streaming?: boolean;
+  locale?: string;
+  onCopyLink?: (url: string) => void;
 };
 
 type MarkdownBlock =
   | { type: "code"; language: string; code: string }
+  | { type: "math"; expression: string }
   | { type: "heading"; level: 1 | 2 | 3 | 4; text: string }
   | { type: "ul"; items: string[] }
   | { type: "ol"; items: string[] }
@@ -17,6 +21,16 @@ type MarkdownBlock =
   | { type: "table"; headers: string[]; rows: string[][] }
   | { type: "hr" }
   | { type: "paragraph"; lines: string[] };
+
+const TRAILING_LINK_PUNCT = new Set([".", ",", ";", ":", "!", "?", ")", "]", "}", "'", '"', "»", "”"]);
+
+function trimLinkPunct(raw: string): { cleaned: string; trailing: string } {
+  let end = raw.length;
+  while (end > 0 && TRAILING_LINK_PUNCT.has(raw[end - 1]!)) {
+    end -= 1;
+  }
+  return { cleaned: raw.slice(0, end), trailing: raw.slice(end) };
+}
 
 function isTableSeparator(line: string): boolean {
   const trimmed = line.trim();
@@ -60,6 +74,32 @@ function parseBlocks(raw: string): MarkdownBlock[] {
         index += 1;
       }
       blocks.push({ type: "code", language, code: codeLines.join("\n") });
+      continue;
+    }
+
+    // Display math block: $$ ... $$
+    if (trimmed.startsWith("$$")) {
+      if (trimmed.length > 4 && trimmed.endsWith("$$")) {
+        blocks.push({ type: "math", expression: trimmed.slice(2, -2).trim() });
+        index += 1;
+        continue;
+      }
+      const mathLines: string[] = [];
+      const firstLineRest = trimmed.slice(2).trim();
+      if (firstLineRest) mathLines.push(firstLineRest);
+      index += 1;
+      while (index < lines.length) {
+        const current = (lines[index] ?? "").trim();
+        if (current.endsWith("$$")) {
+          const before = current.slice(0, -2).trim();
+          if (before) mathLines.push(before);
+          index += 1;
+          break;
+        }
+        mathLines.push(current);
+        index += 1;
+      }
+      blocks.push({ type: "math", expression: mathLines.join("\n").trim() });
       continue;
     }
 
@@ -132,6 +172,7 @@ function parseBlocks(raw: string): MarkdownBlock[] {
       if (
         !currentTrimmed ||
         /^```/.test(currentTrimmed) ||
+        currentTrimmed.startsWith("$$") ||
         /^(#{1,4})\s+/.test(currentTrimmed) ||
         /^(?:---+|\*\*\*+|___+)$/.test(currentTrimmed) ||
         /^>\s?/.test(currentTrimmed) ||
@@ -156,10 +197,14 @@ function parseBlocks(raw: string): MarkdownBlock[] {
   return blocks;
 }
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  onLinkPress: (url: string, label: string) => void,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   const tokenRegex =
-    /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+    /`([^`]+)`|\$([^\s$][^$]*[^\s$]|[^\s$])\$|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]"'»]+)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let tokenIndex = 0;
@@ -175,24 +220,67 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           {match[1]}
         </code>,
       );
-    } else if (match[2] !== undefined && match[3] !== undefined) {
+    } else if (match[2] !== undefined) {
+      nodes.push(
+        <span className="chat-md-math-inline" dir="ltr" key={key}>
+          {match[2]}
+        </span>,
+      );
+    } else if (match[3] !== undefined && match[4] !== undefined) {
+      const safeUrl = match[4];
+      const linkLabel = match[3];
       nodes.push(
         <a
           className="chat-md-link"
-          href={match[3]}
-          target="_blank"
+          href={safeUrl}
           rel="noopener noreferrer"
           key={key}
+          onClick={(e) => {
+            e.preventDefault();
+            onLinkPress(safeUrl, linkLabel);
+          }}
         >
-          {match[2]}
+          {linkLabel}
         </a>,
       );
-    } else if (match[4] !== undefined) {
-      nodes.push(<strong key={key}>{renderInline(match[4], key)}</strong>);
     } else if (match[5] !== undefined) {
-      nodes.push(<del key={key}>{renderInline(match[5], key)}</del>);
+      const rawMatched = match[5];
+      const { cleaned: cleanedUrl, trailing } = trimLinkPunct(rawMatched);
+      if (isSafeExternalUrl(cleanedUrl)) {
+        nodes.push(
+          <Fragment key={key}>
+            <a
+              className="chat-md-link chat-md-bare-url"
+              href={cleanedUrl}
+              dir="ltr"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                onLinkPress(cleanedUrl, cleanedUrl);
+              }}
+            >
+              {cleanedUrl}
+            </a>
+            {trailing}
+          </Fragment>,
+        );
+      } else {
+        nodes.push(rawMatched);
+      }
     } else if (match[6] !== undefined) {
-      nodes.push(<em key={key}>{renderInline(match[6], key)}</em>);
+      nodes.push(
+        <strong key={key}>
+          {renderInline(match[6], key, onLinkPress)}
+        </strong>,
+      );
+    } else if (match[7] !== undefined) {
+      nodes.push(
+        <del key={key}>{renderInline(match[7], key, onLinkPress)}</del>,
+      );
+    } else if (match[8] !== undefined) {
+      nodes.push(
+        <em key={key}>{renderInline(match[8], key, onLinkPress)}</em>,
+      );
     }
     lastIndex = tokenRegex.lastIndex;
   }
@@ -238,7 +326,11 @@ function CodeBlock({
           onClick={() => void handleCopy()}
           aria-label={copied ? copiedLabel : copyLabel}
         >
-          {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          {copied ? (
+            <Check size={14} aria-hidden="true" />
+          ) : (
+            <Copy size={14} aria-hidden="true" />
+          )}
           <span>{copied ? copiedLabel : copyLabel}</span>
         </button>
       </div>
@@ -265,11 +357,71 @@ export default function ChatMarkdown({
   copyLabel = "Copy",
   copiedLabel = "Copied",
   streaming = false,
+  locale = "en",
+  onCopyLink,
 }: ChatMarkdownProps) {
+  const [activeLink, setActiveLink] = useState<{
+    url: string;
+    label: string;
+  } | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const isAr = locale.toLowerCase().startsWith("ar");
+  const isFr = locale.toLowerCase().startsWith("fr");
+
+  const openLinkLabel = isAr
+    ? "فتح الرابط"
+    : isFr
+      ? "Ouvrir le lien"
+      : "Open link";
+  const copyLinkLabel = isAr
+    ? "نسخ الرابط"
+    : isFr
+      ? "Copier le lien"
+      : "Copy link";
+  const copiedLinkLabel = isAr
+    ? "تم النسخ"
+    : isFr
+      ? "Copié"
+      : copiedLabel;
+  const linkActionsTitle = isAr
+    ? "خيارات الرابط"
+    : isFr
+      ? "Actions du lien"
+      : "Link options";
+
+  const handleLinkPress = (url: string, label: string) => {
+    if (!isSafeExternalUrl(url)) return;
+    setLinkCopied(false);
+    setActiveLink({ url, label });
+  };
+
+  const handleOpenExternal = () => {
+    if (!activeLink || !isSafeExternalUrl(activeLink.url)) return;
+    window.open(activeLink.url, "_blank", "noopener,noreferrer");
+    setActiveLink(null);
+  };
+
+  const handleCopyActiveLink = async () => {
+    if (!activeLink) return;
+    try {
+      await navigator.clipboard.writeText(activeLink.url);
+      setLinkCopied(true);
+      onCopyLink?.(activeLink.url);
+      window.setTimeout(() => {
+        setLinkCopied(false);
+        setActiveLink(null);
+      }, 900);
+    } catch {
+      setActiveLink(null);
+    }
+  };
+
   const blocks = parseBlocks(content);
 
   return (
-    <div className={`chat-markdown ${streaming ? "chat-markdown-streaming" : ""}`}>
+    <div
+      className={`chat-markdown chat-md ${streaming ? "chat-markdown-streaming" : ""}`}
+    >
       {blocks.map((block, index) => {
         const key = `md-${index}`;
         switch (block.type) {
@@ -283,11 +435,17 @@ export default function ChatMarkdown({
                 copiedLabel={copiedLabel}
               />
             );
+          case "math":
+            return (
+              <div className="chat-md-math-block" dir="ltr" key={key}>
+                <code>{block.expression}</code>
+              </div>
+            );
           case "heading": {
             const Tag = `h${block.level}` as "h1" | "h2" | "h3" | "h4";
             return (
               <Tag className={`chat-md-h${block.level}`} dir="auto" key={key}>
-                {renderInline(block.text, key)}
+                {renderInline(block.text, key, handleLinkPress)}
               </Tag>
             );
           }
@@ -296,7 +454,7 @@ export default function ChatMarkdown({
               <ul className="chat-md-list chat-md-ul" dir="auto" key={key}>
                 {block.items.map((item, itemIndex) => (
                   <li key={`${key}-${itemIndex}`}>
-                    {renderInline(item, `${key}-${itemIndex}`)}
+                    {renderInline(item, `${key}-${itemIndex}`, handleLinkPress)}
                   </li>
                 ))}
               </ul>
@@ -306,7 +464,7 @@ export default function ChatMarkdown({
               <ol className="chat-md-list chat-md-ol" dir="auto" key={key}>
                 {block.items.map((item, itemIndex) => (
                   <li key={`${key}-${itemIndex}`}>
-                    {renderInline(item, `${key}-${itemIndex}`)}
+                    {renderInline(item, `${key}-${itemIndex}`, handleLinkPress)}
                   </li>
                 ))}
               </ol>
@@ -316,7 +474,7 @@ export default function ChatMarkdown({
               <blockquote className="chat-md-quote" dir="auto" key={key}>
                 {block.lines.map((line, lineIndex) => (
                   <p key={`${key}-${lineIndex}`}>
-                    {renderInline(line, `${key}-${lineIndex}`)}
+                    {renderInline(line, `${key}-${lineIndex}`, handleLinkPress)}
                   </p>
                 ))}
               </blockquote>
@@ -329,7 +487,11 @@ export default function ChatMarkdown({
                     <tr>
                       {block.headers.map((header, headerIndex) => (
                         <th key={`${key}-h-${headerIndex}`}>
-                          {renderInline(header, `${key}-h-${headerIndex}`)}
+                          {renderInline(
+                            header,
+                            `${key}-h-${headerIndex}`,
+                            handleLinkPress,
+                          )}
                         </th>
                       ))}
                     </tr>
@@ -339,7 +501,11 @@ export default function ChatMarkdown({
                       <tr key={`${key}-r-${rowIndex}`}>
                         {block.headers.map((_, colIndex) => (
                           <td key={`${key}-c-${rowIndex}-${colIndex}`}>
-                            {renderInline(row[colIndex] ?? "", `${key}-c-${rowIndex}-${colIndex}`)}
+                            {renderInline(
+                              row[colIndex] ?? "",
+                              `${key}-c-${rowIndex}-${colIndex}`,
+                              handleLinkPress,
+                            )}
                           </td>
                         ))}
                       </tr>
@@ -356,7 +522,7 @@ export default function ChatMarkdown({
                 {block.lines.map((line, lineIndex) => (
                   <Fragment key={`${key}-${lineIndex}`}>
                     {lineIndex > 0 && <br />}
-                    {renderInline(line, `${key}-${lineIndex}`)}
+                    {renderInline(line, `${key}-${lineIndex}`, handleLinkPress)}
                   </Fragment>
                 ))}
               </p>
@@ -364,6 +530,63 @@ export default function ChatMarkdown({
         }
       })}
       {streaming && <span className="chat-stream-cursor" aria-hidden="true" />}
+
+      {activeLink && (
+        <div
+          className="yf-link-action-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={linkActionsTitle}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setActiveLink(null);
+          }}
+          data-testid="chat-link-action-sheet"
+        >
+          <div className="yf-link-action-sheet" dir={isAr ? "rtl" : "ltr"}>
+            <div className="yf-link-action-head">
+              <span className="yf-link-action-title">
+                <Link2 size={15} aria-hidden="true" />
+                <strong>{linkActionsTitle}</strong>
+              </span>
+              <button
+                type="button"
+                className="yf-link-action-close"
+                onClick={() => setActiveLink(null)}
+                aria-label="Close"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+            <p className="yf-link-action-url" dir="ltr">
+              {activeLink.url}
+            </p>
+            <div className="yf-link-action-buttons">
+              <button
+                type="button"
+                className="yf-link-action-btn is-primary"
+                onClick={handleOpenExternal}
+                data-testid="button-link-open"
+              >
+                <ExternalLink size={15} aria-hidden="true" />
+                <span>{openLinkLabel}</span>
+              </button>
+              <button
+                type="button"
+                className="yf-link-action-btn"
+                onClick={() => void handleCopyActiveLink()}
+                data-testid="button-link-copy"
+              >
+                {linkCopied ? (
+                  <Check size={15} aria-hidden="true" />
+                ) : (
+                  <Copy size={15} aria-hidden="true" />
+                )}
+                <span>{linkCopied ? copiedLinkLabel : copyLinkLabel}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

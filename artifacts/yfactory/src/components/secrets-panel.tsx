@@ -582,7 +582,6 @@ export default function SecretsPanel({
               <label className="secret-sheet-field">
                 <span>{t('settings.modelIdLabel')}</span>
                 <input
-                  autoFocus
                   value={manualModelId}
                   maxLength={200}
                   autoComplete="off"
@@ -824,9 +823,6 @@ export default function SecretsPanel({
             dir={isRtl ? 'rtl' : 'ltr'}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
-              document.getElementById(
-                formMode === 'edit' ? 'secret-key-value-input' : 'secret-provider-input',
-              )?.focus();
             }}
           >
             <form onSubmit={(event) => void handleSaveSecret(event)}>

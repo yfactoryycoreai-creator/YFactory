@@ -28,13 +28,36 @@ export type ChatFailureCode =
 export type StoredChatFeedback = 'like' | 'dislike' | null;
 
 export type StoredChatAttachmentMeta = {
+  id?: string;
   name: string;
-  kind: 'image' | 'file' | 'story';
+  kind: 'image' | 'file' | 'story' | 'audio' | 'video';
+  mimeType?: string;
+  sizeBytes?: number;
+  url?: string;
+  storagePath?: string;
+  provider?: string;
+  textPreview?: string;
 };
 
 export type StoredGeneratedImageRef = {
   url: string;
   provider: string;
+};
+
+export type StoredGeneratedFileRef = {
+  id: string;
+  name: string;
+  format: string;
+  mimeType: string;
+  sizeBytes: number;
+  url?: string;
+  contentText?: string;
+};
+
+export type StoredChatSource = {
+  title: string;
+  url: string;
+  domain?: string;
 };
 
 export type StoredChatMessage = {
@@ -43,9 +66,12 @@ export type StoredChatMessage = {
   text: string;
   modelName?: string;
   feedback?: StoredChatFeedback;
+  bookmarked?: boolean;
   stopped?: boolean;
   attachments?: StoredChatAttachmentMeta[];
   generatedImages?: StoredGeneratedImageRef[];
+  generatedFiles?: StoredGeneratedFileRef[];
+  sources?: StoredChatSource[];
   createdAt: number;
 };
 
@@ -65,6 +91,17 @@ export type ChatConversationSummary = {
 
 export type ChatConversationDetail = ChatConversationSummary & {
   messages: StoredChatMessage[];
+};
+
+export type ChatConversationSearchResult = {
+  id: string;
+  title: string;
+  pinned: boolean;
+  projectName: string | null;
+  messageCount: number;
+  snippet: string;
+  matchedIn: 'title' | 'message';
+  updatedAt: number;
 };
 
 const failureCodes: ChatFailureCode[] = [
@@ -301,6 +338,19 @@ export async function listChatConversations(
     '/api/chat/conversations',
   );
   return result.conversations;
+}
+
+export async function searchChatConversationsApi(
+  idToken: string,
+  query: string,
+): Promise<ChatConversationSearchResult[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const result = await request<{ results: ChatConversationSearchResult[] }>(
+    idToken,
+    `/api/chat/conversations/search?q=${encodeURIComponent(clean)}`,
+  );
+  return result.results;
 }
 
 export async function getChatConversation(

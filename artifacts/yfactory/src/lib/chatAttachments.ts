@@ -1,26 +1,60 @@
-import type { ChatImageAttachment } from '@/lib/chatApi';
+import type {
+  ChatImageAttachment,
+  StoredChatAttachmentMeta,
+} from '@/lib/chatApi';
 import type { StoryRecord } from '@/lib/stories';
 
-export type PendingAttachmentStatus = 'processing' | 'ready' | 'error';
+export type PendingAttachmentStatus = 'processing' | 'uploading' | 'ready' | 'error';
+
+export type PendingAttachmentKind = 'image' | 'file' | 'audio' | 'video';
 
 export type PendingAttachment = {
   id: string;
-  kind: 'image' | 'file';
+  kind: PendingAttachmentKind;
   name: string;
+  mimeType: string;
   sizeBytes: number;
   status: PendingAttachmentStatus;
+  progress: number;
+  uploadedBytes: number;
   error?: string;
   file: File;
+  uploadId?: string;
+  attachmentId?: string;
+  remoteUrl?: string;
   image?: ChatImageAttachment;
   previewUrl?: string;
   textContent?: string;
+  textPreview?: string;
+  modelReadable?: boolean;
+};
+
+export type UploadedAttachmentResult = {
+  id: string;
+  name: string;
+  kind: PendingAttachmentKind;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  textPreview: string | null;
+  extractedText: string | null;
+  modelReadable: boolean;
+};
+
+export type AttachmentLimitsConfig = {
+  maxFileBytes: number;
+  chunkSizeBytes: number;
+  maxChunks: number;
+  storageMode: string;
+  persistentNote: string;
 };
 
 export const MAX_PENDING_ATTACHMENTS = 4;
-const MAX_RAW_IMAGE_BYTES = 12 * 1024 * 1024;
+export const DEFAULT_MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_RAW_IMAGE_VISION_BYTES = 25 * 1024 * 1024;
 const MAX_ENCODED_IMAGE_CHARS = 3_200_000;
-const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_EXTRACTED_CHARS = 12_000;
+const MAX_TEXT_FILE_FALLBACK_BYTES = 4 * 1024 * 1024;
+const MAX_EXTRACTED_CHARS = 14_000;
 
 const TEXT_EXTENSIONS = new Set([
   'txt',
@@ -57,24 +91,41 @@ const TEXT_EXTENSIONS = new Set([
   'vtt',
 ]);
 
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv', '3gp', 'mkv']);
+
 export function makeAttachmentId(): string {
   return `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
   if (bytes >= 1024) {
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
-  return `${bytes} B`;
+  return `${Math.round(bytes)} B`;
 }
 
 export function isImageFile(file: File): boolean {
-  if (file.type.startsWith('image/')) return true;
+  if (file.type.startsWith('image/') && file.type !== 'image/svg+xml') return true;
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  return ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext);
+  return IMAGE_EXTENSIONS.has(ext);
+}
+
+export function detectAttachmentKind(
+  file: File,
+  forcedKind?: PendingAttachmentKind,
+): PendingAttachmentKind {
+  if (forcedKind) return forcedKind;
+  if (isImageFile(file)) return 'image';
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (file.type.startsWith('video/') || VIDEO_EXTENSIONS.has(ext)) return 'video';
+  if (file.type.startsWith('audio/') || AUDIO_EXTENSIONS.has(ext)) return 'audio';
+  return 'file';
 }
 
 function readBlobAsDataUrl(blob: Blob): Promise<string> {
@@ -94,7 +145,7 @@ export async function processImageAttachment(
   signal?: AbortSignal,
 ): Promise<{ image: ChatImageAttachment; previewUrl: string }> {
   if (signal?.aborted) throw new Error('aborted');
-  if (file.size <= 0 || file.size > MAX_RAW_IMAGE_BYTES) {
+  if (file.size <= 0 || file.size > MAX_RAW_IMAGE_VISION_BYTES) {
     throw new Error('image_too_large');
   }
 
@@ -159,7 +210,7 @@ export async function processFileAttachment(
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) throw new Error('aborted');
-  if (file.size <= 0 || file.size > MAX_TEXT_FILE_BYTES) {
+  if (file.size <= 0 || file.size > MAX_TEXT_FILE_FALLBACK_BYTES) {
     throw new Error('file_too_large');
   }
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
@@ -184,6 +235,240 @@ export async function processFileAttachment(
   return trimmed;
 }
 
+/* ==================== CHUNKED RESUMABLE UPLOAD (UP TO 100 MB) ==================== */
+
+export async function fetchAttachmentLimitsConfig(
+  idToken: string,
+): Promise<AttachmentLimitsConfig | null> {
+  try {
+    const resp = await fetch('/api/chat/attachments/config', {
+      headers: { Authorization: `Bearer ${idToken}` },
+      cache: 'no-store',
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as AttachmentLimitsConfig;
+  } catch {
+    return null;
+  }
+}
+
+export async function cancelServerUploadSession(
+  idToken: string,
+  uploadId: string,
+): Promise<void> {
+  try {
+    await fetch(`/api/chat/attachments/upload/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+/**
+ * Streams a file in 2 MB slices (using File.slice so 100 MB never sits in memory),
+ * supports automatic per-chunk retries on transient network failure, reports real
+ * upload progress, and cancels cleanly via AbortSignal.
+ */
+export async function uploadChatAttachmentChunked(options: {
+  file: File;
+  getIdToken: () => Promise<string>;
+  conversationId?: string | null;
+  signal?: AbortSignal;
+  onSessionCreated?: (uploadId: string) => void;
+  onProgress?: (pct: number, uploadedBytes: number, totalBytes: number) => void;
+}): Promise<UploadedAttachmentResult> {
+  const { file, getIdToken, conversationId, signal, onSessionCreated, onProgress } = options;
+  if (signal?.aborted) throw new Error('aborted');
+  if (file.size <= 0) throw new Error('empty_file');
+  if (file.size > DEFAULT_MAX_ATTACHMENT_BYTES) {
+    throw new Error('file_too_large');
+  }
+
+  let token = await getIdToken();
+  const initResp = await fetch('/api/chat/attachments/init', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      fileName: file.name || 'attachment',
+      mimeType: file.type || undefined,
+      sizeBytes: file.size,
+      conversationId: conversationId ?? null,
+    }),
+    signal,
+  });
+
+  const initPayload = (await initResp.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!initResp.ok) {
+    throw new Error(
+      typeof initPayload.code === 'string'
+        ? initPayload.code
+        : 'upload_init_failed',
+    );
+  }
+
+  const uploadId = String(initPayload.uploadId ?? '');
+  const chunkSizeBytes =
+    typeof initPayload.chunkSizeBytes === 'number' && initPayload.chunkSizeBytes > 0
+      ? initPayload.chunkSizeBytes
+      : 2 * 1024 * 1024;
+  const totalChunks =
+    typeof initPayload.totalChunks === 'number' && initPayload.totalChunks > 0
+      ? initPayload.totalChunks
+      : Math.max(1, Math.ceil(file.size / chunkSizeBytes));
+
+  if (!uploadId) throw new Error('upload_init_failed');
+  onSessionCreated?.(uploadId);
+
+  let uploadedBytes = 0;
+  onProgress?.(2, 0, file.size);
+
+  try {
+    for (let idx = 0; idx < totalChunks; idx += 1) {
+      if (signal?.aborted) throw new Error('aborted');
+      const start = idx * chunkSizeBytes;
+      const end = Math.min(file.size, start + chunkSizeBytes);
+      const sliceBlob = file.slice(start, end);
+
+      let chunkUploaded = false;
+      let lastErrCode = 'network_error';
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (signal?.aborted) throw new Error('aborted');
+        try {
+          if (attempt > 0) {
+            token = await getIdToken();
+            await new Promise((r) => window.setTimeout(r, 450 * attempt));
+          }
+          const chunkResp = await fetch(
+            `/api/chat/attachments/chunk/${encodeURIComponent(uploadId)}/${idx}`,
+            {
+              method: 'PUT',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/octet-stream',
+              },
+              body: sliceBlob,
+              signal,
+            },
+          );
+          if (chunkResp.ok) {
+            chunkUploaded = true;
+            break;
+          }
+          const errBody = (await chunkResp.json().catch(() => ({}))) as Record<string, unknown>;
+          lastErrCode =
+            typeof errBody.code === 'string' ? errBody.code : 'chunk_write_failed';
+          if (chunkResp.status >= 400 && chunkResp.status < 500 && chunkResp.status !== 401) {
+            break;
+          }
+        } catch (err) {
+          if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+            throw new Error('aborted');
+          }
+          lastErrCode = 'network_error';
+        }
+      }
+
+      if (!chunkUploaded) {
+        throw new Error(lastErrCode);
+      }
+
+      uploadedBytes = end;
+      const pct = Math.min(95, Math.max(5, Math.round((uploadedBytes / file.size) * 95)));
+      onProgress?.(pct, uploadedBytes, file.size);
+    }
+
+    if (signal?.aborted) throw new Error('aborted');
+    token = await getIdToken();
+    const completeResp = await fetch(
+      `/api/chat/attachments/complete/${encodeURIComponent(uploadId)}`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+      },
+    );
+    const completePayload = (await completeResp.json().catch(() => ({}))) as {
+      attachment?: UploadedAttachmentResult;
+      code?: string;
+    };
+    if (!completeResp.ok || !completePayload.attachment) {
+      throw new Error(completePayload.code || 'upload_complete_failed');
+    }
+    onProgress?.(100, file.size, file.size);
+    return completePayload.attachment;
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.message === 'aborted')) {
+      void getIdToken()
+        .then((tok) => cancelServerUploadSession(tok, uploadId))
+        .catch(() => undefined);
+      throw new Error('aborted');
+    }
+    throw err;
+  }
+}
+
+export async function requestAttachmentAccessTicket(
+  idToken: string,
+  attachmentId: string,
+): Promise<{
+  ticket: string;
+  expiresAt: number;
+  streamUrl: string;
+  downloadUrl: string;
+}> {
+  const resp = await fetch(
+    `/api/chat/attachments/${encodeURIComponent(attachmentId)}/ticket`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}` },
+      cache: 'no-store',
+    },
+  );
+  if (!resp.ok) {
+    throw new Error('attachment_unavailable');
+  }
+  return (await resp.json()) as {
+    ticket: string;
+    expiresAt: number;
+    streamUrl: string;
+    downloadUrl: string;
+  };
+}
+
+export async function fetchAttachmentBlob(
+  idToken: string,
+  url: string,
+): Promise<{ blob: Blob; contentType: string }> {
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${idToken}` },
+    cache: 'no-store',
+  });
+  if (!resp.ok) {
+    throw new Error('attachment_unavailable');
+  }
+  const contentType = resp.headers.get('content-type') || 'application/octet-stream';
+  const blob = await resp.blob();
+  return { blob, contentType };
+}
+
+export function extractAttachmentIdFromMeta(
+  att: StoredChatAttachmentMeta,
+): string | null {
+  if (att.id && /^[A-Za-z0-9_-]{4,128}$/.test(att.id)) return att.id;
+  if (att.url) {
+    const m = /\/api\/chat\/attachments\/([A-Za-z0-9_-]{4,128})\/content/.exec(
+      att.url,
+    );
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
 export function buildStorySystemPrompt(story: StoryRecord): string {
   const lines: string[] = [
     `The user attached one of their saved YFactory stories for context.`,
@@ -206,17 +491,32 @@ export function buildStorySystemPrompt(story: StoryRecord): string {
   return lines.join('\n');
 }
 
+/**
+ * Builds truthful attachment context for the AI model:
+ * - Includes extracted text from text/code/DOCX/XLSX/PPTX/text-PDF files.
+ * - Explicitly notifies the model when an attached binary/audio/video/scanned PDF
+ *   could NOT be extracted so the model never claims to have read it.
+ */
 export function buildFileContextSuffix(files: PendingAttachment[]): string {
-  const readyFiles = files.filter(
-    (a) => a.kind === 'file' && a.status === 'ready' && a.textContent,
+  const readyNonImages = files.filter(
+    (a) => a.status === 'ready' && a.kind !== 'image',
   );
-  if (readyFiles.length === 0) return '';
-  return readyFiles
-    .map(
-      (f) =>
-        `\n\n--- Attached file: ${f.name} ---\n${f.textContent ?? ''}`,
-    )
-    .join('');
+  if (readyNonImages.length === 0) return '';
+
+  const parts: string[] = [];
+  for (const f of readyNonImages) {
+    if (f.textContent && f.textContent.trim()) {
+      parts.push(
+        `\n\n--- Attached file: ${f.name} (${formatFileSize(f.sizeBytes)}) ---\n${f.textContent}`,
+      );
+    } else {
+      parts.push(
+        `\n\n--- Attached file: ${f.name} (${f.mimeType || f.kind}, ${formatFileSize(f.sizeBytes)}) ---\n` +
+          `[System note: This file is stored and previewable in the chat, but its raw binary/media content was not directly extracted for this model. Be honest with the user and do not pretend you read unextracted contents.]`,
+      );
+    }
+  }
+  return parts.join('');
 }
 
 /* ==================== Browser Speech-to-Text Helper ==================== */

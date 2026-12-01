@@ -12,6 +12,7 @@ import {
   BookOpen,
   Camera,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   ExternalLink,
   FolderOpen,
@@ -45,6 +46,7 @@ import {
 import { loadChatModels, type ChatModelOption } from "@/lib/chatApi";
 import { generateImages } from "@/lib/imageApi";
 import { isRtlLanguage } from "@/lib/languages";
+import { buildChatProgressSteps } from "@/lib/chatMessageUtils";
 import {
   analyzeStudentPhoto,
   askStudentAiTeacher,
@@ -343,6 +345,8 @@ export default function StudentsWorkspace({
   // AI Teacher chat state
   const [tutorInput, setTutorInput] = useState("");
   const [tutorBusy, setTutorBusy] = useState(false);
+  const [tutorStepsOpen, setTutorStepsOpen] = useState(false);
+  const [analyzeStepsOpen, setAnalyzeStepsOpen] = useState(false);
 
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -429,7 +433,7 @@ export default function StudentsWorkspace({
 
   const handlePhotoChosen = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.currentTarget.files?.[0];
-    e.currentTarget.value = "";
+    e.target.value = "";
     if (!file) return;
     await processPhotoFile(file);
   };
@@ -1014,12 +1018,68 @@ export default function StudentsWorkspace({
                 );
               })
             )}
-            {tutorBusy && (
-              <div className="st-banner-ok">
-                <LoaderCircle className="loading-spinner" size={15} />
-                <span>{ui.sending}</span>
-              </div>
-            )}
+            {tutorBusy && (() => {
+              const steps = buildChatProgressSteps({
+                locale,
+                hasAttachments: Boolean(activeLesson),
+                isAgentTask: true,
+                stage: "generating",
+              });
+              return (
+                <div
+                  className="yf-global-progress-card"
+                  role="status"
+                  data-testid="students-thinking-indicator"
+                >
+                  <button
+                    type="button"
+                    className="yf-global-progress-toggle"
+                    aria-expanded={tutorStepsOpen}
+                    onClick={() => setTutorStepsOpen((o) => !o)}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                      <span className="yf-thinking-dots" aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                      <span>{ui.sending}</span>
+                    </span>
+                    <ChevronDown
+                      size={15}
+                      style={{ transform: tutorStepsOpen ? "rotate(180deg)" : undefined }}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {tutorStepsOpen && (
+                    <ol className="yf-global-progress-list">
+                      {steps.map((st) => (
+                        <li
+                          key={st.id}
+                          className={`yf-global-progress-step is-${st.status}`}
+                        >
+                          <span className="yf-global-progress-dot" aria-hidden="true" />
+                          <span style={{ flex: 1 }}>{st.label}</span>
+                          <span>
+                            {st.status === "completed"
+                              ? locale.startsWith("ar")
+                                ? "اكتمل"
+                                : "Done"
+                              : st.status === "running"
+                                ? locale.startsWith("ar")
+                                  ? "قيد التنفيذ"
+                                  : "Running"
+                                : locale.startsWith("ar")
+                                  ? "بانتظار"
+                                  : "Pending"}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              );
+            })()}
             <div ref={threadEndRef} />
           </div>
 
@@ -1029,7 +1089,7 @@ export default function StudentsWorkspace({
               dir="auto"
               placeholder={ui.tutorPh}
               value={tutorInput}
-              onChange={(e) => setTutorInput(e.currentTarget.value)}
+              onChange={(e) => setTutorInput(e.target.value)}
               data-testid="input-students-tutor"
             />
             <button
@@ -1104,7 +1164,7 @@ export default function StudentsWorkspace({
               dir="auto"
               placeholder={ui.pastePh}
               value={pastedText}
-              onChange={(e) => setPastedText(e.currentTarget.value)}
+              onChange={(e) => setPastedText(e.target.value)}
             />
           </div>
 
@@ -1120,12 +1180,61 @@ export default function StudentsWorkspace({
             data-testid="button-students-analyze"
           >
             {analyzing ? (
-              <LoaderCircle className="loading-spinner" size={16} />
+              <span className="yf-thinking-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
             ) : (
               <Sparkles size={16} />
             )}
             <span>{analyzing ? ui.analyzing : ui.analyzeBtn}</span>
           </button>
+          {analyzing && (() => {
+            const steps = buildChatProgressSteps({
+              locale,
+              hasAttachments: Boolean(photoAttachment),
+              isAgentTask: true,
+              stage: "analyzing",
+            });
+            return (
+              <div className="yf-global-progress-card" role="status">
+                <button
+                  type="button"
+                  className="yf-global-progress-toggle"
+                  aria-expanded={analyzeStepsOpen}
+                  onClick={() => setAnalyzeStepsOpen((o) => !o)}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                    <span className="yf-thinking-dots" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span>{ui.analyzing}</span>
+                  </span>
+                  <ChevronDown
+                    size={15}
+                    style={{ transform: analyzeStepsOpen ? "rotate(180deg)" : undefined }}
+                    aria-hidden="true"
+                  />
+                </button>
+                {analyzeStepsOpen && (
+                  <ol className="yf-global-progress-list">
+                    {steps.map((st) => (
+                      <li
+                        key={st.id}
+                        className={`yf-global-progress-step is-${st.status}`}
+                      >
+                        <span className="yf-global-progress-dot" aria-hidden="true" />
+                        <span style={{ flex: 1 }}>{st.label}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            );
+          })()}
 
           {activeLesson && (
             <>
@@ -1147,7 +1256,7 @@ export default function StudentsWorkspace({
                     className="st-input"
                     dir="auto"
                     value={editSubject}
-                    onChange={(e) => setEditSubject(e.currentTarget.value)}
+                    onChange={(e) => setEditSubject(e.target.value)}
                   />
                 </div>
               </div>
@@ -1159,7 +1268,7 @@ export default function StudentsWorkspace({
                   style={{ minHeight: 120 }}
                   dir="auto"
                   value={editText}
-                  onChange={(e) => setEditText(e.currentTarget.value)}
+                  onChange={(e) => setEditText(e.target.value)}
                   data-testid="textarea-students-extracted"
                 />
               </div>
@@ -1266,12 +1375,16 @@ export default function StudentsWorkspace({
 
           <div className="st-row">
             <input
+              type="search"
+              inputMode="search"
+              enterKeyHint="search"
+              autoComplete="off"
               className="st-input"
               style={{ flex: 1 }}
               dir="auto"
               placeholder={ui.searchTopicPh}
               value={researchQuery}
-              onChange={(e) => setResearchQuery(e.currentTarget.value)}
+              onChange={(e) => setResearchQuery(e.target.value)}
               data-testid="input-students-research"
             />
             <button
