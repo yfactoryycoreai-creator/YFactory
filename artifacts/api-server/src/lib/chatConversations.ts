@@ -42,6 +42,14 @@ export type StoredChatSource = {
   domain?: string;
 };
 
+export type StoredChatProgressStep = {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "completed" | "failed" | "cancelled";
+  kind?: "think" | "file" | "tool" | "search" | "build" | "review";
+  detail?: string;
+};
+
 export type StoredChatMessage = {
   id: string;
   role: StoredChatRole;
@@ -54,6 +62,7 @@ export type StoredChatMessage = {
   generatedImages?: StoredGeneratedImageRef[];
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
+  progressSteps?: StoredChatProgressStep[];
   createdAt: number;
 };
 
@@ -261,6 +270,52 @@ function sanitizeSources(raw: unknown): StoredChatSource[] {
   return out;
 }
 
+const VALID_STEP_STATUSES = new Set([
+  "pending",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+const VALID_STEP_KINDS = new Set([
+  "think",
+  "file",
+  "tool",
+  "search",
+  "build",
+  "review",
+]);
+
+function sanitizeProgressSteps(raw: unknown): StoredChatProgressStep[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StoredChatProgressStep[] = [];
+  for (let i = 0; i < Math.min(raw.length, 16); i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const label = sanitizeOptionalString(rec.label, 180);
+    if (!label) continue;
+    const id = sanitizeOptionalString(rec.id, 64) ?? `step_${i + 1}`;
+    const status =
+      typeof rec.status === "string" && VALID_STEP_STATUSES.has(rec.status)
+        ? (rec.status as StoredChatProgressStep["status"])
+        : "completed";
+    const kind =
+      typeof rec.kind === "string" && VALID_STEP_KINDS.has(rec.kind)
+        ? (rec.kind as StoredChatProgressStep["kind"])
+        : undefined;
+    const detail = sanitizeOptionalString(rec.detail, 500);
+    out.push({
+      id,
+      label,
+      status,
+      ...(kind ? { kind } : {}),
+      ...(detail ? { detail } : {}),
+    });
+  }
+  return out;
+}
+
 export function sanitizeMessages(raw: unknown): StoredChatMessage[] {
   if (!Array.isArray(raw)) return [];
   const now = Date.now();
@@ -291,6 +346,7 @@ export function sanitizeMessages(raw: unknown): StoredChatMessage[] {
     const generatedImages = sanitizeGeneratedImages(record.generatedImages);
     const generatedFiles = sanitizeGeneratedFiles(record.generatedFiles);
     const sources = sanitizeSources(record.sources);
+    const progressSteps = sanitizeProgressSteps(record.progressSteps);
     const createdAt = toMillis(record.createdAt, now);
 
     result.push({
@@ -305,6 +361,7 @@ export function sanitizeMessages(raw: unknown): StoredChatMessage[] {
       ...(generatedImages.length > 0 ? { generatedImages } : {}),
       ...(generatedFiles.length > 0 ? { generatedFiles } : {}),
       ...(sources.length > 0 ? { sources } : {}),
+      ...(progressSteps.length > 0 ? { progressSteps } : {}),
       createdAt,
     });
   }

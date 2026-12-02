@@ -9,7 +9,6 @@ import {
 } from 'react';
 import { deleteUser } from 'firebase/auth';
 import {
-  ArrowLeft,
   Bell,
   BellOff,
   BookMarked,
@@ -51,7 +50,7 @@ import {
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
 import ConnectorsHubModal from '@/components/connectors-hub-modal';
-import { SkillsSettingsPanel } from '@/components/skills-hub-modal';
+import type { SettingsSubview } from '@/pages/settings';
 import {
   applySkillsToImagePrompt,
   useYFactorySkills,
@@ -1784,16 +1783,17 @@ function ProtectedHome() {
 }
 
 function ProtectedSettings() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
-  const locale = i18n.resolvedLanguage ?? i18n.language;
-  const isRtl = isRtlLanguage(locale);
 
-  const [settingsTab, setSettingsTab] = useState<'general' | 'skills'>(() => {
+  const initialSubview: SettingsSubview = (() => {
     const view = new URLSearchParams(window.location.search).get('view');
-    return view === 'skills' ? 'skills' : 'general';
-  });
+    if (view === 'api-keys' || view === 'skills' || view === 'profile') {
+      return view;
+    }
+    return null;
+  })();
 
   const initialSkillScope = (() => {
     const s = new URLSearchParams(window.location.search).get('scope');
@@ -1833,100 +1833,64 @@ function ProtectedSettings() {
 
   const handleDeleteAccount = async () => {
     if (!user) return;
-    const previousDocument = await deleteUserDocument(user.uid);
-    try {
-      await deleteUser(user);
-    } catch (deleteAuthError) {
-      if (previousDocument) {
-        try {
-          await restoreUserDocument(user.uid, previousDocument);
-        } catch {
-          throw new Error(
-            'Account deletion could not finish and the account data could not be restored.',
-          );
+    const uid = user.uid;
+    const idToken = await user.getIdToken(true);
+    const resp = await fetch('/api/account', {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      cache: 'no-store',
+    });
+
+    if (!resp.ok && resp.status !== 204) {
+      // Fallback to client-side deletion only if server route is unavailable
+      const previousDocument = await deleteUserDocument(uid).catch(() => null);
+      try {
+        await deleteUser(user);
+      } catch (deleteAuthError) {
+        if (previousDocument) {
+          await restoreUserDocument(uid, previousDocument).catch(() => undefined);
         }
+        throw deleteAuthError;
       }
-      throw deleteAuthError;
     }
+
+    try {
+      window.localStorage.removeItem(`yfactory.profile.displayName.${uid}`);
+      window.localStorage.removeItem(`yfactory.profile.namePromptDone.${uid}`);
+      window.localStorage.removeItem(`yfactory.connector.higgsfield.v1.${uid}`);
+      window.localStorage.removeItem('yfactory.chat.activeConversationId');
+    } catch {
+      // ignore storage cleanup errors
+    }
+    queryClient.clear();
+    await signOutFromFirebase().catch(() => undefined);
     setLocation('/login');
   };
 
   return (
-    <div className="ys-settings-shell" dir={isRtl ? 'rtl' : 'ltr'}>
-      <nav
-        className="ys-settings-nav"
-        role="tablist"
-        aria-label={t('labels.settings')}
-        data-testid="settings-section-switcher"
-      >
-        <div className="ys-settings-tabs">
-          <button
-            type="button"
-            className="ys-settings-tab"
-            style={{ flex: '0 0 auto', padding: '0 12px' }}
-            onClick={() => setLocation('/')}
-            aria-label={locale.startsWith('ar') ? 'رجوع' : 'Back'}
-            data-testid="button-settings-home"
-          >
-            <ArrowLeft size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={settingsTab === 'general'}
-            className={`ys-settings-tab${settingsTab === 'general' ? ' is-active' : ''}`}
-            onClick={() => setSettingsTab('general')}
-            data-testid="settings-tab-general"
-          >
-            <Settings size={15} aria-hidden="true" />
-            <span>{locale.startsWith('ar') ? 'الإعدادات والمزودون' : 'Settings & Providers'}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={settingsTab === 'skills'}
-            className={`ys-settings-tab${settingsTab === 'skills' ? ' is-active' : ''}`}
-            onClick={() => setSettingsTab('skills')}
-            data-testid="settings-tab-skills"
-          >
-            <Sparkles size={15} aria-hidden="true" />
-            <span>{locale.startsWith('ar') ? 'المهارات (Skills)' : 'Skills'}</span>
-            {activeSkillIds.length > 0 && (
-              <span className="ys-settings-badge">{activeSkillIds.length}</span>
-            )}
-          </button>
-        </div>
-      </nav>
-
-      {settingsTab === 'skills' ? (
-        <SkillsSettingsPanel
-          locale={locale}
-          initialScope={initialSkillScope}
-          getIdToken={getIdToken}
-          onBack={() => setLocation('/')}
-        />
-      ) : (
-        <SettingsPage
-          user={{
-            uid: user?.uid ?? null,
-            displayName: user?.displayName ?? null,
-            email: user?.email ?? null,
-            photoURL: user?.photoURL ?? null,
-          }}
-          getIdToken={getIdToken}
-          initialSubview={new URLSearchParams(window.location.search).get('view') === 'api-keys' ? 'api-keys' : null}
-          initialModelTarget={(() => {
-            const params = new URLSearchParams(window.location.search);
-            const provider = params.get('modelsProvider');
-            const id = params.get('modelsKeyId');
-            return provider && id ? { provider, id } : null;
-          })()}
-          onBack={() => setLocation('/')}
-          onLogout={handleLogout}
-          onDeleteAccount={handleDeleteAccount}
-        />
-      )}
-    </div>
+    <SettingsPage
+      user={{
+        uid: user?.uid ?? null,
+        displayName: user?.displayName ?? null,
+        email: user?.email ?? null,
+        photoURL: user?.photoURL ?? null,
+      }}
+      getIdToken={getIdToken}
+      initialSubview={initialSubview}
+      initialSkillScope={initialSkillScope}
+      activeSkillCount={activeSkillIds.length}
+      initialModelTarget={(() => {
+        const params = new URLSearchParams(window.location.search);
+        const provider = params.get('modelsProvider');
+        const id = params.get('modelsKeyId');
+        return provider && id ? { provider, id } : null;
+      })()}
+      onBack={() => setLocation('/')}
+      onLogout={handleLogout}
+      onDeleteAccount={handleDeleteAccount}
+    />
   );
 }
 

@@ -319,7 +319,7 @@
   justify-content: center;
   padding: 16px 12px max(16px, env(safe-area-inset-bottom));
   background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
 }
 
 .lang-picker-sheet {
@@ -787,7 +787,7 @@ body {
 .lang-picker-backdrop,
 .yf-select-backdrop {
   background: rgba(5, 6, 10, 0.72);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1033,4 +1033,830 @@ body {
 
 .yf-global-progress-step.is-completed .yf-global-progress-dot {
   background: var(--app-success);
+}
+
+
+/* === Batch 25B: Global DraggableBottomSheet (Dark + Light) & Organized Vertical Settings Hub === */
+
+.yf-dsheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 265;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0;
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.yf-dsheet-panel {
+  width: min(100%, 560px);
+  max-height: 78dvh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 26%, var(--app-separator));
+  border-bottom: 0;
+  border-radius: 24px 24px 0 0;
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: 0 -16px 56px rgba(0, 0, 0, 0.55);
+  padding-bottom: max(14px, var(--yf-safe-bottom, 0px));
+  transition: max-height 220ms ease, transform 200ms cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.yf-dsheet-panel.is-expanded {
+  max-height: 92dvh;
+  min-height: 76dvh;
+}
+
+.yf-dsheet-panel.is-dragging {
+  transition: none;
+}
+
+.yf-dsheet-grab-zone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 12px 0 8px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.yf-dsheet-grab-zone:active {
+  cursor: grabbing;
+}
+
+.yf-dsheet-pill {
+  width: 44px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text) 28%, transparent);
+  transition: background 140ms ease, width 140ms ease;
+}
+
+.yf-dsheet-grab-zone:active .yf-dsheet-pill {
+  width: 56px;
+  background: var(--app-accent);
+}
+
+.yf-dsheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 18px 12px;
+  border-bottom: 1px solid var(--app-separator);
+}
+
+.yf-dsheet-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.yf-dsheet-title-wrap h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--app-text);
+}
+
+.yf-dsheet-title-wrap small {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.yf-dsheet-close {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--app-separator);
+  border-radius: 50%;
+  background: var(--app-raised);
+  color: var(--app-text);
+  cursor: pointer;
+}
+
+.yf-dsheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  overscroll-behavior: contain;
+}
+
+.yf-dsheet-footer {
+  flex: none;
+  padding: 10px 18px 4px;
+  border-top: 1px solid var(--app-separator);
+}
+
+/* Unified Single-Topbar Settings Architecture */
+.yf-stg-root {
+  min-height: 100dvh;
+  background: var(--app-bg);
+  color: var(--app-text);
+}
+
+.yf-stg-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  width: 100%;
+}
+
+.yf-stg-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+  min-height: 58px;
+  padding: max(10px, var(--yf-safe-top, 0px)) 14px 10px;
+  border-bottom: 1px solid var(--app-separator);
+  background: var(--app-bg);
+}
+
+.yf-stg-back-btn,
+.yf-stg-icon-action {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--app-separator);
+  border-radius: 12px;
+  background: var(--app-surface);
+  color: var(--app-text);
+  cursor: pointer;
+}
+
+[dir="rtl"] .yf-stg-back-btn svg {
+  transform: rotate(180deg);
+}
+
+.yf-stg-topbar-title {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-text);
+}
+
+.yf-stg-topbar-spacer {
+  width: 40px;
+  height: 40px;
+}
+
+.yf-stg-home,
+.yf-stg-subview {
+  width: min(100%, 660px);
+  margin: 0 auto;
+  padding: 16px 14px max(28px, var(--yf-safe-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  box-sizing: border-box;
+}
+
+.yf-stg-subview-wide {
+  width: min(100%, 880px);
+}
+
+.yf-stg-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 30%, var(--app-separator));
+  border-radius: 18px;
+  background: var(--app-surface);
+  color: var(--app-text);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.yf-stg-profile-row:hover {
+  border-color: var(--app-accent);
+}
+
+.yf-stg-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 45%, var(--app-separator));
+}
+
+.yf-stg-avatar-fallback {
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--app-accent) 16%, var(--app-raised));
+  color: var(--app-accent);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.yf-stg-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yf-stg-group-label {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 660;
+  color: var(--app-secondary);
+  letter-spacing: 0.01em;
+}
+
+.yf-stg-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--app-separator);
+  border-radius: 18px;
+  background: var(--app-surface);
+  overflow: hidden;
+}
+
+.yf-stg-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 62px;
+  padding: 11px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--app-separator);
+  background: transparent;
+  color: var(--app-text);
+  text-align: start;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.yf-stg-row:last-child {
+  border-bottom: 0;
+}
+
+.yf-stg-row:hover {
+  background: var(--app-raised);
+}
+
+.yf-stg-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--app-accent) 13%, var(--app-raised));
+  color: var(--app-accent);
+}
+
+.yf-stg-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.yf-stg-copy strong {
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yf-stg-copy small {
+  font-size: 12px;
+  color: var(--app-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yf-stg-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  flex: none;
+}
+
+.yf-stg-chevron {
+  flex: none;
+  color: var(--app-tertiary);
+}
+
+[dir="rtl"] .yf-stg-chevron {
+  transform: rotate(180deg);
+}
+
+.yf-stg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--app-separator);
+  border-radius: 18px;
+  background: var(--app-surface);
+}
+
+.yf-stg-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.yf-stg-card-head strong {
+  font-size: 14px;
+}
+
+.yf-stg-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-accent) 16%, var(--app-raised));
+  color: var(--app-accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.yf-stg-profile-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.yf-stg-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.yf-stg-profile-meta strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.yf-stg-profile-meta small {
+  font-size: 12.5px;
+  color: var(--app-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yf-stg-action-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yf-stg-helper {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--app-secondary);
+}
+
+.yf-stg-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--app-separator);
+  border-radius: 14px;
+  background: var(--app-surface);
+  color: var(--app-secondary);
+}
+
+.yf-stg-search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--app-text);
+  font-size: 14px;
+}
+
+.yf-stg-option-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yf-stg-option-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 13px 14px;
+  border: 1px solid var(--app-separator);
+  border-radius: 15px;
+  background: var(--app-surface);
+  color: var(--app-text);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.yf-stg-option-card.is-selected {
+  border-color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
+}
+
+.yf-stg-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.yf-stg-option-copy strong {
+  font-size: 14px;
+  font-weight: 620;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yf-stg-option-copy small {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.yf-stg-radio {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--app-tertiary);
+}
+
+.yf-stg-radio.is-selected {
+  border-color: var(--app-accent);
+}
+
+.yf-stg-radio.is-selected span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--app-accent);
+}
+
+.yf-stg-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.yf-stg-chip {
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--app-separator);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yf-stg-chip.is-active {
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+}
+
+.yf-stg-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--app-separator);
+  border-radius: 15px;
+  background: var(--app-surface);
+}
+
+.yf-stg-voice-row.is-selected {
+  border-color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
+}
+
+.yf-stg-voice-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--app-text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.yf-stg-voice-play {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border: 1px solid var(--app-separator);
+  border-radius: 11px;
+  background: var(--app-raised);
+  color: var(--app-text);
+  cursor: pointer;
+}
+
+.yf-stg-voice-play.is-playing {
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+}
+
+.yf-stg-sticky-footer {
+  position: sticky;
+  bottom: 0;
+  padding: 12px 0 max(8px, var(--yf-safe-bottom, 0px));
+  background: var(--app-bg);
+}
+
+@media (min-width: 640px) {
+  .yf-dsheet-backdrop {
+    align-items: center;
+    padding: 16px;
+  }
+  .yf-dsheet-panel {
+    border-bottom: 1px solid color-mix(in srgb, var(--app-accent) 26%, var(--app-separator));
+    border-radius: 22px;
+    padding-bottom: 14px;
+  }
+}
+
+
+/* === Batch 27: Zero-Blur Global Guarantee, Solid Backdrops & Real 1:1 Resizable DraggableBottomSheet === */
+
+/* Kill ALL backdrop-filter blur effects across the entire app unconditionally */
+*,
+*::before,
+*::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 100% Solid Opaque Backdrops (Zero transparency, zero blur, zero background interaction) */
+.yf-dsheet-backdrop,
+.yf-select-backdrop,
+.chat-modal-backdrop,
+.chat-sheet-backdrop,
+.yf-add-sheet-backdrop,
+.yf-att-preview-backdrop,
+.yf-link-action-backdrop,
+.lang-picker-backdrop,
+.atd-backdrop,
+.ych-backdrop,
+.ysh-backdrop,
+.factory-modal-backdrop,
+.modal-backdrop,
+.confirmation-backdrop,
+.story-lightbox-backdrop,
+.ycam-backdrop,
+[data-radix-dialog-overlay],
+[data-radix-alert-dialog-overlay] {
+  background: #08080b !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+:root[data-theme="light"] .yf-dsheet-backdrop,
+:root[data-theme="light"] .yf-select-backdrop,
+:root[data-theme="light"] .chat-modal-backdrop,
+:root[data-theme="light"] .chat-sheet-backdrop,
+:root[data-theme="light"] .yf-add-sheet-backdrop,
+:root[data-theme="light"] .yf-att-preview-backdrop,
+:root[data-theme="light"] .yf-link-action-backdrop,
+:root[data-theme="light"] .lang-picker-backdrop,
+:root[data-theme="light"] .atd-backdrop,
+:root[data-theme="light"] .ych-backdrop,
+:root[data-theme="light"] .ysh-backdrop,
+:root[data-theme="light"] .factory-modal-backdrop,
+:root[data-theme="light"] .modal-backdrop,
+:root[data-theme="light"] .confirmation-backdrop,
+:root[data-theme="light"] .story-lightbox-backdrop,
+:root[data-theme="light"] .ycam-backdrop,
+:root[data-theme="light"] [data-radix-dialog-overlay],
+:root[data-theme="light"] [data-radix-alert-dialog-overlay] {
+  background: #f2f3f7 !important;
+}
+
+/* Real 1:1 Resizable Bottom Sheet (Always anchored at bottom so vertical stretching works on all screens) */
+.yf-dsheet-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 270 !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  justify-content: center !important;
+  padding: 0 !important;
+}
+
+.yf-dsheet-panel {
+  position: relative !important;
+  width: min(100%, 600px) !important;
+  max-height: 96dvh !important;
+  min-height: 220px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 28%, var(--app-separator)) !important;
+  border-bottom: 0 !important;
+  border-radius: 26px 26px 0 0 !important;
+  background: var(--app-surface) !important;
+  color: var(--app-text) !important;
+  box-shadow: 0 -10px 38px rgba(0, 0, 0, 0.45) !important;
+  padding-bottom: max(14px, var(--yf-safe-bottom, 0px)) !important;
+  will-change: height, transform;
+  transform: translate3d(0, 0, 0);
+  transition: height 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation: yfSheetSlideUp 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.yf-dsheet-panel.is-dragging {
+  transition: none !important;
+}
+
+.yf-dsheet-panel.is-closing {
+  transition: transform 175ms cubic-bezier(0.4, 0, 1, 1) !important;
+}
+
+@keyframes yfSheetSlideUp {
+  from {
+    transform: translate3d(0, 40px, 0);
+    opacity: 0.94;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+/* Interactive Grabber Bar + Long-Press Tooltip ("Poignée de déplacement" / "مقبض السحب") */
+.yf-dsheet-grab-zone {
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 100% !important;
+  min-height: 36px !important;
+  padding: 13px 0 10px !important;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  flex: none !important;
+}
+
+.yf-dsheet-grab-zone:active {
+  cursor: grabbing;
+}
+
+.yf-dsheet-pill {
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text) 36%, transparent);
+  transition: background 140ms ease, width 140ms ease;
+}
+
+.yf-dsheet-grab-zone:active .yf-dsheet-pill {
+  width: 64px;
+  background: var(--app-accent);
+}
+
+.yf-dsheet-tooltip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 300;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: #f5f5f7;
+  color: #111216;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
+  pointer-events: none;
+  animation: yfTooltipPop 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-theme="light"] .yf-dsheet-tooltip {
+  background: #18181c;
+  color: #f5f5f7;
+}
+
+@keyframes yfTooltipPop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.yf-dsheet-head {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+  padding: 2px 18px 12px !important;
+  border-bottom: 1px solid var(--app-separator) !important;
+  flex: none !important;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.yf-dsheet-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.yf-dsheet-body {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 14px 18px !important;
+}
+
+.yf-dsheet-footer {
+  flex: none !important;
+  padding: 10px 18px 4px !important;
+  border-top: 1px solid var(--app-separator) !important;
+}
+
+.yf-dsheet-body .ysh-sheet,
+.yf-dsheet-body .ych-sheet {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
 }

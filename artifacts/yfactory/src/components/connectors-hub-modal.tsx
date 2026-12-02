@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import {
   callMcpServerToolApi,
@@ -363,7 +364,7 @@ export function ConnectorsHubContent({
 
   return (
     <div className={embedded ? "ych-embed" : undefined} dir={isRtl ? "rtl" : "ltr"}>
-      {!embedded && <div className="ych-grabber" aria-hidden="true" />}
+
 
       <header className="ych-topbar">
         <button
@@ -869,26 +870,24 @@ export default function ConnectorsHubModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  const isRtl = isRtlLanguage(locale);
 
   return (
-    <div
-      className="ych-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Connectors"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="connectors-hub-modal"
+    <DraggableBottomSheet
+      open={open}
+      title={locale.startsWith("ar") ? "الموصّلات" : "Connectors"}
+      dir={isRtl ? "rtl" : "ltr"}
+      locale={locale}
+      hideHeader
+      initialHeight="tall"
+      testId="connectors-hub-modal"
+      onClose={onClose}
     >
-      <section className="ych-sheet">
-        <ConnectorsHubContent
-          locale={locale}
-          getIdToken={getIdToken}
-          onClose={onClose}
-        />
-      </section>
-    </div>
+      <ConnectorsHubContent
+        locale={locale}
+        getIdToken={getIdToken}
+        onClose={onClose}
+      />
+    </DraggableBottomSheet>
   );
 }

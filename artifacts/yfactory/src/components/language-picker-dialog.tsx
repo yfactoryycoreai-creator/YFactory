@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
+import DraggableBottomSheet from '@/components/draggable-bottom-sheet';
 import {
   getAvailableLanguages,
   isRtlLanguage,
@@ -224,98 +225,14 @@ export default function LanguagePickerDialog({
   };
 
   return (
-    <div
-      className="lang-picker-backdrop"
+    <DraggableBottomSheet
+      open={open}
+      title={ui.title}
       dir={isRtl ? 'rtl' : 'ltr'}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-      data-testid="language-picker-dialog"
-    >
-      <section
-        className="lang-picker-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={ui.title}
-      >
-        <div className="lang-picker-grabber" aria-hidden="true" />
-        <div className="lang-picker-head">
-          <h2>{ui.title}</h2>
-          <button
-            type="button"
-            className="lang-picker-close"
-            onClick={onClose}
-            aria-label={ui.close}
-          >
-            <X size={18} aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="lang-picker-search">
-          <Search size={16} aria-hidden="true" />
-          <input
-            type="search"
-            inputMode="search"
-            enterKeyHint="search"
-            autoComplete="off"
-            autoCorrect="off"
-            spellCheck={false}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={ui.search}
-            aria-label={ui.search}
-            data-testid="input-language-search"
-          />
-          {query && (
-            <button
-              type="button"
-              className="lang-picker-search-clear"
-              onClick={() => setQuery('')}
-              aria-label={ui.close}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <div className="lang-picker-list" role="listbox" aria-label={ui.title}>
-          {filtered.length === 0 ? (
-            <div className="lang-picker-empty">{ui.empty}</div>
-          ) : (
-            filtered.map((lang) => {
-              const isSelected = lang.code.toLowerCase() === pendingNormalized;
-              return (
-                <button
-                  type="button"
-                  key={lang.code}
-                  role="option"
-                  aria-selected={isSelected}
-                  className={`lang-picker-row ${isSelected ? 'is-active' : ''}`}
-                  onClick={() => setPendingCode(lang.code)}
-                  data-testid={`button-lang-${lang.code}`}
-                >
-                  <span className="lang-picker-names">
-                    <strong dir={lang.dir}>{lang.nativeName}</strong>
-                    <small>{lang.englishName}</small>
-                  </span>
-                  <span className="lang-picker-badges">
-                    {lang.dir === 'rtl' && (
-                      <span className="lang-picker-dir">RTL</span>
-                    )}
-                    {isSelected && (
-                      <Check
-                        size={18}
-                        className="lang-picker-check"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </span>
-                </button>
-              );
-            })
-          )}
-        </div>
-
+      locale={currentCode}
+      testId="language-picker-dialog"
+      onClose={onClose}
+      footer={
         <div className="lang-picker-footer">
           <button
             type="button"
@@ -336,7 +253,72 @@ export default function LanguagePickerDialog({
             {selectedLangObj ? ` · ${selectedLangObj.nativeName}` : ''}
           </button>
         </div>
-      </section>
-    </div>
+      }
+    >
+      <div className="lang-picker-search" style={{ marginBottom: 12 }}>
+        <Search size={16} aria-hidden="true" />
+        <input
+          type="search"
+          inputMode="search"
+          enterKeyHint="search"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={ui.search}
+          aria-label={ui.search}
+          data-testid="input-language-search"
+        />
+        {query && (
+          <button
+            type="button"
+            className="lang-picker-search-clear"
+            onClick={() => setQuery('')}
+            aria-label={ui.close}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
+      <div className="lang-picker-list" role="listbox" aria-label={ui.title}>
+        {filtered.length === 0 ? (
+          <div className="lang-picker-empty">{ui.empty}</div>
+        ) : (
+          filtered.map((lang) => {
+            const isSelected = lang.code.toLowerCase() === pendingNormalized;
+            return (
+              <button
+                type="button"
+                key={lang.code}
+                role="option"
+                aria-selected={isSelected}
+                className={`lang-picker-row ${isSelected ? 'is-active' : ''}`}
+                onClick={() => setPendingCode(lang.code)}
+                data-testid={`button-lang-${lang.code}`}
+              >
+                <span className="lang-picker-names">
+                  <strong dir={lang.dir}>{lang.nativeName}</strong>
+                  <small>{lang.englishName}</small>
+                </span>
+                <span className="lang-picker-badges">
+                  {lang.dir === 'rtl' && (
+                    <span className="lang-picker-dir">RTL</span>
+                  )}
+                  {isSelected && (
+                    <Check
+                      size={18}
+                      className="lang-picker-check"
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </DraggableBottomSheet>
   );
 }

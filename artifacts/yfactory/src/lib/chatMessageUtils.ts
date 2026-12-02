@@ -1,23 +1,15 @@
-import type { StoredChatSource } from './chatApi';
+import type { StoredChatProgressStep, StoredChatSource } from './chatApi';
 
-export type ChatProgressStepStatus =
-  | 'pending'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
-export type ChatProgressStep = {
-  id: string;
-  label: string;
-  status: ChatProgressStepStatus;
-};
+export type ChatProgressStepStatus = StoredChatProgressStep['status'];
+export type ChatProgressStepKind = NonNullable<StoredChatProgressStep['kind']>;
+export type ChatProgressStep = StoredChatProgressStep;
 
 export type ChatProgressStage =
   | 'understanding'
   | 'analyzing'
   | 'executing'
   | 'generating'
+  | 'building_files'
   | 'reviewing'
   | 'done';
 
@@ -58,8 +50,7 @@ function stripTrailingPunctuation(url: string): string {
 
 /**
  * Extracts ONLY real, valid http(s) sources actually present in an assistant's
- * reply (markdown links and bare URLs). Never invents sources or returns
- * placeholder entries.
+ * reply (markdown links and bare URLs). Never invents sources.
  */
 export function extractRealSourcesFromText(text: string): StoredChatSource[] {
   if (!text || !text.trim()) return [];
@@ -93,14 +84,12 @@ export function extractRealSourcesFromText(text: string): StoredChatSource[] {
     }
   };
 
-  // 1. Markdown links: [Title](https://...)
   const mdLinkRegex = /\[([^\]\n]{1,160})\]\((https?:\/\/[^\s)<>]+)\)/gi;
   let match: RegExpExecArray | null;
   while ((match = mdLinkRegex.exec(text)) !== null) {
     if (match[2]) register(match[2], match[1]);
   }
 
-  // 2. Bare URLs outside markdown link parentheses
   const bareUrlRegex = /(?:^|[\s(«"'\[])((?:https?:\/\/)[^\s<>)\]"'»]+)/gi;
   while ((match = bareUrlRegex.exec(text)) !== null) {
     if (match[1]) register(match[1]);
@@ -109,79 +98,159 @@ export function extractRealSourcesFromText(text: string): StoredChatSource[] {
   return Array.from(byUrl.values()).slice(0, 24);
 }
 
-type StepLabelKey =
-  | 'understanding'
-  | 'analyzing'
-  | 'executing'
-  | 'generating'
-  | 'reviewing';
-
-function stepLabelsFor(locale: string): Record<StepLabelKey, string> {
-  const lower = (locale || 'en').toLowerCase();
-  if (lower.startsWith('ar')) {
-    return {
-      understanding: 'فهم الطلب',
-      analyzing: 'تحليل الملفات والسياق',
-      executing: 'تنفيذ المهمة',
-      generating: 'إنشاء النتيجة',
-      reviewing: 'مراجعة النتيجة',
-    };
+/**
+ * Hides internal yfactory-file / yfactory-action / mcp-call fenced blocks
+ * cleanly during live streaming so the user never sees raw JSON payloads.
+ */
+export function stripStreamingActionBlocks(raw: string): string {
+  if (!raw) return '';
+  let out = raw.replace(
+    /```(?:yfactory-file|yfactory-action|yfactory-mcp)\b[\s\S]*?```/gi,
+    '',
+  );
+  // Hide an incomplete opening fenced action/file block while still streaming
+  const partialIdx = out.search(/```(?:yfactory-file|yfactory-action|yfactory-mcp)\b/i);
+  if (partialIdx >= 0) {
+    out = out.slice(0, partialIdx);
   }
-  if (lower.startsWith('fr')) {
-    return {
-      understanding: 'Compréhension de la demande',
-      analyzing: 'Analyse des fichiers et du contexte',
-      executing: 'Exécution de la tâche',
-      generating: 'Création du résultat',
-      reviewing: 'Vérification du résultat',
-    };
-  }
-  return {
-    understanding: 'Understanding request',
-    analyzing: 'Analyzing files & context',
-    executing: 'Executing task',
-    generating: 'Generating output',
-    reviewing: 'Reviewing result',
-  };
+  return out.trim();
 }
 
-/**
- * Builds transparent, grounded progress steps for multi-step chat tasks
- * (attachments, agent tools, or multi-stage generation). Does not expose
- * internal chain-of-thought or sensitive metadata.
- */
+type StepDef = {
+  id: string;
+  rank: number;
+  kind: ChatProgressStepKind;
+  label: string;
+  detail?: string;
+};
+
 export function buildChatProgressSteps(input: {
   locale: string;
   hasAttachments: boolean;
   isAgentTask: boolean;
+  willCreateFile?: boolean;
   stage: ChatProgressStage;
   failed?: boolean;
   cancelled?: boolean;
+  attachmentNames?: string[];
+  createdFileNames?: string[];
+  modelName?: string;
 }): ChatProgressStep[] {
-  const labels = stepLabelsFor(input.locale);
-  const keys: StepLabelKey[] = ['understanding'];
-  if (input.hasAttachments) keys.push('analyzing');
-  if (input.isAgentTask) keys.push('executing');
-  keys.push('generating', 'reviewing');
+  const lower = (input.locale || 'en').toLowerCase();
+  const isAr = lower.startsWith('ar');
+  const isFr = lower.startsWith('fr');
+
+  const defs: StepDef[] = [
+    {
+      id: 'understanding',
+      rank: 0,
+      kind: 'think',
+      label: isAr
+        ? 'فهم الطلب وتحديد خطة العمل'
+        : isFr
+          ? 'Analyse de la demande et planification'
+          : 'Understanding request & planning workflow',
+      detail: input.modelName
+        ? isAr
+          ? `النموذج المستخدم: ${input.modelName}`
+          : `Model: ${input.modelName}`
+        : undefined,
+    },
+  ];
+
+  if (input.hasAttachments) {
+    const names = (input.attachmentNames ?? []).slice(0, 4).join('، ');
+    defs.push({
+      id: 'analyzing',
+      rank: 1,
+      kind: 'file',
+      label: isAr
+        ? 'قراءة وتحليل المرفقات والسياق'
+        : isFr
+          ? 'Lecture et analyse des pièces jointes'
+          : 'Reading & analyzing attachments',
+      detail: names
+        ? isAr
+          ? `الملفات المقروءة: ${names}`
+          : `Files read: ${names}`
+        : undefined,
+    });
+  }
+
+  if (input.isAgentTask) {
+    defs.push({
+      id: 'executing',
+      rank: 2,
+      kind: 'tool',
+      label: isAr
+        ? 'تجهيز الأدوات وتنفيذ المهمة'
+        : isFr
+          ? 'Sélection des outils et exécution'
+          : 'Running tools & executing task',
+    });
+  }
+
+  defs.push({
+    id: 'generating',
+    rank: 3,
+    kind: 'think',
+    label: isAr
+      ? 'صياغة المحتوى والنتيجة النهائية'
+      : isFr
+        ? 'Rédaction du contenu et de la réponse'
+        : 'Drafting structured content & answer',
+  });
+
+  if (input.willCreateFile || (input.createdFileNames && input.createdFileNames.length > 0)) {
+    const fileNames = (input.createdFileNames ?? []).join('، ');
+    defs.push({
+      id: 'building_files',
+      rank: 4,
+      kind: 'build',
+      label: isAr
+        ? 'إنشاء وتجهيز الملفات القابلة للتنزيل'
+        : isFr
+          ? 'Génération des fichiers téléchargeables'
+          : 'Building downloadable files',
+      detail: fileNames
+        ? isAr
+          ? `الملفات المُنشأة: ${fileNames}`
+          : `Created files: ${fileNames}`
+        : isAr
+          ? 'جارٍ تحويل المحتوى إلى ملف حقيقي محفوظ في المحادثة...'
+          : 'Packaging file and attaching to conversation...',
+    });
+  }
+
+  defs.push({
+    id: 'reviewing',
+    rank: 5,
+    kind: 'review',
+    label: isAr
+      ? 'مراجعة المخرجات وتأكيد الجاهزية'
+      : isFr
+        ? 'Vérification finale du résultat'
+        : 'Final verification & delivery',
+  });
 
   const stageOrder: Record<ChatProgressStage, number> = {
     understanding: 0,
     analyzing: 1,
     executing: 2,
     generating: 3,
-    reviewing: 4,
-    done: 5,
+    building_files: 4,
+    reviewing: 5,
+    done: 6,
   };
   const currentRank = stageOrder[input.stage];
 
-  return keys.map((key) => {
-    const rank = stageOrder[key];
+  return defs.map((def) => {
     let status: ChatProgressStepStatus;
     if (input.stage === 'done') {
       status = 'completed';
-    } else if (rank < currentRank) {
+    } else if (def.rank < currentRank) {
       status = 'completed';
-    } else if (rank === currentRank) {
+    } else if (def.rank === currentRank) {
       status = input.cancelled
         ? 'cancelled'
         : input.failed
@@ -191,9 +260,11 @@ export function buildChatProgressSteps(input: {
       status = 'pending';
     }
     return {
-      id: key,
-      label: labels[key],
+      id: def.id,
+      label: def.label,
+      kind: def.kind,
       status,
+      ...(def.detail ? { detail: def.detail } : {}),
     };
   });
 }

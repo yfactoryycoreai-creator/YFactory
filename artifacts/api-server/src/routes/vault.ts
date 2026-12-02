@@ -1,3 +1,5 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { Router, type IRouter } from "express";
 import {
   CreateVaultKeyBody,
@@ -26,7 +28,7 @@ import {
   type ProviderKey,
 } from "../lib/apiKeyVault";
 import { keyPool } from "../lib/keyPool";
-import { verifyFirebaseIdToken } from "../lib/firebaseAdmin";
+import { getFirebaseAdmin, verifyFirebaseIdToken } from "../lib/firebaseAdmin";
 import { API_KEY_PROVIDER_REGISTRY, chatProviderForModel } from "../lib/chatAdapters";
 
 const KEY_STATUS_PROVIDERS = ["agnes", "cloudflare", "glm", "magic_hour"] as const;
@@ -40,7 +42,47 @@ type VaultRouterDependencies = {
   revealValue: typeof getVaultKeyValue;
   deleteKey: typeof deleteVaultKey;
   readKeyPoolStatus: typeof keyPool.readStatus;
+  deleteAccount: (uid: string) => Promise<void>;
 };
+
+async function deleteUserAccountCompletely(uid: string): Promise<void> {
+  const { auth, db } = getFirebaseAdmin();
+  const userDocRef = db.collection("users").doc(uid);
+
+  // 1. Recursively remove ALL Firestore documents & subcollections (keys, conversations, stories, books, etc.)
+  if (typeof db.recursiveDelete === "function") {
+    await db.recursiveDelete(userDocRef);
+  } else {
+    await userDocRef.delete().catch(() => undefined);
+  }
+
+  // 2. Remove local disk chat attachments folder strictly scoped to this user
+  const safeUid = uid.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128);
+  if (safeUid) {
+    const customDir = process.env.CHAT_ATTACHMENTS_DIR?.trim();
+    const root = customDir
+      ? path.resolve(customDir)
+      : path.resolve(process.cwd(), "data", "chat-attachments");
+    const userDir = path.resolve(root, safeUid);
+    const rel = path.relative(root, userDir);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel) && !rel.includes(path.sep)) {
+      await fs.rm(userDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  // 3. Delete Firebase Auth identity via Admin SDK (immune to client recent-login expiry)
+  try {
+    await auth.deleteUser(uid);
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code)
+        : "";
+    if (code !== "auth/user-not-found") {
+      throw err;
+    }
+  }
+}
 
 export function createVaultRouter(
   overrides: Partial<VaultRouterDependencies> = {},
@@ -55,6 +97,7 @@ export function createVaultRouter(
     revealValue: getVaultKeyValue,
     deleteKey: deleteVaultKey,
     readKeyPoolStatus: () => keyPool.readStatus(),
+    deleteAccount: deleteUserAccountCompletely,
     ...overrides,
   };
   const router: IRouter = Router();
@@ -560,6 +603,25 @@ router.delete("/vault/keys/:provider/:keyId", async (req, res): Promise<void> =>
     res.status(503).json({
       error: "The API key could not be deleted.",
       code: "vault_unavailable",
+    });
+  }
+});
+
+router.delete("/account", async (req, res): Promise<void> => {
+  res.set("Cache-Control", "no-store, private");
+  const uid = await authenticatedUid(req, res, dependencies.verifyIdToken);
+  if (!uid) return;
+  try {
+    await dependencies.deleteAccount(uid);
+    res.sendStatus(204);
+  } catch (error) {
+    req.log.error(
+      { reason: error instanceof Error ? error.message : "unknown" },
+      "Could not delete user account.",
+    );
+    res.status(503).json({
+      error: "Account could not be deleted right now. Please try again.",
+      code: "account_delete_failed",
     });
   }
 });

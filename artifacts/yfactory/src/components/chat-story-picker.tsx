@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { BookOpen, Check, LoaderCircle, Search, X } from "lucide-react";
+import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import { subscribeToStories, type StoryRecord } from "@/lib/stories";
 
@@ -287,45 +288,44 @@ export default function ChatStoryPicker({
   });
 
   return (
-    <div
-      className="chat-modal-backdrop"
+    <DraggableBottomSheet
+      open={open}
+      title={ui.title}
       dir={isRtl ? "rtl" : "ltr"}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="chat-story-picker-dialog"
-    >
-      <section
-        className="chat-model-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={ui.title}
-      >
-        <div className="chat-sheet-grabber" aria-hidden="true" />
-        <div className="chat-sheet-heading">
-          <h2>{ui.title}</h2>
+      locale={locale}
+      testId="chat-story-picker-dialog"
+      onClose={onClose}
+      footer={
+        selectedStoryId ? (
           <button
             type="button"
-            className="chat-icon-button chat-sheet-close"
-            onClick={onClose}
-            aria-label={ui.close}
+            className="chat-model-manage-btn"
+            onClick={() => {
+              onClear();
+              onClose();
+            }}
           >
-            <X aria-hidden="true" />
+            <X size={15} aria-hidden="true" />
+            <span>{ui.detach}</span>
           </button>
-        </div>
+        ) : undefined
+      }
+    >
+      <label className="chat-conversations-search chat-story-search">
+        <Search size={15} aria-hidden="true" />
+        <input
+          type="search"
+          inputMode="search"
+          enterKeyHint="search"
+          autoComplete="off"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={ui.search}
+          aria-label={ui.search}
+        />
+      </label>
 
-        <label className="chat-conversations-search chat-story-search">
-          <Search size={15} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.currentTarget.value)}
-            placeholder={ui.search}
-            aria-label={ui.search}
-          />
-        </label>
-
-        <div className="chat-model-sheet-body">
+      <div className="chat-model-sheet-body">
           {loading ? (
             <div className="chat-conversations-empty">
               <LoaderCircle
@@ -388,22 +388,6 @@ export default function ChatStoryPicker({
           )}
         </div>
 
-        {selectedStoryId && (
-          <div className="chat-model-sheet-footer">
-            <button
-              type="button"
-              className="chat-model-manage-btn"
-              onClick={() => {
-                onClear();
-                onClose();
-              }}
-            >
-              <X size={15} aria-hidden="true" />
-              <span>{ui.detach}</span>
-            </button>
-          </div>
-        )}
-      </section>
-    </div>
+    </DraggableBottomSheet>
   );
 }

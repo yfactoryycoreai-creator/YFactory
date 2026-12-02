@@ -44,6 +44,13 @@ export type ProviderRecommendAgentCommand = {
   priority: 'balanced' | 'speed' | 'cost';
 };
 
+export type AiFileSpec = {
+  filename: string;
+  title: string;
+  format: 'pdf' | 'docx' | 'xlsx' | 'csv' | 'txt' | 'md' | 'json' | 'html';
+  content: string;
+};
+
 export type ChatAgentCommand =
   | ImageAgentCommand
   | StoryAgentCommand
@@ -126,6 +133,18 @@ export function writeChatAutoNavigate(enabled: boolean): void {
   }
 }
 
+const REAL_FILE_CREATION_PROMPT = [
+  'REAL FILE CREATION TOOL (CRITICAL):',
+  'Whenever the user asks you to CREATE / GENERATE / BUILD / MAKE a downloadable file (PDF, Word/DOCX, Excel/XLSX, CSV, TXT, Markdown/MD, JSON, or HTML):',
+  '1. NEVER say you cannot create files. You HAVE a real built-in YFactory File Engine.',
+  '2. Write a concise, helpful conversational response in the user language explaining what you created (do NOT dump the entire file body twice in chat).',
+  '3. Append a fenced ```yfactory-file JSON block containing the DEDICATED, COMPLETE, POLISHED document content to put inside the file (NOT your conversational greeting or chat chatter):',
+  '```yfactory-file',
+  '{"files":[{"filename":"marketing-plan.pdf","title":"خطة التسويق","format":"pdf","content":"# العنوان\\n\\nالمحتوى الكامل والمنظم للملف فقط..."}]}',
+  '```',
+  'Supported formats: "pdf", "docx", "xlsx", "csv", "txt", "md", "json", "html". For "xlsx" or "csv", format "content" as a clean Markdown table (| Col 1 | Col 2 |\n|---|---|\n| ... |). For "pdf" or "docx", write rich well-structured headings and paragraphs in the user language. Emit strictly valid JSON inside ```yfactory-file.',
+].join('\n');
+
 export function buildYFactoryChatSystemPrompt(
   attachedStory: StoryRecord | null,
 ): string {
@@ -140,6 +159,7 @@ export function buildYFactoryChatSystemPrompt(
     '```',
     `Supported action types: "generate_image", "story_setup", "code_workspace_task", "student_study_assist", "provider_recommend".`,
     `HONESTY RULE: For "code_workspace_task", NEVER pretend to edit files locally if no IDE is connected; the backend checks active IDE sessions automatically.`,
+    REAL_FILE_CREATION_PROMPT,
   ];
   if (attachedStory) {
     base.push(
@@ -167,6 +187,7 @@ export function buildUnifiedAgentSystemPrompt(
     `4. Students: {"type":"student_study_assist","topic":"Lesson/exam topic","subject":"Subject","goal":"Explain & Quiz"}`,
     `5. Provider Center recommendation: {"type":"provider_recommend","task":"chat","priority":"balanced"} (task: chat|code|image_generation; priority: balanced|speed|cost)`,
     `Never invent fake results. Output strictly valid JSON inside \`\`\`yfactory-action with no comments.`,
+    REAL_FILE_CREATION_PROMPT,
   ].join('\n');
 }
 
@@ -428,4 +449,106 @@ export function extractAgentCommand(
     cleanText: cleanText.trim() || rawReply.trim(),
     command: foundCommand,
   };
+}
+
+const VALID_AI_FILE_FORMATS = new Set([
+  'pdf',
+  'docx',
+  'xlsx',
+  'csv',
+  'txt',
+  'md',
+  'json',
+  'html',
+]);
+
+function normalizeAiFileFormat(
+  rawFormat: unknown,
+  filename?: string,
+): AiFileSpec['format'] {
+  const f = String(rawFormat ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\./, '');
+  if (VALID_AI_FILE_FORMATS.has(f)) return f as AiFileSpec['format'];
+  const ext = (filename || '').split('.').pop()?.toLowerCase() ?? '';
+  if (VALID_AI_FILE_FORMATS.has(ext)) return ext as AiFileSpec['format'];
+  return 'pdf';
+}
+
+/**
+ * Extracts dedicated AI-generated file specifications emitted in ```yfactory-file
+ * blocks (separate from the conversational chat message), and strips the block
+ * cleanly from the visible reply text.
+ */
+export function extractAiFileCreationRequests(rawReply: string): {
+  cleanText: string;
+  files: AiFileSpec[];
+} {
+  if (!rawReply) return { cleanText: '', files: [] };
+  const files: AiFileSpec[] = [];
+  let cleanText = rawReply;
+  const blockRegex = /```yfactory-file\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = blockRegex.exec(rawReply)) !== null) {
+    const rawJson = (match[1] ?? '').trim();
+    try {
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      const list = Array.isArray(parsed.files)
+        ? parsed.files
+        : parsed.content
+          ? [parsed]
+          : [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const content =
+          typeof rec.content === 'string' ? rec.content.trim() : '';
+        if (!content) continue;
+        const rawName =
+          typeof rec.filename === 'string' && rec.filename.trim()
+            ? rec.filename.trim()
+            : typeof rec.name === 'string' && rec.name.trim()
+              ? rec.name.trim()
+              : '';
+        const format = normalizeAiFileFormat(rec.format, rawName);
+        const title =
+          typeof rec.title === 'string' && rec.title.trim()
+            ? rec.title.trim().slice(0, 120)
+            : rawName.replace(/\.[^.]+$/, '') || 'YFactory-Document';
+        const filename = rawName
+          ? rawName.toLowerCase().endsWith(`.${format}`)
+            ? rawName
+            : `${rawName.replace(/\.[^.]+$/, '')}.${format}`
+          : `${title}.${format}`;
+        files.push({
+          filename: filename.slice(0, 120),
+          title,
+          format,
+          content: content.slice(0, 60_000),
+        });
+      }
+      cleanText = cleanText.replace(match[0], '').trim();
+    } catch {
+      // Ignore malformed JSON block gracefully
+    }
+  }
+
+  return {
+    cleanText: cleanText.trim(),
+    files: files.slice(0, 6),
+  };
+}
+
+export function userAskedForFileCreation(prompt: string): boolean {
+  const p = prompt.toLowerCase();
+  return (
+    /(?:أنشئ|انشئ|اصنع|اكتب|جهز|جهّز|ولّد|ولد|حول|اعمل|سوي|سولي|أعد|اعد).{0,40}(?:ملف|مستند|جدول|تقرير|pdf|docx|word|excel|xlsx|csv|html|txt|json)/i.test(
+      prompt,
+    ) ||
+    /(?:create|generate|make|build|export|write|produce)\s+(?:a\s+|an\s+|me\s+a\s+)?(?:[\w\s]{0,24})?(?:pdf|docx|word|excel|xlsx|csv|html|txt|json|markdown)\s*(?:file|document|sheet|report)?/i.test(
+      p,
+    )
+  );
 }

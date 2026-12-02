@@ -2,15 +2,14 @@ import {
   AlertCircle,
   ArrowUpRight,
   CheckCircle2,
-  ListChecks,
   LoaderCircle,
   RefreshCw,
   RotateCcw,
   Square,
   Trash2,
-  X,
 } from "lucide-react";
 import type { AgentSectionTarget, AgentTaskItem } from "@/lib/agentTasksApi";
+import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import "./agent-task-drawer.css";
 
@@ -115,61 +114,41 @@ export default function AgentTaskDrawer({
   };
 
   return (
-    <div
-      className="atd-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={ui.title}
+    <DraggableBottomSheet
+      open={open}
+      title={`${ui.title} (${tasks.length})`}
       dir={isRtl ? "rtl" : "ltr"}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="agent-task-drawer"
+      locale={locale}
+      testId="agent-task-drawer"
+      onClose={onClose}
+      headerActions={
+        <>
+          <button
+            type="button"
+            className="atd-icon-btn"
+            disabled={loading}
+            onClick={onRefresh}
+            aria-label="Refresh"
+          >
+            <RefreshCw
+              size={14}
+              className={loading ? "loading-spinner" : ""}
+            />
+          </button>
+          {hasFinished && (
+            <button
+              type="button"
+              className="atd-icon-btn is-danger"
+              onClick={onClearFinished}
+            >
+              <Trash2 size={13} />
+              <span>{ui.clearDone}</span>
+            </button>
+          )}
+        </>
+      }
     >
-      <div className="atd-sheet">
-        <div className="atd-grabber" aria-hidden="true" />
-        <div className="atd-head">
-          <div className="atd-title-wrap">
-            <ListChecks size={18} aria-hidden="true" />
-            <h2>
-              {ui.title} ({tasks.length})
-            </h2>
-          </div>
-          <div className="atd-head-actions">
-            <button
-              type="button"
-              className="atd-icon-btn"
-              disabled={loading}
-              onClick={onRefresh}
-              aria-label="Refresh"
-            >
-              <RefreshCw
-                size={14}
-                className={loading ? "loading-spinner" : ""}
-              />
-            </button>
-            {hasFinished && (
-              <button
-                type="button"
-                className="atd-icon-btn is-danger"
-                onClick={onClearFinished}
-              >
-                <Trash2 size={13} />
-                <span>{ui.clearDone}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="atd-icon-btn"
-              onClick={onClose}
-              aria-label="Close"
-            >
-              <X size={15} />
-            </button>
-          </div>
-        </div>
-
-        <div className="atd-list">
+      <div className="atd-list">
           {loading && tasks.length === 0 ? (
             <div className="atd-empty">
               <LoaderCircle className="loading-spinner" size={20} />
@@ -303,8 +282,7 @@ export default function AgentTaskDrawer({
               );
             })
           )}
-        </div>
       </div>
-    </div>
+    </DraggableBottomSheet>
   );
 }

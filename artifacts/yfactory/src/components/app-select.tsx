@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, ChevronDown, Search, X } from "lucide-react";
+import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
 import "./app-select.css";
 
 export type AppSelectOption = {
@@ -64,15 +65,6 @@ export default function AppSelect({
     );
   }, [options, query]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
   return (
     <>
       <button
@@ -106,119 +98,98 @@ export default function AppSelect({
         <ChevronDown size={16} className="yf-select-chevron" aria-hidden="true" />
       </button>
 
-      {open && (
-        <div
-          className="yf-select-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={title}
-          dir={dir}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
-        >
-          <div className="yf-select-sheet">
-            <div className="yf-select-grabber" aria-hidden="true" />
-            <div className="yf-select-head">
-              <h3>{title}</h3>
+      <DraggableBottomSheet
+        open={open}
+        title={title}
+        dir={dir}
+        onClose={() => setOpen(false)}
+      >
+        {showSearch && (
+          <div className="yf-select-search" style={{ marginBottom: 12 }}>
+            <Search size={15} aria-hidden="true" />
+            <input
+              type="search"
+              inputMode="search"
+              enterKeyHint="search"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+            />
+            {query && (
               <button
                 type="button"
-                className="yf-select-close"
-                onClick={() => setOpen(false)}
-                aria-label="Close"
+                className="yf-select-search-clear"
+                onClick={() => setQuery("")}
+                aria-label="Clear search"
               >
-                <X size={15} />
+                <X size={14} />
               </button>
-            </div>
-
-            {showSearch && (
-              <div className="yf-select-search">
-                <Search size={15} aria-hidden="true" />
-                <input
-                  type="search"
-                  inputMode="search"
-                  enterKeyHint="search"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={searchPlaceholder}
-                  aria-label={searchPlaceholder}
-                />
-                {query && (
-                  <button
-                    type="button"
-                    className="yf-select-search-clear"
-                    onClick={() => setQuery("")}
-                    aria-label="Clear search"
-                  >
-                    <X size={14} />
-                  </button>
-                )}
-              </div>
             )}
-
-            <div className="yf-select-list" role="listbox" aria-label={title}>
-              {filtered.length === 0 ? (
-                <div className="yf-select-empty">{emptyText}</div>
-              ) : (
-                filtered.map((opt) => {
-                  const isSel = opt.value === value;
-                  return (
-                    <button
-                      key={`${opt.value}-${opt.label}`}
-                      type="button"
-                      role="option"
-                      aria-selected={isSel}
-                      disabled={opt.disabled}
-                      className={`yf-select-option${isSel ? " is-selected" : ""}`}
-                      onClick={() => {
-                        onChange(opt.value);
-                        setOpen(false);
-                      }}
-                    >
-                      <span className="yf-select-opt-left">
-                        {opt.imageUrl && (
-                          <img
-                            className="yf-select-opt-thumb"
-                            src={opt.imageUrl}
-                            alt=""
-                            loading="lazy"
-                          />
-                        )}
-                        <span className="yf-select-opt-copy">
-                          <strong dir={valueDir}>{opt.label}</strong>
-                          {opt.subtitle && (
-                            <small dir={valueDir}>{opt.subtitle}</small>
-                          )}
-                        </span>
-                      </span>
-                      <span className="yf-select-opt-right">
-                        {opt.badge && (
-                          <span
-                            className={`yf-select-badge${
-                              opt.badgeTone === "ok" ? " is-ok" : ""
-                            }`}
-                          >
-                            {opt.badge}
-                          </span>
-                        )}
-                        <span
-                          className={`yf-select-radio${isSel ? " is-selected" : ""}`}
-                          aria-hidden="true"
-                        >
-                          {isSel && <Check size={12} strokeWidth={3} />}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
           </div>
+        )}
+
+        <div className="yf-select-list" role="listbox" aria-label={title}>
+          {filtered.length === 0 ? (
+            <div className="yf-select-empty">{emptyText}</div>
+          ) : (
+            filtered.map((opt) => {
+              const isSel = opt.value === value;
+              return (
+                <button
+                  key={`${opt.value}-${opt.label}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isSel}
+                  disabled={opt.disabled}
+                  className={`yf-select-option${isSel ? " is-selected" : ""}`}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="yf-select-opt-left">
+                    {opt.imageUrl && (
+                      <img
+                        className="yf-select-opt-thumb"
+                        src={opt.imageUrl}
+                        alt=""
+                        loading="lazy"
+                      />
+                    )}
+                    <span className="yf-select-opt-copy">
+                      <strong dir={valueDir}>{opt.label}</strong>
+                      {opt.subtitle && (
+                        <small dir={valueDir}>{opt.subtitle}</small>
+                      )}
+                    </span>
+                  </span>
+                  <span className="yf-select-opt-right">
+                    {opt.badge && (
+                      <span
+                        className={`yf-select-badge${
+                          opt.badgeTone === "ok" ? " is-ok" : ""
+                        }`}
+                      >
+                        {opt.badge}
+                      </span>
+                    )}
+                    <span
+                      className={`yf-select-radio${isSel ? " is-selected" : ""}`}
+                      aria-hidden="true"
+                    >
+                      {isSel && <Check size={12} strokeWidth={3} />}
+                    </span>
+                  </span>
+                </button>
+              );
+            })
+          )}
         </div>
-      )}
+      </DraggableBottomSheet>
     </>
   );
 }

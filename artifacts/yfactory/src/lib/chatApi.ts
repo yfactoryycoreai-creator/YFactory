@@ -60,6 +60,14 @@ export type StoredChatSource = {
   domain?: string;
 };
 
+export type StoredChatProgressStep = {
+  id: string;
+  label: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  kind?: 'think' | 'file' | 'tool' | 'search' | 'build' | 'review';
+  detail?: string;
+};
+
 export type StoredChatMessage = {
   id: string;
   role: 'user' | 'assistant';
@@ -72,6 +80,7 @@ export type StoredChatMessage = {
   generatedImages?: StoredGeneratedImageRef[];
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
+  progressSteps?: StoredChatProgressStep[];
   createdAt: number;
 };
 

@@ -30,8 +30,12 @@ import {
   Eye,
   FileAudio,
   FileCode2,
-  FilePlus2,
+  ChevronRight,
   FileText,
+  FolderOpen,
+  Lightbulb,
+  Terminal,
+  Wrench,
   FileVideo,
   Video,
   Folder,
@@ -77,15 +81,10 @@ import ChatMarkdown from "@/components/chat-markdown";
 import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
-import {
-  CircularConvSearchButton,
-  FloatingDragHandle,
-} from "@/components/chat-floating-controls";
+import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
 import {
   createAndPersistChatFile,
-  GENERATED_FILE_FORMATS,
   triggerFileDownload,
-  type GeneratedFileFormat,
 } from "@/lib/chatFileCreator";
 import ChatStoryPicker from "@/components/chat-story-picker";
 import AgentTaskDrawer from "@/components/agent-task-drawer";
@@ -126,7 +125,9 @@ import {
   modelSupportsVideoInput,
   buildYFactoryChatSystemPrompt,
   extractAgentCommand,
+  extractAiFileCreationRequests,
   readChatAutoNavigate,
+  userAskedForFileCreation,
   type ChatAgentCommand,
   type ChatAgentMode,
   type ChatAgentRunResult,
@@ -161,12 +162,16 @@ import {
   buildChatProgressSteps,
   extractRealSourcesFromText,
   isSafeExternalUrl,
+  stripStreamingActionBlocks,
   type ChatProgressStage,
   type ChatProgressStep,
 } from "@/lib/chatMessageUtils";
 import {
+  applyChatFontSize,
+  CHAT_FONT_SIZE_CHANGE_EVENT,
   findPreferredSpeechVoice,
   isSpeechSynthesisSupported,
+  readChatFontSize,
 } from "@/lib/appPreferences";
 import {
   buildFileContextSuffix,
@@ -412,6 +417,9 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
       ? { generatedFiles: m.generatedFiles }
       : {}),
     ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
+    ...(m.progressSteps && m.progressSteps.length > 0
+      ? { progressSteps: m.progressSteps }
+      : {}),
     createdAt: m.createdAt,
   }));
 }
@@ -475,24 +483,19 @@ export default function ChatScreen({
     messageId: string;
     sources: StoredChatSource[];
   } | null>(null);
-  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
-  const [createFileTarget, setCreateFileTarget] = useState<{
+  const [summarySheet, setSummarySheet] = useState<{
     messageId: string;
     title: string;
-    content: string;
+    steps: ChatProgressStep[];
   } | null>(null);
-  const [createFileBusy, setCreateFileBusy] = useState<{
-    format: GeneratedFileFormat;
-    progress: number;
-  } | null>(null);
-  const [createFileErr, setCreateFileErr] = useState("");
+  const [expandedSummaryStep, setExpandedSummaryStep] = useState<Record<string, boolean>>({});
+  const [allFilesSheetOpen, setAllFilesSheetOpen] = useState(false);
   const [genFileCache, setGenFileCache] = useState<
     Record<string, { file: File; localUrl: string }>
   >({});
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkInputUrl, setLinkInputUrl] = useState("");
   const [linkInputErr, setLinkInputErr] = useState("");
-  const sheetTouchStartYRef = useRef<number | null>(null);
 
   const [convs, setConvs] = useState<ChatConversationSummary[]>([]);
   const [convsBusy, setConvsBusy] = useState(false);
@@ -673,6 +676,23 @@ export default function ChatScreen({
       window.removeEventListener("beforeinstallprompt", onInstall);
   }, []);
 
+  // Ensure live Chat Text Size setting and real Speech voices stay synced immediately
+  useEffect(() => {
+    applyChatFontSize(readChatFontSize());
+    if (isSpeechSynthesisSupported()) {
+      try {
+        window.speechSynthesis.getVoices();
+      } catch {
+        // ignore
+      }
+    }
+    const onFontChange = () => applyChatFontSize(readChatFontSize());
+    window.addEventListener(CHAT_FONT_SIZE_CHANGE_EVENT, onFontChange);
+    return () => {
+      window.removeEventListener(CHAT_FONT_SIZE_CHANGE_EVENT, onFontChange);
+    };
+  }, []);
+
   useEffect(() => () => {
     abortRef.current?.abort();
     stopVoiceRef.current?.();
@@ -732,6 +752,7 @@ export default function ChatScreen({
             generatedImages: m.generatedImages,
             generatedFiles: m.generatedFiles,
             sources: m.sources,
+            progressSteps: m.progressSteps,
             createdAt: m.createdAt,
           })),
         );
@@ -1322,50 +1343,7 @@ ${candidate}` : candidate));
     setLinkInputErr("");
   };
 
-  const handleGenerateRealFile = async (format: GeneratedFileFormat) => {
-    if (!createFileTarget || createFileBusy) return;
-    setCreateFileErr("");
-    setCreateFileBusy({ format, progress: 10 });
-    try {
-      const built = await createAndPersistChatFile({
-        title: createFileTarget.title,
-        content: createFileTarget.content,
-        format,
-        conversationId: activeIdRef.current,
-        getIdToken,
-        onProgress: (progress) =>
-          setCreateFileBusy({ format, progress }),
-      });
-      setGenFileCache((prev) => ({
-        ...prev,
-        [built.meta.id]: { file: built.file, localUrl: built.localUrl },
-      }));
-      const nextMsgs = messages.map((m) =>
-        m.id === createFileTarget.messageId
-          ? {
-              ...m,
-              generatedFiles: [...(m.generatedFiles ?? []), built.meta],
-            }
-          : m,
-      );
-      setMessages(nextMsgs);
-      if (activeIdRef.current) void persistMsgs(nextMsgs);
-      setCreateFileTarget(null);
-      showToast(
-        locale.startsWith("ar")
-          ? `تم إنشاء الملف ${built.meta.name} (${formatFileSize(built.meta.sizeBytes)})`
-          : `Created ${built.meta.name} (${formatFileSize(built.meta.sizeBytes)})`,
-      );
-    } catch {
-      setCreateFileErr(
-        locale.startsWith("ar")
-          ? "تعذّر إنشاء الملف. حاول مرة أخرى أو اختر صيغة أخرى."
-          : "Could not create file. Please retry or choose another format.",
-      );
-    } finally {
-      setCreateFileBusy(null);
-    }
-  };
+  // Files are created autonomously by the AI via yfactory-file blocks inside runStream
 
   const handleDownloadGeneratedFile = async (gf: StoredGeneratedFileRef) => {
     const cached = genFileCache[gf.id];
@@ -1706,25 +1684,39 @@ ${candidate}` : candidate));
     setSending(true);
     setStreamId(aid);
 
+    const lastUserMsg = [...hist].reverse().find((m) => m.role === "user");
+    const attNames = (lastUserMsg?.attachments ?? []).map((a) => a.name);
     const hasTaskAttachments = Boolean(
-      (imgs && imgs.length > 0) || fileSuffix || attachedStory,
+      (imgs && imgs.length > 0) || fileSuffix || attachedStory || attNames.length > 0,
     );
-    const isMultiStepTask = hasTaskAttachments || modeAtSend !== "chat";
+    const requestedFileByPrompt = userAskedForFileCreation(lastUserText);
+    const showSteps =
+      hasTaskAttachments || modeAtSend !== "chat" || requestedFileByPrompt;
     let currentStage: ChatProgressStage = hasTaskAttachments
       ? "analyzing"
       : "understanding";
+
     const stepsFor = (
       stage: ChatProgressStage,
-      opts?: { failed?: boolean; cancelled?: boolean },
+      opts?: {
+        failed?: boolean;
+        cancelled?: boolean;
+        willCreateFile?: boolean;
+        createdFileNames?: string[];
+      },
     ) =>
-      isMultiStepTask
+      showSteps || opts?.willCreateFile
         ? buildChatProgressSteps({
             locale,
             hasAttachments: hasTaskAttachments,
             isAgentTask: modeAtSend !== "chat",
+            willCreateFile: opts?.willCreateFile ?? requestedFileByPrompt,
             stage,
             failed: opts?.failed,
             cancelled: opts?.cancelled,
+            attachmentNames: attNames,
+            createdFileNames: opts?.createdFileNames,
+            modelName: selModel.modelName,
           })
         : undefined;
 
@@ -1746,7 +1738,7 @@ ${candidate}` : candidate));
     let parsedCmd: ChatAgentCommand | null = null;
     try {
       const tok = await getIdToken();
-      if (isMultiStepTask) {
+      if (showSteps) {
         currentStage = modeAtSend !== "chat" ? "executing" : "generating";
         const nextSteps = stepsFor(currentStage);
         setMessages((cur) =>
@@ -1765,15 +1757,24 @@ ${candidate}` : candidate));
           signal: ctrl.signal,
           onDelta: (chunk) => {
             acc += chunk;
-            const snap = acc;
-            if (isMultiStepTask && currentStage !== "generating") {
+            const hasFileBlockNow = /```yfactory-file\b/i.test(acc);
+            const visibleSnap = stripStreamingActionBlocks(acc);
+            if (hasFileBlockNow) {
+              currentStage = "building_files";
+            } else if (currentStage !== "generating") {
               currentStage = "generating";
             }
-            const nextSteps = stepsFor("generating");
+            const nextSteps = stepsFor(currentStage, {
+              willCreateFile: requestedFileByPrompt || hasFileBlockNow,
+            });
             setMessages((cur) =>
               cur.map((m) =>
                 m.id === aid
-                  ? { ...m, text: snap, ...(nextSteps ? { progressSteps: nextSteps } : {}) }
+                  ? {
+                      ...m,
+                      text: visibleSnap,
+                      ...(nextSteps ? { progressSteps: nextSteps } : {}),
+                    }
                   : m,
               ),
             );
@@ -1784,23 +1785,73 @@ ${candidate}` : candidate));
       if (mcpParsed.call) {
         setPendingChatMcp(mcpParsed.call);
       }
+      const fileExtracted = extractAiFileCreationRequests(mcpParsed.cleanText);
       const extracted = extractAgentCommand(
-        mcpParsed.cleanText,
+        fileExtracted.cleanText,
         modeAtSend,
         lastUserText,
         attachedStory,
       );
       parsedCmd = extracted.command;
-      const realSources = extractRealSourcesFromText(extracted.cleanText);
-      const doneSteps = stepsFor(parsedCmd ? "executing" : "done");
+
+      // Build REAL dedicated files requested by the AI (separate from chat conversation text)
+      const builtFileRefs: StoredGeneratedFileRef[] = [];
+      if (fileExtracted.files.length > 0) {
+        currentStage = "building_files";
+        const buildingSteps = stepsFor("building_files", { willCreateFile: true });
+        setMessages((cur) =>
+          cur.map((m) =>
+            m.id === aid
+              ? {
+                  ...m,
+                  text: extracted.cleanText,
+                  ...(buildingSteps ? { progressSteps: buildingSteps } : {}),
+                }
+              : m,
+          ),
+        );
+        for (const spec of fileExtracted.files) {
+          try {
+            const built = await createAndPersistChatFile({
+              title: spec.title,
+              content: spec.content,
+              format: spec.format,
+              conversationId: activeIdRef.current,
+              getIdToken,
+            });
+            setGenFileCache((prev) => ({
+              ...prev,
+              [built.meta.id]: { file: built.file, localUrl: built.localUrl },
+            }));
+            builtFileRefs.push(built.meta);
+          } catch {
+            // Continue with any remaining files cleanly
+          }
+        }
+      }
+
+      const finalVisibleText =
+        extracted.cleanText.trim() ||
+        (builtFileRefs.length > 0
+          ? locale.startsWith("ar")
+            ? `تم إنشاء ${builtFileRefs.length === 1 ? "الملف المطلوب" : `${builtFileRefs.length} ملفات`} بنجاح. يمكنك المعاينة أو التنزيل مباشرةً أدناه.`
+            : `Created ${builtFileRefs.length} file(s) as requested. You can preview or download below.`
+          : "");
+
+      const realSources = extractRealSourcesFromText(finalVisibleText);
+      const doneSteps = stepsFor(parsedCmd ? "executing" : "done", {
+        willCreateFile: requestedFileByPrompt || builtFileRefs.length > 0,
+        createdFileNames: builtFileRefs.map((f) => f.name),
+      });
       finalMsgs = [
         ...hist,
         {
           id: aid,
           role: "assistant",
-          text: extracted.cleanText,
+          text: finalVisibleText,
           modelName: selModel.modelName,
           ...(realSources.length > 0 ? { sources: realSources } : {}),
+          ...(builtFileRefs.length > 0 ? { generatedFiles: builtFileRefs } : {}),
           ...(doneSteps ? { progressSteps: doneSteps } : {}),
           ...(parsedCmd
             ? {
@@ -2540,14 +2591,6 @@ ${res.contentText.slice(0, 4500)}`,
 
           {!convsOpen && (
             <div className="chat-header-actions">
-              <CircularConvSearchButton
-                locale={locale}
-                onOpenConversationSearch={() => {
-                  setMenu(null);
-                  setConvsOpen(true);
-                  void refreshConvs();
-                }}
-              />
               <button
                 type="button"
                 className="chat-icon-button"
@@ -2831,8 +2874,14 @@ ${res.contentText.slice(0, 4500)}`,
             ) : messages.length === 0 ? (
               <div className="chat-empty chat-clean-empty" data-testid="chat-clean-empty">
                 <div className="chat-greeting">
-                  <div className="chat-clean-emblem" aria-hidden="true">
-                    <Sparkles size={26} />
+                  <div className="yf-brand-hero-mark" aria-hidden="true">
+                    <img
+                      src="/icon-192.png?v=5"
+                      alt=""
+                      width={64}
+                      height={64}
+                      className="yf-brand-hero-img"
+                    />
                   </div>
                   <h2 className="chat-hello">{t("chat:hello")}</h2>
                 </div>
@@ -3010,91 +3059,62 @@ ${res.contentText.slice(0, 4500)}`,
                         </span>
                       </div>
                       <div className="chat-assistant-body chat-msg-bubble">
-                        {msg.progressSteps && msg.progressSteps.length > 0 && (
-                          <div
-                            className="yf-progress-card"
-                            data-testid="chat-progress-steps"
-                          >
+                        {msg.progressSteps && msg.progressSteps.length > 0 && (() => {
+                          const steps = msg.progressSteps;
+                          const runningStep = steps.find((s) => s.status === "running");
+                          const hasFail = steps.some((s) => s.status === "failed");
+                          const hasCancel = steps.some((s) => s.status === "cancelled");
+                          const summaryLine = runningStep
+                            ? runningStep.label
+                            : hasFail
+                              ? isArChat
+                                ? "تعذّر إكمال إحدى الخطوات"
+                                : "A step encountered an issue"
+                              : hasCancel
+                                ? isArChat
+                                  ? "تم إيقاف التنفيذ"
+                                  : "Task stopped"
+                                : isArChat
+                                  ? `اكتمل التنفيذ (${steps.length} خطوات) · عرض الملخص`
+                                  : isFrChat
+                                    ? `Terminé (${steps.length} étapes) · Voir le résumé`
+                                    : `Completed (${steps.length} steps) · View summary`;
+                          return (
                             <button
                               type="button"
-                              className="yf-progress-toggle"
-                              aria-expanded={Boolean(expandedSteps[msg.id])}
-                              onClick={() =>
-                                setExpandedSteps((prev) => ({
-                                  ...prev,
-                                  [msg.id]: !prev[msg.id],
-                                }))
-                              }
+                              className="yf-kimi-step-trigger"
+                              onClick={() => {
+                                setExpandedSummaryStep({});
+                                setSummarySheet({
+                                  messageId: msg.id,
+                                  title: isArChat
+                                    ? "ملخص الخطوات"
+                                    : isFrChat
+                                      ? "Résumé"
+                                      : "Summary",
+                                  steps,
+                                });
+                              }}
+                              data-testid="chat-progress-steps"
                             >
-                              <span className="yf-progress-summary">
-                                {msg.progressSteps.some((s) => s.status === "running") ? (
+                              <span className="yf-kimi-step-left">
+                                {runningStep ? (
                                   <span className="yf-thinking-dots" aria-hidden="true">
                                     <span />
                                     <span />
                                     <span />
                                   </span>
-                                ) : msg.progressSteps.some((s) => s.status === "failed") ? (
+                                ) : hasFail ? (
                                   <XCircle size={15} className="is-fail" aria-hidden="true" />
                                 ) : (
                                   <CheckCircle2 size={15} className="is-ok" aria-hidden="true" />
                                 )}
-                                <span>
-                                  {msg.progressSteps.find((s) => s.status === "running")?.label ??
-                                    (msg.progressSteps.some((s) => s.status === "failed")
-                                      ? isArChat
-                                        ? "تعذّر إكمال الخطوة"
-                                        : "Step failed"
-                                      : msg.progressSteps.some((s) => s.status === "cancelled")
-                                        ? isArChat
-                                          ? "تم إيقاف التنفيذ"
-                                          : "Execution stopped"
-                                        : isArChat
-                                          ? `اكتمل (${msg.progressSteps.length} خطوات)`
-                                          : `Completed (${msg.progressSteps.length} steps)`)}
-                                </span>
+                                <span className="yf-kimi-step-text">{summaryLine}</span>
                               </span>
-                              <ChevronDown
-                                size={15}
-                                className={expandedSteps[msg.id] ? "is-open" : ""}
-                                aria-hidden="true"
-                              />
+                              <ChevronRight size={15} className="yf-kimi-step-arrow" aria-hidden="true" />
                             </button>
-                            {expandedSteps[msg.id] && (
-                              <ol className="yf-progress-steps-list">
-                                {msg.progressSteps.map((step) => (
-                                  <li
-                                    key={step.id}
-                                    className={`yf-progress-step is-${step.status}`}
-                                  >
-                                    <span className="yf-step-dot" aria-hidden="true" />
-                                    <span className="yf-step-label">{step.label}</span>
-                                    <span className="yf-step-state">
-                                      {step.status === "running"
-                                        ? isArChat
-                                          ? "قيد التنفيذ"
-                                          : "Running"
-                                        : step.status === "completed"
-                                          ? isArChat
-                                            ? "اكتمل"
-                                            : "Done"
-                                          : step.status === "failed"
-                                            ? isArChat
-                                              ? "تعذّر"
-                                              : "Failed"
-                                            : step.status === "cancelled"
-                                              ? isArChat
-                                                ? "ملغى"
-                                                : "Cancelled"
-                                              : isArChat
-                                                ? "بانتظار"
-                                                : "Pending"}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ol>
-                            )}
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         {isStr && !msg.text ? (
                           <div
@@ -3187,89 +3207,78 @@ ${res.contentText.slice(0, 4500)}`,
                             {msg.generatedFiles &&
                               msg.generatedFiles.length > 0 && (
                                 <div
-                                  className="yf-gen-files-list"
+                                  className="yf-kimi-files-stack"
                                   data-testid="chat-generated-files"
                                 >
                                   {msg.generatedFiles.map((gf) => {
                                     const cached = genFileCache[gf.id];
-                                    const isTextual =
-                                      Boolean(gf.contentText) &&
-                                      !["pdf", "docx", "xlsx"].includes(gf.format);
                                     return (
                                       <div
                                         key={gf.id}
-                                        className="yf-gen-file-card"
+                                        className="yf-kimi-file-card"
                                         data-testid={`gen-file-card-${gf.id}`}
                                       >
-                                        <div className="yf-gen-file-head">
-                                          <span className="yf-gen-file-badge" dir="ltr">
-                                            {gf.format.toUpperCase()}
-                                          </span>
-                                          <div className="yf-gen-file-info">
-                                            <strong dir="auto">{gf.name}</strong>
-                                            <small dir="ltr">
-                                              {formatFileSize(gf.sizeBytes)} ·{" "}
-                                              {isArChat ? "جاهز للتحميل" : "Ready"}
-                                            </small>
-                                          </div>
+                                        <span className="yf-kimi-file-icon" aria-hidden="true">
+                                          <FileText size={20} />
+                                          <em dir="ltr">{gf.format.toUpperCase()}</em>
+                                        </span>
+                                        <div className="yf-kimi-file-meta">
+                                          <strong dir="auto">{gf.name}</strong>
+                                          <small>
+                                            {isArChat ? "معاينة" : isFrChat ? "Aperçu" : "Preview"} · {formatFileSize(gf.sizeBytes)}
+                                          </small>
                                         </div>
-                                        <div className="yf-gen-file-actions">
-                                          <button
-                                            type="button"
-                                            className="yf-gen-file-btn"
-                                            onClick={() =>
-                                              setPreviewAttachment({
-                                                id: gf.id,
-                                                kind: "file",
-                                                name: gf.name,
-                                                mimeType: gf.mimeType,
-                                                sizeBytes: gf.sizeBytes,
-                                                url: gf.url,
-                                                textPreview: gf.contentText,
-                                                localFile: cached?.file,
-                                                localObjectUrl: cached?.localUrl,
-                                              })
-                                            }
-                                          >
-                                            <Eye size={13} aria-hidden="true" />
-                                            <span>{isArChat ? "معاينة" : "Preview"}</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="yf-gen-file-btn is-gold"
-                                            onClick={() =>
-                                              void handleDownloadGeneratedFile(gf)
-                                            }
-                                          >
-                                            <Download size={13} aria-hidden="true" />
-                                            <span>{isArChat ? "تحميل" : "Download"}</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="yf-gen-file-btn"
-                                            onClick={() =>
-                                              void handleShareGeneratedFile(gf)
-                                            }
-                                          >
-                                            <Share2 size={13} aria-hidden="true" />
-                                            <span>{ui.share}</span>
-                                          </button>
-                                          {isTextual && gf.contentText && (
-                                            <button
-                                              type="button"
-                                              className="yf-gen-file-btn"
-                                              onClick={() =>
-                                                void copyText(gf.contentText!)
-                                              }
-                                            >
-                                              <Copy size={13} aria-hidden="true" />
-                                              <span>{ui.copy}</span>
-                                            </button>
-                                          )}
-                                        </div>
+                                        <button
+                                          type="button"
+                                          className="yf-kimi-pill-btn"
+                                          onClick={() =>
+                                            setPreviewAttachment({
+                                              id: gf.id,
+                                              kind: "file",
+                                              name: gf.name,
+                                              mimeType: gf.mimeType,
+                                              sizeBytes: gf.sizeBytes,
+                                              url: gf.url,
+                                              textPreview: gf.contentText,
+                                              localFile: cached?.file,
+                                              localObjectUrl: cached?.localUrl,
+                                            })
+                                          }
+                                        >
+                                          {isArChat ? "معاينة" : isFrChat ? "Aperçu" : "Preview"}
+                                        </button>
                                       </div>
                                     );
                                   })}
+                                  <div className="yf-kimi-file-card is-folder">
+                                    <span className="yf-kimi-file-icon" aria-hidden="true">
+                                      <FolderOpen size={21} />
+                                    </span>
+                                    <div className="yf-kimi-file-meta">
+                                      <strong>
+                                        {isArChat
+                                          ? "كل الملفات"
+                                          : isFrChat
+                                            ? "Tous les fichiers"
+                                            : "All files"}
+                                      </strong>
+                                      <small>
+                                        {isArChat
+                                          ? "معاينة وتنزيل جميع ملفات المحادثة"
+                                          : isFrChat
+                                            ? "Prévisualiser et télécharger"
+                                            : "Preview and download all"}
+                                      </small>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className="yf-kimi-pill-btn"
+                                      onClick={() => setAllFilesSheetOpen(true)}
+                                      data-testid="button-open-all-files"
+                                    >
+                                      {isArChat ? "فتح" : isFrChat ? "Ouvrir" : "Open"}
+                                    </button>
+                                  </div>
                                 </div>
                               )}
                             {msg.agentAction && (
@@ -3403,23 +3412,7 @@ ${res.contentText.slice(0, 4500)}`,
                                 </span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              className="chat-msg-action-btn"
-                              onClick={() => {
-                                setCreateFileErr("");
-                                setCreateFileTarget({
-                                  messageId: msg.id,
-                                  title: convTitle || (isArChat ? "ملف-YFactory" : "YFactory-File"),
-                                  content: msg.text,
-                                });
-                              }}
-                              aria-label={isArChat ? "إنشاء ملف من الإجابة" : "Create file from reply"}
-                              title={isArChat ? "إنشاء ملف من الإجابة" : "Create file from reply"}
-                              data-testid={`button-chat-create-file-${msg.id}`}
-                            >
-                              <FilePlus2 size={15} />
-                            </button>
+
                             <button
                               type="button"
                               className="chat-msg-action-btn"
@@ -3971,101 +3964,81 @@ ${res.contentText.slice(0, 4500)}`,
         </div>
       )}
 
-      {pickerOpen && (
-        <div
-          className="chat-modal-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setPickerOpen(false);
-          }}
-          data-testid="chat-model-picker-dialog"
-        >
-          <section
-            className="chat-model-sheet"
-            role="dialog"
-            aria-modal="true"
-            aria-label={ui.chooseModel}
+      <DraggableBottomSheet
+        open={pickerOpen}
+        title={ui.chooseModel}
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        testId="chat-model-picker-dialog"
+        onClose={() => setPickerOpen(false)}
+        footer={
+          <button
+            type="button"
+            className="chat-model-manage-btn"
+            onClick={() => {
+              setPickerOpen(false);
+              if (setupKey) onOpenModels(setupKey);
+              else onOpenSecrets();
+            }}
           >
-            <div className="chat-sheet-grabber" aria-hidden="true" />
-            <div className="chat-sheet-heading">
-              <h2>{ui.chooseModel}</h2>
-              <button
-                type="button"
-                className="chat-icon-button chat-sheet-close"
-                onClick={() => setPickerOpen(false)}
-                aria-label={t("chat:close")}
-              >
-                <X aria-hidden="true" />
-              </button>
+            <Layers size={15} aria-hidden="true" />
+            <span>{ui.manageKeys}</span>
+          </button>
+        }
+      >
+        <div className="chat-model-sheet-body">
+          {byProvider.length === 0 ? (
+            <div className="chat-model-sheet-empty">
+              <p>
+                {setupKey
+                  ? t("chat:noChatModels")
+                  : t("chat:missing_key")}
+              </p>
             </div>
-            <div className="chat-model-sheet-body">
-              {byProvider.length === 0 ? (
-                <div className="chat-model-sheet-empty">
-                  <p>
-                    {setupKey
-                      ? t("chat:noChatModels")
-                      : t("chat:missing_key")}
-                  </p>
+          ) : (
+            byProvider.map(([prov, entries]) => (
+              <div className="chat-model-provider-group" key={prov}>
+                <h3 className="chat-model-provider-title" dir="ltr">
+                  {entries[0]?.providerName ?? prov}
+                </h3>
+                <div className="chat-model-option-list">
+                  {entries.map((entry) => {
+                    const k = modelKey(entry);
+                    const on = k === selModelKey;
+                    return (
+                      <button
+                        type="button"
+                        key={k}
+                        className={`chat-model-option-row ${
+                          on ? "is-selected" : ""
+                        }`}
+                        onClick={() => handleModelSelect(entry)}
+                        role="radio"
+                        aria-checked={on}
+                      >
+                        <span
+                          className="chat-model-option-name"
+                          dir="ltr"
+                        >
+                          {entry.modelName}
+                        </span>
+                        <span
+                          className={`chat-model-radio ${
+                            on ? "is-selected" : ""
+                          }`}
+                          aria-hidden="true"
+                        >
+                          <span />
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              ) : (
-                byProvider.map(([prov, entries]) => (
-                  <div className="chat-model-provider-group" key={prov}>
-                    <h3 className="chat-model-provider-title" dir="ltr">
-                      {entries[0]?.providerName ?? prov}
-                    </h3>
-                    <div className="chat-model-option-list">
-                      {entries.map((entry) => {
-                        const k = modelKey(entry);
-                        const on = k === selModelKey;
-                        return (
-                          <button
-                            type="button"
-                            key={k}
-                            className={`chat-model-option-row ${
-                              on ? "is-selected" : ""
-                            }`}
-                            onClick={() => handleModelSelect(entry)}
-                            role="radio"
-                            aria-checked={on}
-                          >
-                            <span
-                              className="chat-model-option-name"
-                              dir="ltr"
-                            >
-                              {entry.modelName}
-                            </span>
-                            <span
-                              className={`chat-model-radio ${
-                                on ? "is-selected" : ""
-                              }`}
-                              aria-hidden="true"
-                            >
-                              <span />
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-            <div className="chat-model-sheet-footer">
-              <button
-                type="button"
-                className="chat-model-manage-btn"
-                onClick={() => {
-                  setPickerOpen(false);
-                  if (setupKey) onOpenModels(setupKey);
-                  else onOpenSecrets();
-                }}
-              >
-                <Layers size={15} aria-hidden="true" />
-                <span>{ui.manageKeys}</span>
-              </button>
-            </div>
-          </section>
+              </div>
+            ))
+          )}
         </div>
-      )}
+      </DraggableBottomSheet>
 
       {menu && (
         <div
@@ -4545,64 +4518,29 @@ ${res.contentText.slice(0, 4500)}`,
         </div>
       )}
 
-      {sheetOpen && (
-        <div
-          className="yf-add-sheet-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSheetOpen(false);
-          }}
-          data-testid="chat-add-backdrop"
-        >
-          <section
-            className="yf-add-sheet"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="chat-sheet-title"
-            dir={isRtl ? "rtl" : "ltr"}
-            ref={sheetRef}
-            onTouchStart={(e) => {
-              sheetTouchStartYRef.current = e.touches[0]?.clientY ?? null;
-            }}
-            onTouchEnd={(e) => {
-              const startY = sheetTouchStartYRef.current;
-              const endY = e.changedTouches[0]?.clientY ?? null;
-              sheetTouchStartYRef.current = null;
-              if (startY !== null && endY !== null && endY - startY > 70) {
-                setSheetOpen(false);
-              }
-            }}
-            data-testid="chat-add-sheet"
-          >
-            <div className="yf-add-sheet-grabber" aria-hidden="true" />
-            <div className="yf-add-sheet-head">
-              <h2 id="chat-sheet-title">{t("chat:addToConversation")}</h2>
-              <button
-                type="button"
-                className="yf-link-action-close"
-                onClick={() => setSheetOpen(false)}
-                aria-label={t("chat:close")}
-                data-testid="button-chat-close-sheet"
-              >
-                <X size={17} aria-hidden="true" />
-              </button>
-            </div>
-            <div className="yf-add-sheet-grid">
-              {addSheetOptions.map(({ key, icon }) => (
-                <button
-                  type="button"
-                  className="yf-add-sheet-tile"
-                  key={key}
-                  onClick={() => triggerSheetOption(key)}
-                  data-testid={`button-chat-option-${key}`}
-                >
-                  <span className="yf-add-sheet-icon">{icon}</span>
-                  <span className="yf-add-sheet-label">{optionLabel(key)}</span>
-                </button>
-              ))}
-            </div>
-          </section>
+      <DraggableBottomSheet
+        open={sheetOpen}
+        title={t("chat:addToConversation")}
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        testId="chat-add-sheet"
+        onClose={() => setSheetOpen(false)}
+      >
+        <div className="yf-add-sheet-grid" ref={sheetRef}>
+          {addSheetOptions.map(({ key, icon }) => (
+            <button
+              type="button"
+              className="yf-add-sheet-tile"
+              key={key}
+              onClick={() => triggerSheetOption(key)}
+              data-testid={`button-chat-option-${key}`}
+            >
+              <span className="yf-add-sheet-icon">{icon}</span>
+              <span className="yf-add-sheet-label">{optionLabel(key)}</span>
+            </button>
+          ))}
         </div>
-      )}
+      </DraggableBottomSheet>
 
       {linkModalOpen && (
         <div
@@ -4660,160 +4598,250 @@ ${res.contentText.slice(0, 4500)}`,
         </div>
       )}
 
-      {createFileTarget && (
-        <div
-          className="chat-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !createFileBusy) {
-              setCreateFileTarget(null);
-            }
-          }}
-          data-testid="chat-create-file-modal"
-        >
-          <section className="yf-sources-sheet" dir={isRtl ? "rtl" : "ltr"}>
-            <div className="yf-sources-head">
-              <span className="yf-sources-title">
-                <FilePlus2 size={17} aria-hidden="true" />
-                <h2>
-                  {isArChat
-                    ? "إنشاء ملف حقيقي من الإجابة"
-                    : "Create real file from reply"}
-                </h2>
-              </span>
-              <button
-                type="button"
-                className="yf-link-action-close"
-                disabled={Boolean(createFileBusy)}
-                onClick={() => setCreateFileTarget(null)}
-                aria-label={ui.cancel}
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-            <input
-              type="text"
-              inputMode="text"
-              className="chat-dialog-input"
-              dir="auto"
-              disabled={Boolean(createFileBusy)}
-              value={createFileTarget.title}
-              onChange={(e) =>
-                setCreateFileTarget((cur) =>
-                  cur ? { ...cur, title: e.target.value } : null,
-                )
-              }
-              placeholder={isArChat ? "اسم الملف..." : "File name..."}
-            />
-            {createFileBusy && (
-              <div className="yf-thinking-pill" role="status">
-                <span className="yf-thinking-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span>
-                  {isArChat
-                    ? `جارٍ إنشاء ورفع الملف (${createFileBusy.format.toUpperCase()}) · ${createFileBusy.progress}%`
-                    : `Building & saving ${createFileBusy.format.toUpperCase()} · ${createFileBusy.progress}%`}
-                </span>
-              </div>
-            )}
-            {createFileErr && (
-              <p className="chat-failure-message" role="alert">
-                {createFileErr}
-              </p>
-            )}
-            <div className="yf-format-grid">
-              {GENERATED_FILE_FORMATS.map((fmt) => (
-                <button
-                  key={fmt.format}
-                  type="button"
-                  className="yf-format-btn"
-                  disabled={Boolean(createFileBusy)}
-                  onClick={() => void handleGenerateRealFile(fmt.format)}
-                  data-testid={`button-create-fmt-${fmt.format}`}
+      {/* Kimi/Claude-Style Execution Summary Draggable Bottom Sheet */}
+      <DraggableBottomSheet
+        open={summarySheet !== null}
+        title={summarySheet?.title ?? (isArChat ? "ملخص الخطوات" : "Summary")}
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        initialHeight="tall"
+        testId="chat-summary-sheet"
+        onClose={() => setSummarySheet(null)}
+      >
+        {summarySheet && (
+          <div className="yf-kimi-summary-timeline">
+            {summarySheet.steps.map((step) => {
+              const isOpen = Boolean(expandedSummaryStep[step.id]);
+              const stepIcon =
+                step.kind === "file" ? (
+                  <FileText size={16} aria-hidden="true" />
+                ) : step.kind === "tool" ? (
+                  <Wrench size={16} aria-hidden="true" />
+                ) : step.kind === "search" ? (
+                  <Search size={16} aria-hidden="true" />
+                ) : step.kind === "build" ? (
+                  <Terminal size={16} aria-hidden="true" />
+                ) : step.kind === "review" ? (
+                  <CheckCircle2 size={16} aria-hidden="true" />
+                ) : (
+                  <Lightbulb size={16} aria-hidden="true" />
+                );
+              const statusLabel =
+                step.status === "running"
+                  ? isArChat
+                    ? "قيد التنفيذ"
+                    : "Running"
+                  : step.status === "completed"
+                    ? isArChat
+                      ? "اكتمل"
+                      : "Done"
+                    : step.status === "failed"
+                      ? isArChat
+                        ? "تعذّر"
+                        : "Failed"
+                      : step.status === "cancelled"
+                        ? isArChat
+                          ? "ملغى"
+                          : "Cancelled"
+                        : isArChat
+                          ? "بانتظار"
+                          : "Pending";
+              return (
+                <div
+                  key={step.id}
+                  className={`yf-kimi-timeline-row is-${step.status}`}
                 >
-                  <strong dir="ltr">.{fmt.format.toUpperCase()}</strong>
-                  <span>{isArChat ? fmt.labelAr : fmt.labelEn}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        </div>
-      )}
+                  <button
+                    type="button"
+                    className="yf-kimi-timeline-head"
+                    aria-expanded={isOpen}
+                    onClick={() =>
+                      setExpandedSummaryStep((prev) => ({
+                        ...prev,
+                        [step.id]: !prev[step.id],
+                      }))
+                    }
+                  >
+                    <span className="yf-kimi-timeline-icon">{stepIcon}</span>
+                    <span className="yf-kimi-timeline-label">{step.label}</span>
+                    <span className={`yf-kimi-timeline-badge is-${step.status}`}>
+                      {statusLabel}
+                    </span>
+                    {step.detail && (
+                      <ChevronDown
+                        size={14}
+                        className={isOpen ? "is-open" : ""}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                  {isOpen && step.detail && (
+                    <div className="yf-kimi-timeline-detail" dir="auto">
+                      {step.detail}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </DraggableBottomSheet>
 
-      {sourcesSheet && (
-        <div
-          className="chat-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={isArChat ? "المصادر والروابط" : "Sources & Links"}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSourcesSheet(null);
-          }}
-          data-testid="chat-sources-sheet"
-        >
-          <section
-            className="yf-sources-sheet"
-            dir={isRtl ? "rtl" : "ltr"}
-          >
-            <div className="yf-sources-head">
-              <span className="yf-sources-title">
-                <Link2 size={16} aria-hidden="true" />
-                <h2>
-                  {isArChat
-                    ? `المصادر والروابط (${sourcesSheet.sources.length})`
-                    : isFrChat
-                      ? `Sources et liens (${sourcesSheet.sources.length})`
-                      : `Sources & Links (${sourcesSheet.sources.length})`}
-                </h2>
-              </span>
-              <button
-                type="button"
-                className="yf-link-action-close"
-                onClick={() => setSourcesSheet(null)}
-                aria-label={ui.cancel}
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-            <div className="yf-sources-list">
-              {sourcesSheet.sources.map((src, sIdx) => (
-                <div className="yf-source-row" key={`${src.url}-${sIdx}`}>
-                  <div className="yf-source-meta">
-                    <strong dir="auto">{src.title}</strong>
-                    <span dir="ltr">{src.url}</span>
+      {/* Kimi-Style "All Files / كل الملفات" Draggable Bottom Sheet */}
+      <DraggableBottomSheet
+        open={allFilesSheetOpen}
+        title={isArChat ? "كل ملفات المحادثة" : isFrChat ? "Tous les fichiers" : "All Conversation Files"}
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        testId="chat-all-files-sheet"
+        onClose={() => setAllFilesSheetOpen(false)}
+      >
+        {(() => {
+          const allGenFiles = messages.flatMap((m) => m.generatedFiles ?? []);
+          const allAttFiles = messages.flatMap((m) =>
+            (m.attachments ?? []).filter((a) => a.kind !== "story"),
+          );
+          if (allGenFiles.length === 0 && allAttFiles.length === 0) {
+            return (
+              <p className="yf-all-files-empty">
+                {isArChat ? "لا توجد ملفات في هذه المحادثة بعد." : "No files in this conversation yet."}
+              </p>
+            );
+          }
+          return (
+            <div className="yf-all-files-list">
+              {allGenFiles.map((gf) => {
+                const cached = genFileCache[gf.id];
+                return (
+                  <div key={gf.id} className="yf-all-file-row">
+                    <div className="yf-kimi-file-meta">
+                      <strong dir="auto">{gf.name}</strong>
+                      <small dir="ltr">
+                        {gf.format.toUpperCase()} · {formatFileSize(gf.sizeBytes)}
+                      </small>
+                    </div>
+                    <div className="yf-all-file-btns">
+                      <button
+                        type="button"
+                        className="yf-kimi-pill-btn"
+                        onClick={() => {
+                          setAllFilesSheetOpen(false);
+                          setPreviewAttachment({
+                            id: gf.id,
+                            kind: "file",
+                            name: gf.name,
+                            mimeType: gf.mimeType,
+                            sizeBytes: gf.sizeBytes,
+                            url: gf.url,
+                            textPreview: gf.contentText,
+                            localFile: cached?.file,
+                            localObjectUrl: cached?.localUrl,
+                          });
+                        }}
+                      >
+                        <Eye size={13} aria-hidden="true" />
+                        <span>{isArChat ? "معاينة" : "Preview"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="yf-kimi-pill-btn is-gold"
+                        onClick={() => void handleDownloadGeneratedFile(gf)}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        <span>{isArChat ? "تحميل" : "Download"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="yf-kimi-pill-btn"
+                        onClick={() => void handleShareGeneratedFile(gf)}
+                        aria-label={ui.share}
+                      >
+                        <Share2 size={13} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="yf-source-actions">
+                );
+              })}
+              {allAttFiles.map((att, idx) => (
+                <div key={`${att.id || att.name}-${idx}`} className="yf-all-file-row">
+                  <div className="yf-kimi-file-meta">
+                    <strong dir="auto">{att.name}</strong>
+                    <small dir="ltr">
+                      {att.kind.toUpperCase()}
+                      {att.sizeBytes ? ` · ${formatFileSize(att.sizeBytes)}` : ""}
+                    </small>
+                  </div>
+                  <div className="yf-all-file-btns">
                     <button
                       type="button"
-                      className="yf-link-action-btn is-primary"
+                      className="yf-kimi-pill-btn"
                       onClick={() => {
-                        if (isSafeExternalUrl(src.url)) {
-                          window.open(src.url, "_blank", "noopener,noreferrer");
-                        }
+                        setAllFilesSheetOpen(false);
+                        setPreviewAttachment(att);
                       }}
                     >
-                      <ExternalLink size={14} aria-hidden="true" />
-                      <span>{isArChat ? "فتح" : "Open"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="yf-link-action-btn"
-                      onClick={() => void copyText(src.url)}
-                    >
-                      <Copy size={14} aria-hidden="true" />
-                      <span>{ui.copy}</span>
+                      <Eye size={13} aria-hidden="true" />
+                      <span>{isArChat ? "معاينة" : "Preview"}</span>
                     </button>
                   </div>
                 </div>
               ))}
             </div>
-          </section>
-        </div>
-      )}
+          );
+        })()}
+      </DraggableBottomSheet>
+
+      <DraggableBottomSheet
+        open={sourcesSheet !== null}
+        title={
+          sourcesSheet
+            ? isArChat
+              ? `المصادر والروابط (${sourcesSheet.sources.length})`
+              : isFrChat
+                ? `Sources et liens (${sourcesSheet.sources.length})`
+                : `Sources & Links (${sourcesSheet.sources.length})`
+            : ""
+        }
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        testId="chat-sources-sheet"
+        onClose={() => setSourcesSheet(null)}
+      >
+        {sourcesSheet && (
+          <div className="yf-sources-list">
+            {sourcesSheet.sources.map((src, sIdx) => (
+              <div className="yf-source-row" key={`${src.url}-${sIdx}`}>
+                <div className="yf-source-meta">
+                  <strong dir="auto">{src.title}</strong>
+                  <span dir="ltr">{src.url}</span>
+                </div>
+                <div className="yf-source-actions">
+                  <button
+                    type="button"
+                    className="yf-link-action-btn is-primary"
+                    onClick={() => {
+                      if (isSafeExternalUrl(src.url)) {
+                        window.open(src.url, "_blank", "noopener,noreferrer");
+                      }
+                    }}
+                  >
+                    <ExternalLink size={14} aria-hidden="true" />
+                    <span>{isArChat ? "فتح" : "Open"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="yf-link-action-btn"
+                    onClick={() => void copyText(src.url)}
+                  >
+                    <Copy size={14} aria-hidden="true" />
+                    <span>{ui.copy}</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </DraggableBottomSheet>
 
       <AgentTaskDrawer
         open={tasksDrawerOpen}
@@ -4860,7 +4888,7 @@ ${res.contentText.slice(0, 4500)}`,
           }
         }}
       />
-      <FloatingDragHandle locale={locale} />
+
       {!onOpenConnectors && (
         <ConnectorsHubModal
           open={localConnectorsOpen}
