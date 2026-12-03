@@ -4,6 +4,8 @@ import {
   getDefaultProviderKeySecret,
   listProviderVaultKeys,
   listVaultKeys,
+  parseCloudflareCredential,
+  parseCloudinaryCredential,
   recordChatVaultKeyFailure,
   type VaultKeyMetadata,
 } from "./apiKeyVault";
@@ -197,6 +199,204 @@ async function measureAuthenticatedApiCall(
   endpointUrl: string | null;
   error?: string;
 }> {
+  if (providerId === "cloudinary") {
+    const parsed = parseCloudinaryCredential(apiKey);
+    if (!parsed) {
+      return {
+        supported: true,
+        ok: false,
+        httpStatus: 400,
+        responseTimeMs: 1,
+        endpointUrl: "https://api.cloudinary.com/v1_1",
+        error: "Invalid Cloudinary format. Use cloudinary://api_key:api_secret@cloud_name",
+      };
+    }
+    const url = `https://api.cloudinary.com/v1_1/${encodeURIComponent(parsed.cloudName)}/usage`;
+    const basic = Buffer.from(`${parsed.apiKey}:${parsed.apiSecret}`).toString("base64");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const started = performance.now();
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: { Authorization: `Basic ${basic}`, Accept: "application/json" },
+        signal: controller.signal,
+      });
+      const elapsed = Math.max(1, Math.round(performance.now() - started));
+      return {
+        supported: true,
+        ok: resp.ok,
+        httpStatus: resp.status,
+        responseTimeMs: elapsed,
+        endpointUrl: url,
+        ...(resp.ok
+          ? {}
+          : {
+              error:
+                resp.status === 401 || resp.status === 403
+                  ? "Cloudinary rejected API Key / API Secret."
+                  : `Cloudinary API returned HTTP ${resp.status}.`,
+            }),
+      };
+    } catch {
+      return {
+        supported: true,
+        ok: false,
+        httpStatus: null,
+        responseTimeMs: null,
+        endpointUrl: url,
+        error: "Failed to reach Cloudinary API.",
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (providerId === "cloudflare") {
+    const parsed = parseCloudflareCredential(apiKey);
+    if (!parsed) {
+      return {
+        supported: true,
+        ok: false,
+        httpStatus: 400,
+        responseTimeMs: 1,
+        endpointUrl: "https://api.cloudflare.com/client/v4/user/tokens/verify",
+        error: "Invalid Cloudflare format. Use account_id:api_token",
+      };
+    }
+    const url = "https://api.cloudflare.com/client/v4/user/tokens/verify";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const started = performance.now();
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${parsed.apiToken}`,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      });
+      const elapsed = Math.max(1, Math.round(performance.now() - started));
+      const payload = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+      const ok = resp.ok && payload?.success !== false;
+      return {
+        supported: true,
+        ok,
+        httpStatus: resp.status,
+        responseTimeMs: elapsed,
+        endpointUrl: url,
+        ...(ok
+          ? {}
+          : {
+              error:
+                resp.status === 401 || resp.status === 403
+                  ? "Cloudflare rejected this API Token."
+                  : `Cloudflare API returned HTTP ${resp.status}.`,
+            }),
+      };
+    } catch {
+      return {
+        supported: true,
+        ok: false,
+        httpStatus: null,
+        responseTimeMs: null,
+        endpointUrl: url,
+        error: "Failed to reach Cloudflare API.",
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (providerId === "agnes") {
+    const url = "https://apihub.agnes-ai.com/v1/models";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const started = performance.now();
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      });
+      const elapsed = Math.max(1, Math.round(performance.now() - started));
+      if (resp.ok) {
+        return {
+          supported: true,
+          ok: true,
+          httpStatus: resp.status,
+          responseTimeMs: elapsed,
+          endpointUrl: url,
+        };
+      }
+      if (resp.status === 401 || resp.status === 403) {
+        return {
+          supported: true,
+          ok: false,
+          httpStatus: resp.status,
+          responseTimeMs: elapsed,
+          endpointUrl: url,
+          error: "Agnes AI rejected this API key.",
+        };
+      }
+      if (resp.status === 404 || resp.status === 405) {
+        const genUrl = "https://apihub.agnes-ai.com/v1/images/generations";
+        const genResp = await fetch(genUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ model: "agnes-image", prompt: "" }),
+          signal: controller.signal,
+        });
+        const genElapsed = Math.max(1, Math.round(performance.now() - started));
+        const authValid = genResp.status !== 401 && genResp.status !== 403 && genResp.status < 500;
+        return {
+          supported: true,
+          ok: authValid,
+          httpStatus: genResp.status,
+          responseTimeMs: genElapsed,
+          endpointUrl: genUrl,
+          ...(authValid
+            ? {}
+            : {
+                error:
+                  genResp.status === 401 || genResp.status === 403
+                    ? "Agnes AI rejected this API key."
+                    : `Agnes AI returned HTTP ${genResp.status}.`,
+              }),
+        };
+      }
+      return {
+        supported: true,
+        ok: false,
+        httpStatus: resp.status,
+        responseTimeMs: elapsed,
+        endpointUrl: url,
+        error:
+          resp.status === 429
+            ? "Rate limited by Agnes AI (HTTP 429)."
+            : `Agnes AI returned HTTP ${resp.status}.`,
+      };
+    } catch {
+      return {
+        supported: true,
+        ok: false,
+        httpStatus: null,
+        responseTimeMs: null,
+        endpointUrl: url,
+        error: "Failed to reach Agnes AI API.",
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   const probe = AUTH_PROBE_ENDPOINTS[providerId];
   if (!probe) {
     return {

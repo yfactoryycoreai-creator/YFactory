@@ -5,10 +5,13 @@ import {
   createProviderVaultKey,
   deleteProviderVaultKey,
   getDefaultProviderKeySecret,
+  getEnvMigrationSummary,
   getProviderKeyLimit,
+  importEnvSecretsToUserVault,
   isValidVaultModelId,
   listProviderVaultKeys,
   listVaultKeys,
+  parseCloudflareCredential,
   ProviderKeyLimitError,
   removeProviderKeyModel,
   renameVaultKey,
@@ -72,6 +75,7 @@ const OPENAI_STYLE_MODELS_URLS: Record<string, string> = {
   "01-ai": "https://api.01.ai/v1/models",
   "z-ai": "https://open.bigmodel.cn/api/paas/v4/models",
   "zhipu-ai": "https://open.bigmodel.cn/api/paas/v4/models",
+  agnes: "https://apihub.agnes-ai.com/v1/models",
 };
 
 function isZeroPrice(val: unknown): boolean {
@@ -177,6 +181,63 @@ async function fetchLiveModelsFromProvider(
       return { supported: true, models: items, httpStatus: resp.status };
     }
 
+    if (providerId === "cloudflare") {
+      const parsed = parseCloudflareCredential(apiKey);
+      if (!parsed) {
+        return {
+          supported: true,
+          models: [],
+          error: "Invalid Cloudflare format. Use account_id:api_token.",
+        };
+      }
+      const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(parsed.accountId)}/ai/models/search?per_page=100`;
+      const cfResp = await fetch(cfUrl, {
+        headers: {
+          Authorization: `Bearer ${parsed.apiToken}`,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      });
+      if (!cfResp.ok) {
+        return {
+          supported: true,
+          models: [],
+          httpStatus: cfResp.status,
+          error:
+            cfResp.status === 401 || cfResp.status === 403
+              ? "API token rejected by Cloudflare Workers AI."
+              : `Cloudflare returned HTTP ${cfResp.status}.`,
+        };
+      }
+      const cfData = (await cfResp.json().catch(() => ({}))) as {
+        result?: Array<{
+          name?: string;
+          description?: string;
+          task?: { name?: string };
+        }>;
+      };
+      const cfItems: LiveDiscoveredModel[] = [];
+      const seenCf = new Set<string>();
+      for (const m of cfData.result ?? []) {
+        const id = typeof m.name === "string" ? m.name.trim() : "";
+        if (!id || seenCf.has(id)) continue;
+        seenCf.add(id);
+        const shortLabel = id.split("/").pop() || id;
+        const taskLabel = m.task?.name ? ` (${m.task.name})` : "";
+        cfItems.push({
+          modelId: id,
+          modelName: `${shortLabel}${taskLabel}`,
+          pricingTier: "free",
+          source: "live_api",
+        });
+      }
+      return {
+        supported: true,
+        models: cfItems.slice(0, 200),
+        httpStatus: cfResp.status,
+      };
+    }
+
     const endpoint = OPENAI_STYLE_MODELS_URLS[providerId];
     if (!endpoint) {
       return { supported: false, models: [] };
@@ -190,6 +251,9 @@ async function fetchLiveModelsFromProvider(
       signal: controller.signal,
     });
     if (!resp.ok) {
+      if (providerId === "agnes" && (resp.status === 404 || resp.status === 405)) {
+        return { supported: false, models: [] };
+      }
       return {
         supported: true,
         models: [],
@@ -368,7 +432,13 @@ export function createProviderCenterRouter(): IRouter {
           keyCount: pKeys.length,
           connectionStatus,
           defaultKeyId: pKeys.find((k) => k.isDefault)?.id ?? pKeys[0]?.id ?? null,
-          modelNamesPreview: pModels.slice(0, 6).map((m) => m.modelName),
+          modelNamesPreview: [
+            ...new Set(
+              pModels
+                .slice(0, 12)
+                .flatMap((m) => [m.modelName, m.modelId]),
+            ),
+          ],
         };
       }).filter((provider) => {
         if (capability && !provider.capabilities.includes(capability)) {
@@ -759,6 +829,43 @@ export function createProviderCenterRouter(): IRouter {
         res.status(500).json({
           error: "Could not delete API key.",
           code: "key_delete_failed",
+        });
+      }
+    },
+  );
+
+  router.get(
+    "/provider-center/env-migration-status",
+    async (req, res): Promise<void> => {
+      res.set("Cache-Control", "no-store, private");
+      const uid = await authenticatedUid(req, res);
+      if (!uid) return;
+      try {
+        const summary = await getEnvMigrationSummary(uid);
+        res.json(summary);
+      } catch {
+        res.status(500).json({
+          error: "Could not inspect environment secrets status.",
+          code: "migration_status_failed",
+        });
+      }
+    },
+  );
+
+  router.post(
+    "/provider-center/migrate-env-secrets",
+    async (req, res): Promise<void> => {
+      res.set("Cache-Control", "no-store, private");
+      const uid = await authenticatedUid(req, res);
+      if (!uid) return;
+      try {
+        const result = await importEnvSecretsToUserVault(uid);
+        const summary = await getEnvMigrationSummary(uid);
+        res.json({ ...result, summary });
+      } catch {
+        res.status(500).json({
+          error: "Could not import environment secrets into your Vault.",
+          code: "migration_failed",
         });
       }
     },

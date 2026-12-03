@@ -270,10 +270,6 @@ router.post("/vault/keys", async (req, res): Promise<void> => {
       res.status(409).json({ error: "A secret with this name already exists.", code: "duplicate_secret_name" });
       return;
     }
-    if (existingKeys.length >= 100) {
-      res.status(409).json({ error: "The secret limit has been reached.", code: "secret_limit" });
-      return;
-    }
     const key = await dependencies.createKey(
       uid,
       secretProvider as ProviderKey,

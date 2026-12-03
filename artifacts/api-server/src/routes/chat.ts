@@ -2,6 +2,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import {
   clearChatVaultKeyFailure,
   getChatVaultEntry,
+  getUserChatFailoverKeys,
   listChatVaultKeys,
   recordChatVaultKeyFailure,
   type ChatVaultEntry,
@@ -53,6 +54,11 @@ type ChatDependencies = {
     status: number | null,
   ) => Promise<void>;
   clearFailure: (uid: string, provider: string, keyId: string) => Promise<void>;
+  getFailoverKeys: (
+    uid: string,
+    provider: string,
+    preferredKeyId: string,
+  ) => Promise<Array<{ id: string; value: string }>>;
   adapters: ChatAdapterRegistry;
 };
 
@@ -179,6 +185,7 @@ export function createChatRouter(
     getKey: getChatVaultEntry,
     recordFailure: recordChatVaultKeyFailure,
     clearFailure: clearChatVaultKeyFailure,
+    getFailoverKeys: overrides.getKey ? async () => [] : getUserChatFailoverKeys,
     adapters: CHAT_ADAPTERS,
     ...overrides,
   };
@@ -242,6 +249,7 @@ export function createChatRouter(
     input: ParsedChatRequest;
     key: ChatVaultEntry;
     adapter: string;
+    keysToTry: Array<{ id: string; value: string }>;
   } | null> => {
     const uid = await authenticatedUid(req, res);
     if (!uid) return null;
@@ -281,28 +289,38 @@ export function createChatRouter(
         .json({ code: "model_not_found" satisfies ChatFailureCode });
       return null;
     }
-    if (key.failed) {
-      res.status(401).json({ code: "auth_failed" satisfies ChatFailureCode });
+    const failoverKeys = await dependencies
+      .getFailoverKeys(uid, key.provider, key.id)
+      .catch(() => []);
+    const keysToTry =
+      failoverKeys.length > 0
+        ? failoverKeys
+        : key.failed || (key.cooldownUntil && key.cooldownUntil > Date.now())
+          ? []
+          : [{ id: key.id, value: key.value }];
+
+    if (keysToTry.length === 0) {
+      if (key.failed) {
+        res.status(401).json({ code: "auth_failed" satisfies ChatFailureCode });
+      } else {
+        res.status(429).json({ code: "rate_limited" satisfies ChatFailureCode });
+      }
       return null;
     }
-    if (key.cooldownUntil && key.cooldownUntil > Date.now()) {
-      res.status(429).json({ code: "rate_limited" satisfies ChatFailureCode });
-      return null;
-    }
-    return { uid, input, key, adapter };
+    return { uid, input, key, adapter, keysToTry };
   };
 
   router.post("/chat/completions", async (req, res): Promise<void> => {
     const target = await resolveValidatedChatTarget(req, res);
     if (!target) return;
-    const { uid, input, key, adapter } = target;
+    const { uid, input, key, adapter, keysToTry } = target;
 
     try {
       const reply = await completeWithRotation({
         provider: adapter as never,
         model: key.modelName,
         messages: input.messages,
-        keys: [{ id: key.id, value: key.value }],
+        keys: keysToTry,
         adapters: dependencies.adapters,
         onFailure: (keyId, status) =>
           dependencies.recordFailure(uid, key.provider, keyId, status),
@@ -319,7 +337,7 @@ export function createChatRouter(
   router.post("/chat/completions/stream", async (req, res): Promise<void> => {
     const target = await resolveValidatedChatTarget(req, res);
     if (!target) return;
-    const { uid, input, key, adapter } = target;
+    const { uid, input, key, adapter, keysToTry } = target;
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -345,7 +363,7 @@ export function createChatRouter(
         provider: adapter as never,
         model: key.modelName,
         messages: input.messages,
-        keys: [{ id: key.id, value: key.value }],
+        keys: keysToTry,
         adapters: dependencies.adapters,
         signal: abortController.signal,
         onChunk: (delta) => {
