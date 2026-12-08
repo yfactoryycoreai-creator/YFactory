@@ -190,9 +190,9 @@ const ConfirmActionDialog = forwardRef<
           aria-modal="true"
           data-testid="confirmation-sheet"
           onOpenAutoFocus={(event) => {
+            // Do not auto-focus text inputs so Android/iOS soft keyboards only open on explicit tap.
             event.preventDefault();
-            if (confirmationPhrase) phraseInputRef.current?.focus();
-            else cancelButtonRef.current?.focus();
+            cancelButtonRef.current?.focus();
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -221,6 +221,7 @@ const ConfirmActionDialog = forwardRef<
                 ref={phraseInputRef}
                 id={`confirmation-phrase-${id}`}
                 type="text"
+                inputMode="text"
                 autoComplete="off"
                 autoCapitalize="characters"
                 spellCheck={false}

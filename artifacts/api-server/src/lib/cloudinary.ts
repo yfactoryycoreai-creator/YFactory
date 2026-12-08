@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
-import { decryptVaultSecret, listProviderConfigs } from "./apiKeyVault";
-import { getFirebaseAdmin } from "./firebaseAdmin";
+import {
+  clearChatVaultKeyFailure,
+  listUserDecryptedProviderSecrets,
+  parseCloudinaryCredential,
+  recordChatVaultKeyFailure,
+  type ParsedCloudinaryCredential,
+} from "./apiKeyVault";
 
-type CloudinaryCredentials = {
-  cloudName: string;
-  apiKey: string;
-  apiSecret: string;
+type CloudinaryCredentialEntry = ParsedCloudinaryCredential & {
+  keyId: string;
+  providerId: string;
 };
 
 type CloudinaryUploadResult = {
@@ -15,47 +19,33 @@ type CloudinaryUploadResult = {
   format: string;
 };
 
-function parseCloudinaryUrl(raw: string | undefined): CloudinaryCredentials | null {
-  if (!raw?.trim()) return null;
-  try {
-    const url = new URL(raw.trim());
-    const cloudName = url.hostname;
-    const apiKey = decodeURIComponent(url.username);
-    const apiSecret = decodeURIComponent(url.password);
-    if (url.protocol !== "cloudinary:" || !cloudName || !apiKey || !apiSecret) {
-      return null;
-    }
-    return { cloudName, apiKey, apiSecret };
-  } catch {
-    return null;
-  }
-}
+export type DirectCloudinaryUploadSignature = {
+  uploadUrl: string;
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  signature: string;
+  folder: string;
+  publicId: string;
+  overwrite: "false";
+};
 
-async function credentialsForUser(uid: string): Promise<CloudinaryCredentials | null> {
-  const db = getFirebaseAdmin().db;
-  const storageProviders = (await listProviderConfigs(uid)).filter(
-    (provider) => provider.category === "storage" &&
-      provider.adapter === "cloudinary" && provider.enabled,
-  );
-  const keysByProvider = await Promise.all(storageProviders.map(async (provider) => ({
-    provider,
-    snapshot: await db.collection("users").doc(uid).collection("providerKeys")
-      .doc(provider.id).collection("keys").where("enabled", "==", true).get(),
-  })));
-  const latest = keysByProvider
-    .flatMap(({ provider, snapshot }) => snapshot.docs.map((document) => ({ provider, document })))
-    .sort((left, right) => {
-      const leftAt = left.document.data().createdAt?.toMillis?.() ?? 0;
-      const rightAt = right.document.data().createdAt?.toMillis?.() ?? 0;
-      return rightAt - leftAt;
-    })[0];
-  if (latest) {
-    const credentials = parseCloudinaryUrl(decryptVaultSecret(latest.document.data()));
-    if (!credentials) throw new Error("The enabled Cloudinary vault key has an invalid format.");
-    return credentials;
+async function listUserCloudinaryCredentials(
+  uid: string,
+): Promise<CloudinaryCredentialEntry[]> {
+  const entries = await listUserDecryptedProviderSecrets(uid, ["cloudinary"]);
+  const parsed: CloudinaryCredentialEntry[] = [];
+  for (const entry of entries) {
+    const cred = parseCloudinaryCredential(entry.value);
+    if (cred) {
+      parsed.push({
+        ...cred,
+        keyId: entry.id,
+        providerId: entry.provider,
+      });
+    }
   }
-  const defaultProvider = storageProviders.find((provider) => provider.id === "cloudinary");
-  return defaultProvider ? parseCloudinaryUrl(process.env.CLOUDINARY_URL) : null;
+  return parsed;
 }
 
 function signParameters(
@@ -78,7 +68,38 @@ export function cloudinaryWebpUrl(url: string): string {
 }
 
 export async function hasCloudinaryCredentials(uid: string): Promise<boolean> {
-  return Boolean(await credentialsForUser(uid));
+  const creds = await listUserCloudinaryCredentials(uid);
+  return creds.length > 0;
+}
+
+/**
+ * Generates a short-lived signed upload payload so the browser can upload
+ * image bytes DIRECTLY to Cloudinary without routing heavy files through Replit
+ * and without ever exposing the user's Cloudinary API Secret to the frontend.
+ */
+export async function createDirectCloudinaryUploadSignature(
+  uid: string,
+  folder: string,
+  publicId: string,
+): Promise<DirectCloudinaryUploadSignature | null> {
+  const creds = await listUserCloudinaryCredentials(uid);
+  const chosen = creds[0];
+  if (!chosen) return null;
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signedParams = { folder, overwrite: false, public_id: publicId, timestamp };
+  const signature = signParameters(signedParams, chosen.apiSecret);
+
+  return {
+    uploadUrl: `https://api.cloudinary.com/v1_1/${encodeURIComponent(chosen.cloudName)}/image/upload`,
+    cloudName: chosen.cloudName,
+    apiKey: chosen.apiKey,
+    timestamp,
+    signature,
+    folder,
+    publicId,
+    overwrite: "false",
+  };
 }
 
 export async function uploadStoryImage(
@@ -88,58 +109,84 @@ export async function uploadStoryImage(
   bytes: Buffer,
   mimeType: string,
 ): Promise<CloudinaryUploadResult | null> {
-  const credentials = await credentialsForUser(uid);
-  if (!credentials) return null;
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signed = { folder, overwrite: false, public_id: publicId, timestamp };
-  const form = new FormData();
-  form.set("file", new Blob([new Uint8Array(bytes)], { type: mimeType }));
-  form.set("api_key", credentials.apiKey);
-  form.set("folder", folder);
-  form.set("public_id", publicId);
-  form.set("overwrite", "false");
-  form.set("timestamp", String(timestamp));
-  form.set("signature", signParameters(signed, credentials.apiSecret));
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(credentials.cloudName)}/image/upload`,
-    { method: "POST", body: form, signal: AbortSignal.timeout(40_000) },
-  );
-  const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok || !payload || typeof payload !== "object") {
-    throw new Error(`Cloudinary upload failed (HTTP ${response.status}).`);
+  const creds = await listUserCloudinaryCredentials(uid);
+  if (creds.length === 0) return null;
+
+  let lastError: Error | null = null;
+  for (const credentials of creds) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signed = { folder, overwrite: false, public_id: publicId, timestamp };
+    const form = new FormData();
+    form.set("file", new Blob([new Uint8Array(bytes)], { type: mimeType }));
+    form.set("api_key", credentials.apiKey);
+    form.set("folder", folder);
+    form.set("public_id", publicId);
+    form.set("overwrite", "false");
+    form.set("timestamp", String(timestamp));
+    form.set("signature", signParameters(signed, credentials.apiSecret));
+
+    try {
+      const response = await fetch(
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(credentials.cloudName)}/image/upload`,
+        { method: "POST", body: form, signal: AbortSignal.timeout(40_000) },
+      );
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok || !payload || typeof payload !== "object") {
+        if (response.status === 401 || response.status === 403 || response.status === 429) {
+          await recordChatVaultKeyFailure(uid, credentials.providerId, credentials.keyId, response.status).catch(() => undefined);
+        }
+        lastError = new Error(`Cloudinary upload failed (HTTP ${response.status}).`);
+        continue;
+      }
+      const record = payload as Record<string, unknown>;
+      if (typeof record.secure_url !== "string" || typeof record.public_id !== "string") {
+        lastError = new Error("Cloudinary returned an incomplete upload result.");
+        continue;
+      }
+      await clearChatVaultKeyFailure(uid, credentials.providerId, credentials.keyId).catch(() => undefined);
+      return {
+        secureUrl: record.secure_url,
+        publicId: record.public_id,
+        bytes: typeof record.bytes === "number" ? record.bytes : bytes.length,
+        format: typeof record.format === "string" ? record.format : "image",
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error("Cloudinary upload failed.");
+    }
   }
-  const record = payload as Record<string, unknown>;
-  if (typeof record.secure_url !== "string" || typeof record.public_id !== "string") {
-    throw new Error("Cloudinary returned an incomplete upload result.");
-  }
-  return {
-    secureUrl: record.secure_url,
-    publicId: record.public_id,
-    bytes: typeof record.bytes === "number" ? record.bytes : bytes.length,
-    format: typeof record.format === "string" ? record.format : "image",
-  };
+
+  throw lastError ?? new Error("Cloudinary upload failed.");
 }
 
 export async function deleteCloudinaryImage(
   uid: string,
   publicId: string,
 ): Promise<void> {
-  const credentials = await credentialsForUser(uid);
-  if (!credentials) return;
-  const timestamp = Math.floor(Date.now() / 1000);
-  const params = { public_id: publicId, timestamp };
-  const form = new FormData();
-  form.set("public_id", publicId);
-  form.set("timestamp", String(timestamp));
-  form.set("api_key", credentials.apiKey);
-  form.set("signature", signParameters(params, credentials.apiSecret));
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(credentials.cloudName)}/image/destroy`,
-    { method: "POST", body: form, signal: AbortSignal.timeout(20_000) },
-  );
-  if (!response.ok) {
-    throw new Error(`Cloudinary delete failed (HTTP ${response.status}).`);
+  const creds = await listUserCloudinaryCredentials(uid);
+  if (creds.length === 0) return;
+
+  let lastError: Error | null = null;
+  for (const credentials of creds) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const params = { public_id: publicId, timestamp };
+    const form = new FormData();
+    form.set("public_id", publicId);
+    form.set("timestamp", String(timestamp));
+    form.set("api_key", credentials.apiKey);
+    form.set("signature", signParameters(params, credentials.apiSecret));
+
+    try {
+      const response = await fetch(
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(credentials.cloudName)}/image/destroy`,
+        { method: "POST", body: form, signal: AbortSignal.timeout(20_000) },
+      );
+      if (response.ok) return;
+      lastError = new Error(`Cloudinary delete failed (HTTP ${response.status}).`);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error("Cloudinary delete failed.");
+    }
   }
+  if (lastError) throw lastError;
 }
 
 export async function getCloudinaryUsage(uid: string): Promise<{
@@ -147,7 +194,8 @@ export async function getCloudinaryUsage(uid: string): Promise<{
   usedBytes: number | null;
   limitBytes: number | null;
 }> {
-  const credentials = await credentialsForUser(uid);
+  const creds = await listUserCloudinaryCredentials(uid);
+  const credentials = creds[0];
   if (!credentials) return { configured: false, usedBytes: null, limitBytes: null };
   const basic = Buffer.from(`${credentials.apiKey}:${credentials.apiSecret}`).toString("base64");
   const response = await fetch(

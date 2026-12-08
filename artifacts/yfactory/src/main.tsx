@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client';
 
 import './i18n';
 import '@/locales';
-import { applyAppTheme, readAppTheme } from '@/lib/appPreferences';
+import { hydrateAllAppPreferences } from '@/lib/appPreferences';
 import { initLanguageDirectionSync } from '@/lib/languages';
 import App from './App';
 import { ErrorBoundary } from '@/components/error-boundary';
@@ -10,7 +10,7 @@ import { ErrorBoundary } from '@/components/error-boundary';
 import './index.css';
 import './theme.css';
 
-applyAppTheme(readAppTheme());
+hydrateAllAppPreferences();
 initLanguageDirectionSync();
 
 createRoot(document.getElementById('root')!, {

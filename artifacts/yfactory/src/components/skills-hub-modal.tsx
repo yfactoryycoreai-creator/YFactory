@@ -18,6 +18,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import {
   buildSkillsSystemDirective,
@@ -715,19 +716,18 @@ export default function SkillsHubModal({
   }
 
   return (
-    <div
-      className="ysh-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={ui.title}
+    <DraggableBottomSheet
+      open={open}
+      title={ui.title}
       dir={isRtl ? "rtl" : "ltr"}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="skills-hub-modal"
+      locale={locale}
+      hideHeader
+      initialHeight="tall"
+      testId="skills-hub-modal"
+      onClose={onClose}
     >
       {panelContent}
-    </div>
+    </DraggableBottomSheet>
   );
 }
 

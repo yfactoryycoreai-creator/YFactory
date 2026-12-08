@@ -7,7 +7,8 @@ export type ProviderCapability =
   | "video_generation"
   | "image_to_video"
   | "audio"
-  | "embeddings";
+  | "embeddings"
+  | "storage";
 
 export type ProviderRole =
   | "first_party_api"
@@ -67,7 +68,7 @@ export type ProviderSummaryItem = {
   role: ProviderRole;
   capabilities: ProviderCapability[];
   accessTypes: ModelAccessType[];
-  maxKeys: number;
+  maxKeys: number | null;
   chatAdapterReady: boolean;
   officialLinks: ProviderOfficialLinks;
   connectionDetails: ProviderConnectionDetails;
@@ -88,7 +89,7 @@ export type ProviderModelItem = {
   apiHosts: string[];
   modelName: string;
   modelId: string;
-  category: "text_chat" | "image_generation" | "video_generation";
+  category: "text_chat" | "image_generation" | "video_generation" | "media_storage";
   capabilities: ProviderCapability[];
   accessType: ModelAccessType;
   rawAccessType: string;
@@ -444,4 +445,41 @@ export async function fetchSmartProviderRecommendations(
     `/api/provider-center/recommendations?task=${encodeURIComponent(task)}&priority=${encodeURIComponent(priority)}`,
     idToken,
   );
+}
+
+
+export type EnvMigrationProviderSummary = {
+  providerId: "cloudinary" | "cloudflare" | "agnes" | "z-ai";
+  providerName: string;
+  envCount: number;
+  alreadyInVaultCount: number;
+};
+
+export type EnvMigrationStatus = {
+  hasMigratableEnvKeys: boolean;
+  providers: EnvMigrationProviderSummary[];
+};
+
+export type EnvMigrationResult = {
+  imported: number;
+  skippedDuplicates: number;
+  byProvider: Record<string, number>;
+  summary: EnvMigrationStatus;
+};
+
+export async function fetchEnvMigrationStatus(
+  idToken: string,
+): Promise<EnvMigrationStatus> {
+  return requestJson("/api/provider-center/env-migration-status", idToken, {
+    cache: "no-store",
+  });
+}
+
+export async function migrateEnvSecretsToVault(
+  idToken: string,
+): Promise<EnvMigrationResult> {
+  return requestJson("/api/provider-center/migrate-env-secrets", idToken, {
+    method: "POST",
+    cache: "no-store",
+  });
 }

@@ -848,7 +848,6 @@ function StoryFactory({
                 <label className="sr-only" htmlFor="story-name-heading-input">{t('stories.storyName')}</label>
                 <input
                   id="story-name-heading-input"
-                  autoFocus
                   value={storyNameDraft}
                   maxLength={80}
                   onChange={(event) => setStoryNameDraft(event.currentTarget.value)}
@@ -1443,7 +1442,6 @@ function StoryFactory({
                       <label className="sr-only" htmlFor={`story-name-${story.id}`}>{t('stories.storyName')}</label>
                       <input
                         id={`story-name-${story.id}`}
-                        autoFocus
                         value={storyNameDraft}
                         maxLength={80}
                         onChange={(event) => setStoryNameDraft(event.currentTarget.value)}
@@ -1566,7 +1564,6 @@ function StoryFactory({
             <label className="story-name-field">
               <span>{t('stories.storyName')}</span>
               <input
-                autoFocus
                 value={storyName}
                 maxLength={80}
                 onChange={(event) => setStoryName(event.currentTarget.value)}

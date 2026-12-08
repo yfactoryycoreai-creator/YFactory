@@ -8,6 +8,13 @@ import {
 import { API_KEY_PROVIDER_REGISTRY, chatProviderForModel } from "./chatAdapters";
 import { findCatalogProvider, getCatalogProviderKeyLimit } from "./providerCatalog";
 import { getFirebaseAdmin, requireEncryptionKey } from "./firebaseAdmin";
+import {
+  KeyPoolHttpError,
+  type KeyPoolAttempt,
+  type KeyPoolErrorCode,
+  type KeyPoolProvider,
+  type KeyPoolResult,
+} from "./keyPool";
 
 export const BUILT_IN_PROVIDERS = [
   { id: "agnes", name: "Agnes", category: "image", adapter: "agnes", enabled: true, rotationOrder: 0 },
@@ -187,18 +194,8 @@ export function isValidVaultModelId(value: unknown): value is string {
   );
 }
 
-function envFallbackFor(adapter: ProviderAdapter): string | undefined {
-  const configured = (prefix: string) =>
-    Object.entries(process.env).some(
-      ([name, value]) =>
-        new RegExp(`^${prefix}(?:_[1-9]\\d*)?$`).test(name) &&
-        Boolean(value?.trim()),
-    );
-  if (adapter === "agnes" && configured("AGNES_API_KEY")) return "Configured from Replit Secrets";
-  if (adapter === "glm" && configured("GLM_API_KEY")) return "Configured from Replit Secrets";
-  if (adapter === "cloudinary" && process.env.CLOUDINARY_URL?.trim()) {
-    return "Configured from Replit Secrets";
-  }
+function envFallbackFor(_adapter: ProviderAdapter): string | undefined {
+  // All provider credentials are user-owned in Provider Center Vault (BYOK).
   return undefined;
 }
 
@@ -808,7 +805,7 @@ export class ProviderKeyLimitError extends Error {
   }
 }
 
-export function getProviderKeyLimit(provider: ProviderKey): number {
+export function getProviderKeyLimit(provider: ProviderKey): number | null {
   return getCatalogProviderKeyLimit(provider);
 }
 
@@ -837,30 +834,28 @@ export async function createProviderVaultKey(
     models?: string[];
   },
 ): Promise<VaultKeyMetadata> {
-  const limit = getProviderKeyLimit(provider);
   const col = userProviderKeysCollection(uid, provider);
-  const existing = await col.get();
-  if (existing.size >= limit) {
-    throw new ProviderKeyLimitError(provider, limit);
-  }
-
-  const shouldBeDefault = input.makeDefault === true || existing.size === 0;
+  // Scalable subcollection queries: supports unlimited keys per provider
+  const [defaultSnap, countSnap] = await Promise.all([
+    col.where("isDefault", "==", true).get(),
+    col.count().get(),
+  ]);
+  const existingCount = countSnap.data().count;
+  const shouldBeDefault = input.makeDefault === true || existingCount === 0;
   const { db } = getFirebaseAdmin();
   const keyRef = col.doc();
   const catalogProvider = findCatalogProvider(provider);
   const cleanLabel =
     input.label?.trim().slice(0, 80) ||
-    `${catalogProvider?.name ?? provider} Key ${existing.size + 1}`;
+    `${catalogProvider?.name ?? provider} Key ${existingCount + 1}`;
   const cleanModels = Array.isArray(input.models)
     ? [...new Set(input.models.filter((m) => typeof m === "string" && m.trim().length > 0))]
     : [];
 
   const batch = db.batch();
-  if (shouldBeDefault && existing.size > 0) {
-    for (const doc of existing.docs) {
-      if ((doc.data() as StoredKey).isDefault === true) {
-        batch.update(doc.ref, { isDefault: false });
-      }
+  if (shouldBeDefault && !defaultSnap.empty) {
+    for (const doc of defaultSnap.docs) {
+      batch.update(doc.ref, { isDefault: false });
     }
   }
   batch.set(keyRef, {
@@ -897,16 +892,22 @@ export async function setDefaultVaultKey(
   keyId: string,
 ): Promise<VaultKeyMetadata | null> {
   const col = userProviderKeysCollection(uid, provider);
-  const snapshot = await col.get();
-  const target = snapshot.docs.find((doc) => doc.id === keyId);
-  if (!target) return null;
+  const targetRef = col.doc(keyId);
+  const [target, prevDefaults] = await Promise.all([
+    targetRef.get(),
+    col.where("isDefault", "==", true).get(),
+  ]);
+  if (!target.exists) return null;
   const { db } = getFirebaseAdmin();
   const batch = db.batch();
-  for (const doc of snapshot.docs) {
-    batch.update(doc.ref, { isDefault: doc.id === keyId });
+  for (const doc of prevDefaults.docs) {
+    if (doc.id !== keyId) {
+      batch.update(doc.ref, { isDefault: false });
+    }
   }
+  batch.update(targetRef, { isDefault: true });
   await batch.commit();
-  const updated = await target.ref.get();
+  const updated = await targetRef.get();
   return metadataFromSnapshot(updated as QueryDocumentSnapshot, provider);
 }
 
@@ -916,13 +917,14 @@ export async function deleteProviderVaultKey(
   keyId: string,
 ): Promise<boolean> {
   const col = userProviderKeysCollection(uid, provider);
-  const snapshot = await col.get();
-  const target = snapshot.docs.find((doc) => doc.id === keyId);
-  if (!target) return false;
+  const targetRef = col.doc(keyId);
+  const target = await targetRef.get();
+  if (!target.exists) return false;
   const wasDefault = (target.data() as StoredKey).isDefault === true;
-  await target.ref.delete();
+  await targetRef.delete();
   if (wasDefault) {
-    const remaining = snapshot.docs.find((doc) => doc.id !== keyId);
+    const nextSnap = await col.limit(1).get();
+    const remaining = nextSnap.docs[0];
     if (remaining) {
       await remaining.ref.update({ isDefault: true });
     }
@@ -992,4 +994,495 @@ export async function getDefaultProviderKeySecret(
     id: chosen.id,
     value: decryptValue(chosen.data() as StoredKey),
   };
+}
+
+
+/* ==================== BATCH 28: CREDENTIAL PARSERS, USER VAULT FAILOVER POOL & ENV MIGRATION ==================== */
+
+export type ParsedCloudflareCredential = {
+  accountId: string;
+  apiToken: string;
+};
+
+export function parseCloudflareCredential(
+  raw: string | undefined | null,
+): ParsedCloudflareCredential | null {
+  const clean = String(raw ?? "").trim();
+  if (!clean) return null;
+  if (clean.startsWith("{")) {
+    try {
+      const obj = JSON.parse(clean) as Record<string, unknown>;
+      const accountId = String(obj.accountId ?? obj.account_id ?? "").trim();
+      const apiToken = String(obj.apiToken ?? obj.api_token ?? obj.token ?? "").trim();
+      if (accountId && apiToken) return { accountId, apiToken };
+    } catch {
+      return null;
+    }
+  }
+  const colonIdx = clean.indexOf(":");
+  if (colonIdx > 0 && colonIdx < clean.length - 1) {
+    const accountId = clean.slice(0, colonIdx).trim();
+    const apiToken = clean.slice(colonIdx + 1).trim();
+    if (accountId && apiToken) return { accountId, apiToken };
+  }
+  const pipeIdx = clean.indexOf("|");
+  if (pipeIdx > 0 && pipeIdx < clean.length - 1) {
+    const accountId = clean.slice(0, pipeIdx).trim();
+    const apiToken = clean.slice(pipeIdx + 1).trim();
+    if (accountId && apiToken) return { accountId, apiToken };
+  }
+  const lines = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length >= 2 && lines[0] && lines[1]) {
+    return { accountId: lines[0], apiToken: lines[1] };
+  }
+  return null;
+}
+
+export type ParsedCloudinaryCredential = {
+  cloudName: string;
+  apiKey: string;
+  apiSecret: string;
+};
+
+export function parseCloudinaryCredential(
+  raw: string | undefined | null,
+): ParsedCloudinaryCredential | null {
+  const clean = String(raw ?? "").trim();
+  if (!clean) return null;
+  if (clean.startsWith("{")) {
+    try {
+      const obj = JSON.parse(clean) as Record<string, unknown>;
+      const cloudName = String(obj.cloudName ?? obj.cloud_name ?? "").trim();
+      const apiKey = String(obj.apiKey ?? obj.api_key ?? "").trim();
+      const apiSecret = String(obj.apiSecret ?? obj.api_secret ?? "").trim();
+      if (cloudName && apiKey && apiSecret) {
+        return { cloudName, apiKey, apiSecret };
+      }
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol === "cloudinary:") {
+      const cloudName = parsed.hostname.trim();
+      const apiKey = decodeURIComponent(parsed.username).trim();
+      const apiSecret = decodeURIComponent(parsed.password).trim();
+      if (cloudName && apiKey && apiSecret) {
+        return { cloudName, apiKey, apiSecret };
+      }
+    }
+  } catch {
+    // fallback to cloudName:apiKey:apiSecret
+  }
+  const parts = clean.split(":");
+  if (parts.length === 3 && parts[0]?.trim() && parts[1]?.trim() && parts[2]?.trim()) {
+    return {
+      cloudName: parts[0].trim(),
+      apiKey: parts[1].trim(),
+      apiSecret: parts[2].trim(),
+    };
+  }
+  return null;
+}
+
+export type UserProviderSecretEntry = {
+  id: string;
+  provider: string;
+  label: string;
+  value: string;
+  isDefault: boolean;
+  status: ProviderKeyStatus;
+  cooldownUntil?: number;
+};
+
+export async function listUserDecryptedProviderSecrets(
+  uid: string,
+  providerIds: ReadonlyArray<string>,
+  options: { preferredKeyId?: string; includeCooldown?: boolean } = {},
+): Promise<UserProviderSecretEntry[]> {
+  await migrateLegacyKeys(uid);
+  const now = Date.now();
+  const snapshots = await Promise.all(
+    providerIds.map(async (pid) => ({
+      pid,
+      snap: await readProviderSnapshots(uid, pid),
+    })),
+  );
+  const entries: UserProviderSecretEntry[] = [];
+  for (const { pid, snap } of snapshots) {
+    for (const doc of snap.docs) {
+      const data = doc.data() as StoredKey;
+      if (data.enabled !== true) continue;
+      const cd = cooldownMillis(data.cooldownUntil);
+      const status: ProviderKeyStatus =
+        data.failureStatus === "failing"
+          ? "failing"
+          : cd && cd > now
+            ? "cooldown"
+            : "ready";
+      if (status === "failing") continue;
+      if (status === "cooldown" && !options.includeCooldown && cd && cd > now) {
+        continue;
+      }
+      try {
+        const value = decryptValue(data);
+        if (!value.trim()) continue;
+        entries.push({
+          id: doc.id,
+          provider: pid,
+          label: String(data.label ?? pid),
+          value: value.trim(),
+          isDefault: data.isDefault === true,
+          status,
+          ...(cd ? { cooldownUntil: cd } : {}),
+        });
+      } catch {
+        // skip unreadable record
+      }
+    }
+  }
+
+  return entries.sort((a, b) => {
+    if (options.preferredKeyId) {
+      if (a.id === options.preferredKeyId && b.id !== options.preferredKeyId) return -1;
+      if (b.id === options.preferredKeyId && a.id !== options.preferredKeyId) return 1;
+    }
+    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+    if (a.status !== b.status) return a.status === "ready" ? -1 : 1;
+    return a.label.localeCompare(b.label, undefined, { numeric: true });
+  });
+}
+
+export async function getUserChatFailoverKeys(
+  uid: string,
+  provider: string,
+  preferredKeyId: string,
+): Promise<GeminiChatKey[]> {
+  const secrets = await listUserDecryptedProviderSecrets(uid, [provider], {
+    preferredKeyId,
+  });
+  return secrets.map((s) => ({ id: s.id, value: s.value }));
+}
+
+function vaultProviderIdsForImagePool(provider: KeyPoolProvider): string[] {
+  if (provider === "glm") return ["z-ai", "zhipu-ai", "glm"];
+  if (provider === "agnes") return ["agnes"];
+  if (provider === "cloudflare") return ["cloudflare"];
+  if (provider === "magic_hour") return ["magic_hour"];
+  return [];
+}
+
+/**
+ * User-scoped BYOK Key Pool compatible with imageGeneration.ts & storyTextGeneration.ts.
+ * Reads encrypted keys exclusively from the user's Provider Center Vault, rotates automatically
+ * across unlimited keys on 401/403/429/5xx/timeout, and records per-key cooldowns in Firestore.
+ */
+export function createUserVaultImagePool(uid: string) {
+  return {
+    async run<T>(
+      provider: KeyPoolProvider,
+      execute: (
+        credential: {
+          provider: KeyPoolProvider;
+          index: number;
+          apiKey?: string;
+          accountId?: string;
+        },
+        signal: AbortSignal,
+      ) => Promise<T>,
+      options: { totalDeadlineMs?: number; attemptTimeoutMs?: number } = {},
+    ): Promise<KeyPoolResult<T>> {
+      const totalDeadlineMs = Math.max(10_000, options.totalDeadlineMs ?? 90_000);
+      const attemptTimeoutMs = Math.max(8_000, options.attemptTimeoutMs ?? 45_000);
+      const deadlineAt = Date.now() + totalDeadlineMs;
+      const attempts: KeyPoolAttempt[] = [];
+
+      if (provider === "pollinations") {
+        const controller = new AbortController();
+        const timer = setTimeout(
+          () => controller.abort(),
+          Math.min(attemptTimeoutMs, totalDeadlineMs),
+        );
+        try {
+          const value = await execute({ provider: "pollinations", index: 0 }, controller.signal);
+          attempts.push({ provider: "pollinations", index: 0, outcome: "ok" });
+          return { ok: true, value, attempts };
+        } catch (err) {
+          const status = err instanceof KeyPoolHttpError ? err.status : 0;
+          attempts.push({
+            provider: "pollinations",
+            index: 0,
+            outcome: status === 429 ? "rate_limited" : status === 400 ? "bad_prompt" : "provider_error",
+          });
+          return {
+            ok: false,
+            code: status === 400 ? "bad_prompt" : "credentials_exhausted",
+            message: err instanceof Error ? err.message : "Pollinations request failed.",
+            attempts,
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      const targetProviders = vaultProviderIdsForImagePool(provider);
+      const secrets = await listUserDecryptedProviderSecrets(uid, targetProviders);
+      if (secrets.length === 0) {
+        return {
+          ok: false,
+          code: "no_credentials",
+          message: `No enabled ${provider} API keys found in your Provider Center Vault.`,
+          attempts,
+        };
+      }
+
+      const lastCode: KeyPoolErrorCode = "credentials_exhausted";
+      let lastMessage = `All ${provider} keys failed.`;
+
+      for (let i = 0; i < secrets.length; i += 1) {
+        const remaining = deadlineAt - Date.now();
+        if (remaining <= 1000) {
+          return {
+            ok: false,
+            code: "deadline_exceeded",
+            message: "Image generation timed out.",
+            attempts,
+          };
+        }
+
+        const entry = secrets[i]!;
+        let apiKey = entry.value;
+        let accountId: string | undefined;
+
+        if (provider === "cloudflare") {
+          const parsedCf = parseCloudflareCredential(entry.value);
+          if (!parsedCf) {
+            attempts.push({ provider, index: i, outcome: "auth_failed" });
+            await recordChatVaultKeyFailure(uid, entry.provider, entry.id, 401).catch(() => undefined);
+            continue;
+          }
+          accountId = parsedCf.accountId;
+          apiKey = parsedCf.apiToken;
+        }
+
+        const controller = new AbortController();
+        const timer = setTimeout(
+          () => controller.abort(),
+          Math.min(attemptTimeoutMs, remaining),
+        );
+        try {
+          const value = await execute(
+            { provider, index: i, apiKey, ...(accountId ? { accountId } : {}) },
+            controller.signal,
+          );
+          attempts.push({ provider, index: i, outcome: "ok" });
+          await clearChatVaultKeyFailure(uid, entry.provider, entry.id).catch(() => undefined);
+          return { ok: true, value, attempts };
+        } catch (err) {
+          const status = err instanceof KeyPoolHttpError ? err.status : 0;
+          if (status === 400 || status === 422) {
+            attempts.push({ provider, index: i, outcome: "bad_prompt" });
+            return {
+              ok: false,
+              code: "bad_prompt",
+              message: err instanceof Error ? err.message : "Invalid prompt.",
+              attempts,
+            };
+          }
+          if (status === 401 || status === 403) {
+            attempts.push({ provider, index: i, outcome: "auth_failed" });
+            await recordChatVaultKeyFailure(uid, entry.provider, entry.id, status).catch(() => undefined);
+          } else if (status === 429) {
+            attempts.push({ provider, index: i, outcome: "rate_limited" });
+            await recordChatVaultKeyFailure(uid, entry.provider, entry.id, 429).catch(() => undefined);
+          } else if (controller.signal.aborted) {
+            attempts.push({ provider, index: i, outcome: "timeout" });
+          } else {
+            attempts.push({ provider, index: i, outcome: "provider_error" });
+          }
+          lastMessage = err instanceof Error ? err.message : lastMessage;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      return { ok: false, code: lastCode, message: lastMessage, attempts };
+    },
+  };
+}
+
+export type EnvMigrationProviderSummary = {
+  providerId: "cloudinary" | "cloudflare" | "agnes" | "z-ai";
+  providerName: string;
+  envCount: number;
+  alreadyInVaultCount: number;
+};
+
+function readLegacyEnvCandidates(): Array<{
+  providerId: "cloudinary" | "cloudflare" | "agnes" | "z-ai";
+  label: string;
+  value: string;
+}> {
+  const env = process.env;
+  const out: Array<{
+    providerId: "cloudinary" | "cloudflare" | "agnes" | "z-ai";
+    label: string;
+    value: string;
+  }> = [];
+
+  const clUrl = env.CLOUDINARY_URL?.trim();
+  if (clUrl && parseCloudinaryCredential(clUrl)) {
+    out.push({ providerId: "cloudinary", label: "Cloudinary (Migrated)", value: clUrl });
+  }
+
+  const cfBaseToken = env.CLOUDFLARE_API_TOKEN?.trim();
+  const cfBaseAcc = env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  if (cfBaseToken && cfBaseAcc) {
+    out.push({
+      providerId: "cloudflare",
+      label: "Cloudflare Workers AI (Migrated)",
+      value: `${cfBaseAcc}:${cfBaseToken}`,
+    });
+  }
+  const cfIndexes = new Set<number>();
+  for (const name of Object.keys(env)) {
+    const m = name.match(/^CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)_([1-9]\d*)$/);
+    if (m?.[1]) cfIndexes.add(Number(m[1]));
+  }
+  for (const idx of [...cfIndexes].sort((a, b) => a - b)) {
+    const tok = env[`CLOUDFLARE_API_TOKEN_${idx}`]?.trim();
+    const acc = env[`CLOUDFLARE_ACCOUNT_ID_${idx}`]?.trim();
+    if (tok && acc) {
+      out.push({
+        providerId: "cloudflare",
+        label: `Cloudflare Workers AI #${idx} (Migrated)`,
+        value: `${acc}:${tok}`,
+      });
+    }
+  }
+
+  const agBase = env.AGNES_API_KEY?.trim();
+  if (agBase) {
+    out.push({ providerId: "agnes", label: "Agnes AI (Migrated)", value: agBase });
+  }
+  for (const [name, val] of Object.entries(env)) {
+    const m = name.match(/^AGNES_API_KEY_([1-9]\d*)$/);
+    if (m?.[1] && val?.trim()) {
+      out.push({
+        providerId: "agnes",
+        label: `Agnes AI #${m[1]} (Migrated)`,
+        value: val.trim(),
+      });
+    }
+  }
+
+  // Migrate GLM_API_KEY into existing "z-ai" provider (no duplicate GLM provider!)
+  const glmBase = env.GLM_API_KEY?.trim();
+  if (glmBase) {
+    out.push({ providerId: "z-ai", label: "Z.ai GLM (Migrated)", value: glmBase });
+  }
+  for (const [name, val] of Object.entries(env)) {
+    const m = name.match(/^GLM_API_KEY_([1-9]\d*)$/);
+    if (m?.[1] && val?.trim()) {
+      out.push({
+        providerId: "z-ai",
+        label: `Z.ai GLM #${m[1]} (Migrated)`,
+        value: val.trim(),
+      });
+    }
+  }
+
+  return out;
+}
+
+export async function getEnvMigrationSummary(
+  uid: string,
+): Promise<{
+  hasMigratableEnvKeys: boolean;
+  providers: EnvMigrationProviderSummary[];
+}> {
+  const candidates = readLegacyEnvCandidates();
+  const names: Record<EnvMigrationProviderSummary["providerId"], string> = {
+    cloudinary: "Cloudinary",
+    cloudflare: "Cloudflare Workers AI",
+    agnes: "Agnes AI",
+    "z-ai": "Z.ai (GLM)",
+  };
+  const order: EnvMigrationProviderSummary["providerId"][] = [
+    "cloudinary",
+    "cloudflare",
+    "agnes",
+    "z-ai",
+  ];
+
+  const existingCounts = await Promise.all(
+    order.map(async (pid) => {
+      const checkIds = pid === "z-ai" ? ["z-ai", "zhipu-ai", "glm"] : [pid];
+      const secrets = await listUserDecryptedProviderSecrets(uid, checkIds, {
+        includeCooldown: true,
+      });
+      return [pid, secrets.length] as const;
+    }),
+  );
+  const existingMap = new Map(existingCounts);
+
+  const providers: EnvMigrationProviderSummary[] = order.map((pid) => ({
+    providerId: pid,
+    providerName: names[pid],
+    envCount: candidates.filter((c) => c.providerId === pid).length,
+    alreadyInVaultCount: existingMap.get(pid) ?? 0,
+  }));
+
+  return {
+    hasMigratableEnvKeys: candidates.length > 0,
+    providers,
+  };
+}
+
+export async function importEnvSecretsToUserVault(uid: string): Promise<{
+  imported: number;
+  skippedDuplicates: number;
+  byProvider: Record<string, number>;
+}> {
+  const candidates = readLegacyEnvCandidates();
+  let imported = 0;
+  let skippedDuplicates = 0;
+  const byProvider: Record<string, number> = {};
+
+  const existingHashByProvider = new Map<string, Set<string>>();
+  for (const pid of ["cloudinary", "cloudflare", "agnes", "z-ai"] as const) {
+    const checkIds = pid === "z-ai" ? ["z-ai", "zhipu-ai", "glm"] : [pid];
+    const existing = await listUserDecryptedProviderSecrets(uid, checkIds, {
+      includeCooldown: true,
+    });
+    const set = new Set<string>();
+    for (const s of existing) {
+      set.add(createHash("sha256").update(s.value, "utf8").digest("hex"));
+    }
+    existingHashByProvider.set(pid, set);
+  }
+
+  for (const item of candidates) {
+    const hash = createHash("sha256").update(item.value, "utf8").digest("hex");
+    const seen = existingHashByProvider.get(item.providerId) ?? new Set<string>();
+    if (seen.has(hash)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    await createProviderVaultKey(uid, item.providerId, {
+      label: item.label,
+      value: item.value,
+      makeDefault: seen.size === 0,
+    });
+    seen.add(hash);
+    existingHashByProvider.set(item.providerId, seen);
+    imported += 1;
+    byProvider[item.providerId] = (byProvider[item.providerId] ?? 0) + 1;
+  }
+
+  return { imported, skippedDuplicates, byProvider };
 }

@@ -13,7 +13,8 @@ import {
   type GeneratedImageAsset,
   type SceneFailureCode,
 } from "../lib/imageGeneration";
-import { keyPool, type KeyPoolProvider } from "../lib/keyPool";
+import { KeyPoolHttpError, type KeyPoolProvider } from "../lib/keyPool";
+import { createUserVaultImagePool } from "../lib/apiKeyVault";
 import { logger } from "../lib/logger";
 import { createStoryPackTextFiles, storySceneFilename } from "../lib/storyPack";
 import { planStoryScenePrompts } from "../lib/storyPlanner";
@@ -72,16 +73,19 @@ const STORY_IMAGE_PROVIDERS = new Set<KeyPoolProvider>([
   "pollinations",
 ]);
 
+type UserVaultImagePool = ReturnType<typeof createUserVaultImagePool>;
+
 function createStoryLockedPool(
+  userPool: UserVaultImagePool,
   lockedProvider: KeyPoolProvider,
-): Pick<typeof keyPool, "run"> {
+): UserVaultImagePool {
   let lockedProviderAttempted = false;
   return {
     run: (...args) => {
       const [provider] = args;
       if (provider === lockedProvider) {
         lockedProviderAttempted = true;
-        return keyPool.run(...args);
+        return userPool.run(...args);
       }
       if (!lockedProviderAttempted) {
         return Promise.resolve({
@@ -93,6 +97,53 @@ function createStoryLockedPool(
       }
       throw new ProviderSwitchApprovalRequired(provider);
     },
+  };
+}
+
+function createUserGlmSceneTextCaller(uid: string): (prompt: string) => Promise<string> {
+  const userPool = createUserVaultImagePool(uid);
+  return async (prompt: string): Promise<string> => {
+    const result = await userPool.run(
+      "glm",
+      async (credential, signal) => {
+        if (!credential.apiKey) throw new Error("GLM text credentials are unavailable.");
+        const response = await fetch(
+          "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${credential.apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: "glm-4.7-flash",
+              messages: [{ role: "user", content: prompt }],
+              max_tokens: 16_000,
+              temperature: 0.6,
+            }),
+            signal,
+          },
+        );
+        if (!response.ok) {
+          const body = await response.text().catch(() => "");
+          throw new KeyPoolHttpError(
+            response.status,
+            body,
+            response.headers.get("retry-after") ?? undefined,
+          );
+        }
+        const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+        const choices = Array.isArray(payload?.choices) ? payload.choices : [];
+        const first = choices[0] as Record<string, unknown> | undefined;
+        const msg = first?.message as Record<string, unknown> | undefined;
+        const content = typeof msg?.content === "string" ? msg.content : "";
+        if (!content.trim()) throw new Error("GLM returned no scene text.");
+        return content;
+      },
+      { totalDeadlineMs: 60_000 },
+    );
+    if (!result.ok) throw new Error("GLM scene text generation failed.");
+    return result.value;
   };
 }
 
@@ -283,9 +334,10 @@ async function processSceneJob(
   let uploadedImage: Awaited<ReturnType<typeof storyImageStorage.upload>> | null = null;
   let failureCode: SceneFailureCode = "save_failed";
   try {
-    const lockedPool = claimed.keepOneProvider && claimed.lockedProvider
-      ? createStoryLockedPool(claimed.lockedProvider)
-      : undefined;
+    const userPool = createUserVaultImagePool(uid);
+    const activePool = claimed.keepOneProvider && claimed.lockedProvider
+      ? createStoryLockedPool(userPool, claimed.lockedProvider)
+      : userPool;
     const asset: GeneratedImageAsset = await generateImageWithFallback(
       [
         claimed.scenePrompt,
@@ -295,7 +347,7 @@ async function processSceneJob(
       ].filter(Boolean).join("\n"),
       fetch,
       controller.signal,
-      lockedPool,
+      activePool,
       { aspectRatio: claimed.aspectRatio },
     );
     const normalizedImage = await normalizeSceneImage(
@@ -722,7 +774,7 @@ router.post("/images/stories/:storyId/scenes/:imageId/text/regenerate", async (r
       res.status(404).json({ error: "This scene could not be found.", code: "scene_not_found" });
       return;
     }
-    const [copy] = await generateStorySceneCopy([{ index, scenePrompt }]);
+    const [copy] = await generateStorySceneCopy([{ index, scenePrompt }], createUserGlmSceneTextCaller(uid));
     if (!copy) throw new Error("Scene text could not be generated.");
     await imageRef.update({
       motionPrompt: copy.motionPrompt,
@@ -851,7 +903,7 @@ router.post("/images/stories/:storyId/scenes", async (req, res): Promise<void> =
       scenePrompt: prompts[index - 1] ?? prompts.at(-1) ?? prompt,
     }));
     const copyByIndex = new Map(
-      (await generateStorySceneCopy(textInputs)).map((copy) => [copy.index, copy]),
+      (await generateStorySceneCopy(textInputs, createUserGlmSceneTextCaller(uid))).map((copy) => [copy.index, copy]),
     );
     const batchId = randomBytes(16).toString("hex");
     stage = "save";

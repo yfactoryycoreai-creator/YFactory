@@ -1,28 +1,42 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
   ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
   Bell,
+  BookOpen,
+  Check,
+  ChevronRight,
+  Code2,
   Globe2,
+  GraduationCap,
   HardDrive,
+  Home,
+  Image as ImageIcon,
   Info,
-  LogOut,
   LockKeyhole,
+  LogOut,
+  MessageCircle,
   Moon,
-  Sparkles,
+  Pencil,
+  Save,
+  Search,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
+  Type,
   UserRound,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 import ConfirmActionDialog, {
   type ConfirmActionDialogHandle,
 } from '@/components/confirm-action-dialog';
-import LanguagePickerDialog from '@/components/language-picker-dialog';
 import ProviderCenter from '@/components/provider-center';
+import { SkillsSettingsPanel } from '@/components/skills-hub-modal';
 import {
   loadKeyPoolStatus,
   loadProviders,
@@ -30,23 +44,40 @@ import {
   type KeyPoolProviderStatus,
 } from '@/lib/apiKeyVault';
 import {
+  CHAT_FONT_SIZE_SPECS,
   getNotificationAvailability,
+  isSpeechSynthesisSupported,
+  listRealSpeechVoices,
+  markDisplayNamePromptCompleted,
   readAppTheme,
+  readChatFontSize,
+  readDefaultAppSection,
   readNotificationsEnabled,
+  readPreferredVoiceUri,
+  readSavedDisplayName,
+  sanitizeDisplayName,
+  stopSpeechPreview,
   toggleAppNotifications,
   writeAppTheme,
+  writeChatFontSize,
+  writeDefaultAppSection,
+  writePreferredVoiceUri,
+  writeSavedDisplayName,
   type AppTheme,
+  type ChatFontSizeLevel,
+  type DefaultAppSection,
   type NotificationAvailability,
+  type RealSpeechVoiceOption,
 } from '@/lib/appPreferences';
-import {
-  readChatAutoNavigate,
-  writeChatAutoNavigate,
-} from '@/lib/chatAgent';
+import { readChatAutoNavigate, writeChatAutoNavigate } from '@/lib/chatAgent';
+import { updateFirebaseDisplayName } from '@/lib/firebase';
 import {
   changeAppLanguage,
   findLanguageOption,
+  getAvailableLanguages,
   isRtlLanguage,
 } from '@/lib/languages';
+import type { SkillScope } from '@/lib/skillsStore';
 import './auth-pages.css';
 
 export type SettingsUser = {
@@ -56,10 +87,24 @@ export type SettingsUser = {
   photoURL: string | null;
 };
 
+export type SettingsSubview =
+  | null
+  | 'profile'
+  | 'skills'
+  | 'api-keys'
+  | 'language'
+  | 'font-size'
+  | 'default-screen'
+  | 'voice'
+  | 'preferences'
+  | 'storage-about';
+
 export type SettingsPageProps = {
   user: SettingsUser;
   getIdToken?: () => Promise<string>;
-  initialSubview?: 'api-keys' | null;
+  initialSubview?: SettingsSubview;
+  initialSkillScope?: SkillScope;
+  activeSkillCount?: number;
   initialModelTarget?: { provider: string; id: string } | null;
   onBack: () => void;
   onLogout: () => Promise<void>;
@@ -73,343 +118,57 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-type ExtraSettingsCopy = {
-  autoNavTitle: string;
-  autoNavOn: string;
-  autoNavOff: string;
-  themeDark: string;
-  themeLight: string;
-  themeHintDark: string;
-  themeHintLight: string;
-  notifOn: string;
-  notifOff: string;
-  notifDenied: string;
-  notifUnsupported: string;
-  notifTestTitle: string;
-  notifTestBody: string;
-  aboutDetails: string;
-  premiumDetails: string;
-};
-
-const EXTRA_SETTINGS_COPY: Record<string, ExtraSettingsCopy> = {
-  ar: {
-    autoNavTitle: `الانتقال التلقائي من الشات`,
-    autoNavOn: `ينقلك تلقائياً لصفحة الصور أو قصصي عند تنفيذ الأمر`,
-    autoNavOff: `تبقى داخل الشات أثناء التوليد والتنفيذ`,
-    themeDark: `الوضع الداكن`,
-    themeLight: `الوضع الفاتح`,
-    themeHintDark: `مظهر داكن مريح مع لمسات ذهبية`,
-    themeHintLight: `مظهر فاتح واضح للقراءة النهارية`,
-    notifOn: `مفعّلة — تصلك تنبيهات عند اكتمال التوليد`,
-    notifOff: `تنبيهك عند اكتمال توليد الصور والمشاهد`,
-    notifDenied: `محظورة من إعدادات المتصفح`,
-    notifUnsupported: `غير مدعومة في هذا المتصفح`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `تم تفعيل الإشعارات بنجاح.`,
-    aboutDetails: `منصة ويب متكاملة لإنتاج القصص والصور والمحادثة بالذكاء الاصطناعي بنظام مفاتيح المستخدم المشفّرة (BYOK).`,
-    premiumDetails: `تعمل المنصة حالياً بنظام BYOK (تضيف مفاتيحك الخاصة وتتحكم بتكلفتك مباشرةً). خطط الاشتراك والمزايا المتقدمة ستتوفر عند الإطلاق الرسمي.`,
-  },
-  fr: {
-    autoNavTitle: `Navigation auto depuis le chat`,
-    autoNavOn: `Ouvre Images ou Mes histoires lors d'une action`,
-    autoNavOff: `Reste dans le chat pendant l'exécution`,
-    themeDark: `Mode sombre`,
-    themeLight: `Mode clair`,
-    themeHintDark: `Interface sombre avec accents dorés`,
-    themeHintLight: `Interface claire et lumineuse`,
-    notifOn: `Activées — alertes à la fin des générations`,
-    notifOff: `Être alerté quand vos images sont prêtes`,
-    notifDenied: `Bloqué dans les paramètres du navigateur`,
-    notifUnsupported: `Non pris en charge sur ce navigateur`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Les notifications sont maintenant activées.`,
-    aboutDetails: `Plateforme web unifiée pour le chat IA, les images et vos histoires avec gestion chiffrée de vos clés API (BYOK).`,
-    premiumDetails: `YFactory fonctionne en mode BYOK avec vos propres clés API. Les formules avancées arriveront lors du lancement public.`,
-  },
-  es: {
-    autoNavTitle: `Navegación auto desde Chat`,
-    autoNavOn: `Abre Imagen o Mis historias al ejecutar acciones`,
-    autoNavOff: `Permanecer en Chat durante la generación`,
-    themeDark: `Modo oscuro`,
-    themeLight: `Modo claro`,
-    themeHintDark: `Tema oscuro elegante con detalles dorados`,
-    themeHintLight: `Tema claro y nítido para el día`,
-    notifOn: `Activadas — avisos al completar generaciones`,
-    notifOff: `Recibe avisos cuando tus imágenes estén listas`,
-    notifDenied: `Bloqueadas en el navegador`,
-    notifUnsupported: `No compatible en este navegador`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Las notificaciones están activadas.`,
-    aboutDetails: `Plataforma web integrada de chat IA, imágenes e historias con almacenamiento cifrado de tus claves API (BYOK).`,
-    premiumDetails: `YFactory funciona con tus propias claves API (BYOK). Los planes avanzados estarán disponibles en el lanzamiento público.`,
-  },
-  de: {
-    autoNavTitle: `Auto-Wechsel aus dem Chat`,
-    autoNavOn: `Öffnet Bild oder Meine Geschichten bei Aktionen`,
-    autoNavOff: `Während der Generierung im Chat bleiben`,
-    themeDark: `Dunkelmodus`,
-    themeLight: `Hellmodus`,
-    themeHintDark: `Dunkles Design mit goldenen Akzenten`,
-    themeHintLight: `Helles Design für alle Seiten`,
-    notifOn: `Aktiv — Benachrichtigung bei Fertigstellung`,
-    notifOff: `Benachrichtigen, wenn Bilder fertig sind`,
-    notifDenied: `In den Browsereinstellungen blockiert`,
-    notifUnsupported: `In diesem Browser nicht unterstützt`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Benachrichtigungen wurden aktiviert.`,
-    aboutDetails: `Einheitliches Web-Studio für KI-Chat, Bildgenerierung und Story-Produktion mit verschlüsselten BYOK-Schlüsseln.`,
-    premiumDetails: `YFactory nutzt deine eigenen API-Schlüssel (BYOK). Erweiterte Pläne folgen zum öffentlichen Start.`,
-  },
-  it: {
-    autoNavTitle: `Navigazione auto dalla Chat`,
-    autoNavOn: `Apre Immagine o Le mie storie all'esecuzione`,
-    autoNavOff: `Resta nella Chat durante la generazione`,
-    themeDark: `Modalità scura`,
-    themeLight: `Modalità chiara`,
-    themeHintDark: `Tema scuro con accenti dorati`,
-    themeHintLight: `Tema chiaro per tutte le pagine`,
-    notifOn: `Attive — avvisi al termine delle generazioni`,
-    notifOff: `Avvisami quando le immagini sono pronte`,
-    notifDenied: `Bloccate nelle impostazioni del browser`,
-    notifUnsupported: `Non supportate su questo browser`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Le notifiche sono state attivate.`,
-    aboutDetails: `Studio web integrato per chat IA, immagini e storie con gestione cifrata delle tue chiavi API (BYOK).`,
-    premiumDetails: `YFactory funziona in modalità BYOK con le tue chiavi API. I piani avanzati arriveranno al lancio pubblico.`,
-  },
-  pt: {
-    autoNavTitle: `Navegação auto do Chat`,
-    autoNavOn: `Abre Imagem ou Minhas histórias ao executar ações`,
-    autoNavOff: `Permanecer no Chat durante a execução`,
-    themeDark: `Modo escuro`,
-    themeLight: `Modo claro`,
-    themeHintDark: `Tema escuro com detalhes dourados`,
-    themeHintLight: `Tema claro em todas as páginas`,
-    notifOn: `Ativadas — alertas ao concluir gerações`,
-    notifOff: `Avisar quando suas imagens estiverem prontas`,
-    notifDenied: `Bloqueadas nas permissões do navegador`,
-    notifUnsupported: `Não suportado neste navegador`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Notificações ativadas com sucesso.`,
-    aboutDetails: `Estúdio web unificado para chat IA, imagens e histórias com chaves API criptografadas do usuário (BYOK).`,
-    premiumDetails: `O YFactory opera no modelo BYOK com suas próprias chaves API. Planos avançados chegarão no lançamento público.`,
-  },
-  tr: {
-    autoNavTitle: `Sohbetten otomatik geçiş`,
-    autoNavOn: `İşlemde Görsel veya Hikayelerim sayfasına geçer`,
-    autoNavOff: `Üretim sırasında Sohbette kal`,
-    themeDark: `Karanlık Mod`,
-    themeLight: `Aydınlık Mod`,
-    themeHintDark: `Altın vurgulu koyu çalışma alanı`,
-    themeHintLight: `Tüm sayfalarda aydınlık görünüm`,
-    notifOn: `Etkin — üretim tamamlandığında bildirim`,
-    notifOff: `Görseller hazır olduğunda bildirim al`,
-    notifDenied: `Tarayıcı izinlerinde engellendi`,
-    notifUnsupported: `Bu tarayıcıda desteklenmiyor`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Bildirimler etkinleştirildi.`,
-    aboutDetails: `Şifreli kullanıcı API anahtarlarıyla (BYOK) çalışan birleşik yapay zeka sohbet, görsel ve hikaye stüdyosu.`,
-    premiumDetails: `YFactory kendi API anahtarlarınızla (BYOK) çalışır. Gelişmiş paketler genel lansmanda sunulacaktır.`,
-  },
-  ru: {
-    autoNavTitle: `Автопереход из чата`,
-    autoNavOn: `Открывать Изображения или Истории при действии`,
-    autoNavOff: `Оставаться в чате во время генерации`,
-    themeDark: `Тёмная тема`,
-    themeLight: `Светлая тема`,
-    themeHintDark: `Тёмный интерфейс с золотыми акцентами`,
-    themeHintLight: `Светлая тема на всех страницах`,
-    notifOn: `Включены — уведомления о завершении`,
-    notifOff: `Уведомлять, когда изображения готовы`,
-    notifDenied: `Заблокировано в настройках браузера`,
-    notifUnsupported: `Не поддерживается в этом браузере`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Уведомления успешно включены.`,
-    aboutDetails: `Единая веб-студия для ИИ-чата, изображений и историй с шифрованием ваших API-ключей (BYOK).`,
-    premiumDetails: `YFactory работает по модели BYOK с вашими API-ключами. Расширенные тарифы появятся при запуске.`,
-  },
-  ur: {
-    autoNavTitle: `چیٹ سے خودکار منتقلی`,
-    autoNavOn: `عمل پر تصویر یا میری کہانیاں صفحہ خود کھولتا ہے`,
-    autoNavOff: `تخلیق کے دوران چیٹ میں رہیں`,
-    themeDark: `ڈارک موڈ`,
-    themeLight: `لائٹ موڈ`,
-    themeHintDark: `سنہری جھلک کے ساتھ تاریک تھیم`,
-    themeHintLight: `تمام صفحات پر روشن لائٹ تھیم`,
-    notifOn: `فعال — تخلیق مکمل ہونے پر اطلاع`,
-    notifOff: `تصاویر تیار ہونے پر اطلاع حاصل کریں`,
-    notifDenied: `براؤزر کی ترتیبات میں مسدود`,
-    notifUnsupported: `اس براؤزر میں دستیاب نہیں`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `اطلاعات کامیابی سے فعال ہو گئیں۔`,
-    aboutDetails: `انکرپٹڈ BYOK API کلیدوں کے ساتھ AI چیٹ، تصاویر اور کہانیوں کا مربوط ویب اسٹوڈیو۔`,
-    premiumDetails: `YFactory فی الحال BYOK (آپ کی اپنی API کلیدوں) پر کام کرتا ہے۔ پریمیم پلانز جلد آئیں گے۔`,
-  },
-  fa: {
-    autoNavTitle: `انتقال خودکار از گفتگو`,
-    autoNavOn: `باز کردن خودکار تصویر یا داستان‌های من هنگام اجرا`,
-    autoNavOff: `ماندن در گفتگو هنگام تولید`,
-    themeDark: `حالت تاریک`,
-    themeLight: `حالت روشن`,
-    themeHintDark: `تم تاریک با جزئیات طلایی`,
-    themeHintLight: `تم روشن و شفاف در همه صفحات`,
-    notifOn: `فعال — هشدار پس از پایان تولید`,
-    notifOff: `اطلاع‌رسانی هنگام آماده شدن تصاویر`,
-    notifDenied: `در تنظیمات مرورگر مسدود شده`,
-    notifUnsupported: `در این مرورگر پشتیبانی نمی‌شود`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `اعلان‌ها با موفقیت فعال شدند.`,
-    aboutDetails: `استودیوی وب یکپارچه برای گفتگوی هوش مصنوعی، تصویرسازی و داستان‌نویسی با کلیدهای رمزنگاری‌شده (BYOK).`,
-    premiumDetails: `YFactory با کلیدهای API شخصی شما (BYOK) کار می‌کند. طرح‌های ویژه هم‌زمان با انتشار عمومی ارائه می‌شوند.`,
-  },
-  'zh-cn': {
-    autoNavTitle: `聊天自动跳转`,
-    autoNavOn: `执行命令时自动跳转至图像或我的故事页面`,
-    autoNavOff: `执行期间停留在聊天界面`,
-    themeDark: `深色模式`,
-    themeLight: `浅色模式`,
-    themeHintDark: `深色界面配金色点缀`,
-    themeHintLight: `全局明亮浅色主题`,
-    notifOn: `已开启 — 生成完成时发送提醒`,
-    notifOff: `图像或故事生成完成时提醒您`,
-    notifDenied: `已在浏览器权限中被禁止`,
-    notifUnsupported: `当前浏览器不支持通知`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `通知已成功开启。`,
-    aboutDetails: `集成 AI 聊天、图像生成与故事创作的一体化平台，采用加密用户自带密钥 (BYOK) 架构。`,
-    premiumDetails: `YFactory 当前采用 BYOK 模式，直接使用您的个人 API 密钥。订阅计划将在正式发布时推出。`,
-  },
-  'zh-tw': {
-    autoNavTitle: `聊天自動跳轉`,
-    autoNavOn: `執行指令時自動跳轉至圖片或我的故事頁面`,
-    autoNavOff: `執行期間停留在聊天畫面`,
-    themeDark: `深色模式`,
-    themeLight: `淺色模式`,
-    themeHintDark: `深色介面搭配金色點綴`,
-    themeHintLight: `全站明亮淺色主題`,
-    notifOn: `已開啟 — 生成完成時傳送提醒`,
-    notifOff: `圖片或故事生成完成時提醒您`,
-    notifDenied: `已在瀏覽器權限中被封鎖`,
-    notifUnsupported: `此瀏覽器不支援通知`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `通知已成功開啟。`,
-    aboutDetails: `整合 AI 聊天、圖片生成與故事創作的一體化平台，採用加密使用者自備金鑰 (BYOK) 架構。`,
-    premiumDetails: `YFactory 目前採用 BYOK 模式，直接使用您的個人 API 金鑰。訂閱方案將於正式發布時推出。`,
-  },
-  ja: {
-    autoNavTitle: `チャットから自動移動`,
-    autoNavOn: `実行時に画像またはマイストーリー画面へ移動`,
-    autoNavOff: `生成中もチャット画面にとどまる`,
-    themeDark: `ダークモード`,
-    themeLight: `ライトモード`,
-    themeHintDark: `ゴールドアクセントのダークテーマ`,
-    themeHintLight: `全ページ対応の明るいライトテーマ`,
-    notifOn: `有効 — 生成完了時に通知`,
-    notifOff: `画像やシーンの完成時に通知する`,
-    notifDenied: `ブラウザ設定でブロックされています`,
-    notifUnsupported: `このブラウザでは非対応です`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `通知が有効になりました。`,
-    aboutDetails: `暗号化された BYOK API キーで動作する、AI チャット・画像生成・ストーリー制作の統合スタジオです。`,
-    premiumDetails: `YFactory はご自身の API キー（BYOK）で利用できます。プレミアムプランは正式公開時に提供予定です。`,
-  },
-  ko: {
-    autoNavTitle: `채팅에서 자동 이동`,
-    autoNavOn: `작업 실행 시 이미지 또는 내 스토리로 이동`,
-    autoNavOff: `생성 중에도 채팅 화면 유지`,
-    themeDark: `다크 모드`,
-    themeLight: `라이트 모드`,
-    themeHintDark: `골드 포인트가 있는 다크 테마`,
-    themeHintLight: `모든 페이지에 적용되는 밝은 테마`,
-    notifOn: `켜짐 — 생성 완료 시 알림`,
-    notifOff: `이미지나 장면이 완성되면 알림 받기`,
-    notifDenied: `브라우저 권한에서 차단됨`,
-    notifUnsupported: `이 브라우저에서는 지원되지 않음`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `알림이 활성화되었습니다.`,
-    aboutDetails: `암호화된 BYOK API 키로 동작하는 통합 AI 채팅·이미지·스토리 웹 스튜디오입니다.`,
-    premiumDetails: `YFactory는 개인 API 키(BYOK)로 작동합니다. 프리미엄 요금제는 정식 출시와 함께 제공됩니다.`,
-  },
-  hi: {
-    autoNavTitle: `चैट से ऑटो-नेविगेट`,
-    autoNavOn: `कार्य चलने पर छवि या मेरी कहानियाँ पेज खोलें`,
-    autoNavOff: `निर्माण के दौरान चैट में ही रहें`,
-    themeDark: `डार्क मोड`,
-    themeLight: `लाइट मोड`,
-    themeHintDark: `गोल्ड एक्सेंट के साथ डार्क थीम`,
-    themeHintLight: `सभी पेजों के लिए उज्ज्वल लाइट थीम`,
-    notifOn: `सक्षम — निर्माण पूर्ण होने पर सूचना`,
-    notifOff: `छवियाँ तैयार होने पर सूचित करें`,
-    notifDenied: `ब्राउज़र अनुमतियों में अवरुद्ध`,
-    notifUnsupported: `इस ब्राउज़र में समर्थित नहीं`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `सूचनाएँ सफलतापूर्वक सक्षम हो गईं।`,
-    aboutDetails: `एन्क्रिप्टेड BYOK API कुंजियों के साथ AI चैट, छवि निर्माण और कहानी उत्पादन का एकीकृत वेब स्टूडियो।`,
-    premiumDetails: `YFactory आपकी स्वयं की API कुंजियों (BYOK) पर चलता है। प्रीमियम प्लान आधिकारिक लॉन्च पर आएंगे।`,
-  },
-  id: {
-    autoNavTitle: `Navigasi otomatis dari Obrolan`,
-    autoNavOn: `Buka halaman Gambar atau Cerita Saya saat aksi berjalan`,
-    autoNavOff: `Tetap di dalam Obrolan selama proses`,
-    themeDark: `Mode Gelap`,
-    themeLight: `Mode Terang`,
-    themeHintDark: `Tema gelap elegan dengan aksen emas`,
-    themeHintLight: `Tema terang bersih di semua halaman`,
-    notifOn: `Aktif — beri tahu saat pembuatan selesai`,
-    notifOff: `Beri tahu saat gambar atau adegan selesai`,
-    notifDenied: `Diblokir di izin browser`,
-    notifUnsupported: `Tidak didukung di browser ini`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Notifikasi berhasil diaktifkan.`,
-    aboutDetails: `Studio web terpadu untuk obrolan AI, pembuatan gambar, dan produksi cerita dengan kunci API BYOK terenkripsi.`,
-    premiumDetails: `YFactory berjalan dengan kunci API Anda sendiri (BYOK). Paket premium akan hadir saat peluncuran publik.`,
-  },
-  bn: {
-    autoNavTitle: `চ্যাট থেকে অটো-নেভিগেট`,
-    autoNavOn: `অ্যাকশন চললে ছবি বা আমার গল্প পেজে যান`,
-    autoNavOff: `তৈরি চলার সময় চ্যাটেই থাকুন`,
-    themeDark: `ডার্ক মোড`,
-    themeLight: `লাইট মোড`,
-    themeHintDark: `সোনালি অ্যাকসেন্টসহ ডার্ক থিম`,
-    themeHintLight: `সব পেজের জন্য উজ্জ্বল লাইট থিম`,
-    notifOn: `চালু — তৈরি শেষ হলে নোটিফিকেশন`,
-    notifOff: `ছবি বা দৃশ্য তৈরি হলে জানান`,
-    notifDenied: `ব্রাউজার অনুমতিতে ব্লক করা`,
-    notifUnsupported: `এই ব্রাউজারে সমর্থিত নয়`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `নোটিফিকেশন সফলভাবে চালু হয়েছে।`,
-    aboutDetails: `এনক্রিপ্টেড BYOK API কী-সহ AI চ্যাট, ছবি তৈরি ও গল্প নির্মাণের সমন্বিত ওয়েব স্টুডিও।`,
-    premiumDetails: `YFactory আপনার নিজস্ব API কী (BYOK) দিয়ে চলে। প্রিমিয়াম প্ল্যান পাবলিক লঞ্চে আসবে।`,
-  },
-  en: {
-    autoNavTitle: `Auto-navigate from Chat`,
-    autoNavOn: `Jump to Image or My Stories when Chat runs an action`,
-    autoNavOff: `Stay inside Chat while actions run`,
-    themeDark: `Dark Mode`,
-    themeLight: `Light Mode`,
-    themeHintDark: `Dark workspace with gold accents`,
-    themeHintLight: `Bright light theme across all pages`,
-    notifOn: `Enabled — alerts when generations finish`,
-    notifOff: `Notify when image or story generation completes`,
-    notifDenied: `Blocked in browser permissions`,
-    notifUnsupported: `Unsupported in this browser`,
-    notifTestTitle: `YFactory AI`,
-    notifTestBody: `Notifications are now enabled.`,
-    aboutDetails: `Unified web studio for AI chat, image generation, and story production powered by encrypted BYOK user API keys.`,
-    premiumDetails: `YFactory runs on BYOK (bring your own API keys). Subscription plans and expanded key slots will launch with the public release.`,
-  },
-};
-
-function getExtraSettingsCopy(lang: string): ExtraSettingsCopy {
-  const lower = lang.trim().toLowerCase();
-  const base = lower.split('-')[0] ?? 'en';
-  return EXTRA_SETTINGS_COPY[lower] ?? EXTRA_SETTINGS_COPY[base] ?? EXTRA_SETTINGS_COPY.en!;
+function getSectionMeta(
+  section: DefaultAppSection,
+  isAr: boolean,
+  isFr: boolean,
+): { label: string; desc: string } {
+  if (section === 'chat') {
+    return {
+      label: isAr ? 'الدردشة (Chat)' : isFr ? 'Discussion (Chat)' : 'Chat',
+      desc: isAr
+        ? 'ابدأ مباشرةً بمحادثة جديدة ونظيفة عند فتح التطبيق'
+        : 'Open directly into a clean new AI chat on launch',
+    };
+  }
+  if (section === 'image') {
+    return {
+      label: isAr ? 'استوديو الصور (Images)' : isFr ? 'Images' : 'Image Studio',
+      desc: isAr
+        ? 'افتح توليد وتعديل الصور كواجهة رئيسية'
+        : 'Launch straight into image generation and editing',
+    };
+  }
+  if (section === 'stories') {
+    return {
+      label: isAr ? 'قصصي (My Stories)' : isFr ? 'Mes histoires' : 'My Stories',
+      desc: isAr
+        ? 'افتح مصنع القصص المصوّرة وناشر كتب PDF مباشرةً'
+        : 'Launch into Story Factory & PDF Book Publisher',
+    };
+  }
+  if (section === 'code') {
+    return {
+      label: isAr ? 'البرمجة (YF Code)' : isFr ? 'Code' : 'Code (YF Code)',
+      desc: isAr
+        ? 'افتح مساحة البرمجة المرتبطة بـ IDE مباشرةً'
+        : 'Launch into your IDE-connected coding workspace',
+    };
+  }
+  return {
+    label: isAr ? 'الطلاب (Students)' : isFr ? 'Étudiants' : 'Students',
+    desc: isAr
+      ? 'افتح المدرس الذكي والامتحانات التفاعلية مباشرةً'
+      : 'Launch into AI Teacher & interactive study studio',
+  };
 }
 
 export default function SettingsPage({
   user,
   getIdToken,
   initialSubview = null,
+  initialSkillScope = 'all',
+  activeSkillCount = 0,
   initialModelTarget = null,
   onBack,
   onLogout,
@@ -418,9 +177,13 @@ export default function SettingsPage({
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const isRtl = isRtlLanguage(locale);
+  const isAr = locale.toLowerCase().startsWith('ar');
+  const isFr = locale.toLowerCase().startsWith('fr');
   const currentLang = findLanguageOption(locale);
-  const extraCopy = getExtraSettingsCopy(locale);
 
+  const [subview, setSubview] = useState<SettingsSubview>(initialSubview);
+
+  // Storage & key pool
   const [storageUsage, setStorageUsage] = useState<{
     configured: boolean;
     usedBytes: number | null;
@@ -428,32 +191,209 @@ export default function SettingsPage({
   } | null>(null);
   const [storageUsageError, setStorageUsageError] = useState('');
   const [keyPoolStatus, setKeyPoolStatus] = useState<KeyPoolProviderStatus[] | null>(null);
-  const [keyPoolStatusError, setKeyPoolStatusError] = useState('');
   const [cloudinaryEnabled, setCloudinaryEnabled] = useState(true);
+
+  // Theme, notifications, auto-nav
   const [chatAutoNavigate, setChatAutoNavigate] = useState<boolean>(readChatAutoNavigate);
   const [theme, setTheme] = useState<AppTheme>(readAppTheme);
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(readNotificationsEnabled);
   const [notifStatus, setNotifStatus] = useState<NotificationAvailability>(getNotificationAvailability);
   const [notifBusy, setNotifBusy] = useState(false);
-  const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
-  const [settingsSubview, setSettingsSubview] = useState<'about' | 'premium' | 'api-keys' | null>(initialSubview);
+
+  // Profile Display Name
+  const savedLocalName = user.uid ? readSavedDisplayName(user.uid) : '';
+  const initialDisplayName = savedLocalName || user.displayName || '';
+  const [nameDraft, setNameDraft] = useState(initialDisplayName);
+  const [savedName, setSavedName] = useState(initialDisplayName);
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameFeedback, setNameFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Language subview state
+  const [langSearch, setLangSearch] = useState('');
+  const [pendingLangCode, setPendingLangCode] = useState(currentLang.code);
+  const [langSavedMsg, setLangSavedMsg] = useState('');
+
+  // Chat Text Size subview state
+  const [fontSize, setFontSize] = useState<ChatFontSizeLevel>(readChatFontSize);
+  const [fontSavedMsg, setFontSavedMsg] = useState('');
+
+  // Default Startup Screen subview state
+  const [defaultSec, setDefaultSec] = useState<DefaultAppSection>(readDefaultAppSection);
+  const [secSavedMsg, setSecSavedMsg] = useState('');
+
+  // Voices subview state
+  const speechSupported = isSpeechSynthesisSupported();
+  const [voices, setVoices] = useState<RealSpeechVoiceOption[]>(listRealSpeechVoices);
+  const [selectedVoiceUri, setSelectedVoiceUri] = useState<string>(readPreferredVoiceUri);
+  const [voiceFilter, setVoiceFilter] = useState<'all' | 'ar' | 'en' | 'fr'>('all');
+  const [voiceSearch, setVoiceSearch] = useState('');
+  const [speakingVoiceUri, setSpeakingVoiceUri] = useState<string | null>(null);
+  const [voiceSavedMsg, setVoiceSavedMsg] = useState('');
 
   const signOutDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
   const deleteAccountDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
-  const displayName = user.displayName || user.email || t('settings.creator');
-  const initials = (user.displayName || user.email || 'Y')
+
+  const displayName = savedName || user.displayName || user.email || t('settings.creator');
+  const initials = (displayName || 'Y')
     .split(/[\s@]+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase())
     .join('');
 
-  const toggleChatAutoNavigate = () => {
-    setChatAutoNavigate((current) => {
-      const next = !current;
-      writeChatAutoNavigate(next);
-      return next;
-    });
+  useEffect(() => {
+    setPendingLangCode(currentLang.code);
+  }, [currentLang.code]);
+
+  useEffect(() => {
+    if (!speechSupported) return;
+    const refreshVoices = () => setVoices(listRealSpeechVoices());
+    refreshVoices();
+    const synth = window.speechSynthesis;
+    synth.addEventListener?.('voiceschanged', refreshVoices);
+    // Android Chrome sometimes populates voices slightly asynchronously
+    const retryTimer = window.setTimeout(refreshVoices, 350);
+    return () => {
+      window.clearTimeout(retryTimer);
+      synth.removeEventListener?.('voiceschanged', refreshVoices);
+      stopSpeechPreview();
+    };
+  }, [speechSupported]);
+
+  useEffect(() => {
+    if (!getIdToken) return;
+    let active = true;
+    void (async () => {
+      try {
+        const token = await getIdToken();
+        const [providersResult, usageResult, keyStatusResult] = await Promise.allSettled([
+          loadProviders(token),
+          loadStorageUsage(token),
+          loadKeyPoolStatus(token),
+        ]);
+        if (!active) return;
+        if (providersResult.status === 'fulfilled') {
+          setCloudinaryEnabled(
+            providersResult.value.some((p) => p.id === 'cloudinary' && p.enabled),
+          );
+        }
+        if (keyStatusResult.status === 'fulfilled') {
+          setKeyPoolStatus(keyStatusResult.value);
+        }
+        if (usageResult.status === 'rejected') {
+          setStorageUsage(null);
+          setStorageUsageError(t('settings.storageLoadFailed'));
+          return;
+        }
+        setStorageUsage(usageResult.value);
+        setStorageUsageError('');
+      } catch {
+        if (active) setStorageUsageError(t('settings.storageLoadFailed'));
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [getIdToken, t]);
+
+  const handleSaveProfileName = async () => {
+    const clean = sanitizeDisplayName(nameDraft);
+    if (!clean || nameSaving) return;
+    setNameSaving(true);
+    setNameFeedback(null);
+    try {
+      await updateFirebaseDisplayName(clean);
+      if (user.uid) {
+        writeSavedDisplayName(user.uid, clean);
+        markDisplayNamePromptCompleted(user.uid);
+      }
+      setSavedName(clean);
+      setNameDraft(clean);
+      setNameFeedback({
+        ok: true,
+        text: isAr ? 'تم حفظ اسم العرض بنجاح.' : 'Display name saved.',
+      });
+    } catch {
+      if (user.uid) {
+        writeSavedDisplayName(user.uid, clean);
+        markDisplayNamePromptCompleted(user.uid);
+        setSavedName(clean);
+        setNameFeedback({
+          ok: true,
+          text: isAr ? 'تم حفظ اسم العرض على جهازك.' : 'Display name saved locally.',
+        });
+      } else {
+        setNameFeedback({
+          ok: false,
+          text: isAr ? 'تعذّر حفظ اسم العرض.' : 'Could not update display name.',
+        });
+      }
+    } finally {
+      setNameSaving(false);
+    }
+  };
+
+  const handleSelectFontSize = (next: ChatFontSizeLevel) => {
+    setFontSize(next);
+    writeChatFontSize(next);
+    setFontSavedMsg(
+      isAr ? 'تم حفظ وتطبيق حجم الخط فوراً على المحادثات.' : 'Font size saved & applied to chat.',
+    );
+  };
+
+  const handleSelectDefaultSection = (next: DefaultAppSection) => {
+    setDefaultSec(next);
+    writeDefaultAppSection(next);
+    setSecSavedMsg(
+      isAr
+        ? 'تم الحفظ — ستُفتح هذه الواجهة تلقائياً عند تشغيل التطبيق.'
+        : 'Saved — this screen will open automatically on launch.',
+    );
+  };
+
+  const handleSelectVoice = (uri: string) => {
+    setSelectedVoiceUri(uri);
+    writePreferredVoiceUri(uri);
+    setVoiceSavedMsg(
+      isAr ? 'تم حفظ الصوت المختار للقراءة المسموعة.' : 'Read-aloud voice saved.',
+    );
+  };
+
+  const handlePreviewVoice = (uri: string, voiceLang?: string) => {
+    if (!speechSupported) return;
+    const key = uri || '__auto__';
+    if (speakingVoiceUri === key) {
+      stopSpeechPreview();
+      setSpeakingVoiceUri(null);
+      return;
+    }
+    try {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const targetLang = (voiceLang || (isAr ? 'ar-SA' : isFr ? 'fr-FR' : 'en-US')).toLowerCase();
+      const sample = targetLang.startsWith('ar')
+        ? 'مرحباً بك في YFactory AI، هذا صوت القراءة المسموعة.'
+        : targetLang.startsWith('fr')
+          ? 'Bienvenue sur YFactory AI, ceci est un aperçu vocal.'
+          : 'Welcome to YFactory AI. This is a preview of this voice.';
+      const utt = new window.SpeechSynthesisUtterance(sample);
+      const rawVoices = synth.getVoices();
+      const exact = uri
+        ? rawVoices.find((v) => v.voiceURI === uri || v.name === uri)
+        : rawVoices.find((v) => v.lang.toLowerCase().startsWith(targetLang.split('-')[0] || 'ar'));
+      if (exact) {
+        utt.voice = exact;
+        utt.lang = exact.lang;
+      } else {
+        utt.lang = voiceLang || (isAr ? 'ar-SA' : 'en-US');
+      }
+      utt.onend = () => setSpeakingVoiceUri((cur) => (cur === key ? null : cur));
+      utt.onerror = () => setSpeakingVoiceUri((cur) => (cur === key ? null : cur));
+      setSpeakingVoiceUri(key);
+      synth.speak(utt);
+    } catch {
+      setSpeakingVoiceUri(null);
+    }
   };
 
   const handleToggleTheme = () => {
@@ -469,8 +409,8 @@ export default function SettingsPage({
     setNotifBusy(true);
     try {
       const result = await toggleAppNotifications(!notificationsEnabled, {
-        title: extraCopy.notifTestTitle,
-        body: extraCopy.notifTestBody,
+        title: 'YFactory AI',
+        body: isAr ? 'تم تفعيل الإشعارات بنجاح.' : 'Notifications are now enabled.',
       });
       setNotificationsEnabled(result.enabled);
       setNotifStatus(result.status);
@@ -479,425 +419,896 @@ export default function SettingsPage({
     }
   };
 
-  useEffect(() => {
-    if (!getIdToken) {
-      setKeyPoolStatusError(t('settings.keyPoolLoadFailed'));
-      return;
-    }
-    let active = true;
-    void (async () => {
-      try {
-        const token = await getIdToken();
-        const [providersResult, usageResult, keyStatusResult] = await Promise.allSettled([
-          loadProviders(token),
-          loadStorageUsage(token),
-          loadKeyPoolStatus(token),
-        ]);
-        if (!active) return;
-        if (providersResult.status === 'fulfilled') {
-          setCloudinaryEnabled(
-            providersResult.value.some((provider) => provider.id === 'cloudinary' && provider.enabled),
-          );
-        }
-        if (keyStatusResult.status === 'fulfilled') {
-          setKeyPoolStatus(keyStatusResult.value);
-          setKeyPoolStatusError('');
-        } else {
-          setKeyPoolStatus(null);
-          setKeyPoolStatusError(t('settings.keyPoolLoadFailed'));
-        }
-        if (usageResult.status === 'rejected') {
-          setStorageUsage(null);
-          setStorageUsageError(t('settings.storageLoadFailed'));
-          return;
-        }
-        setStorageUsage(usageResult.value);
-        setStorageUsageError('');
-      } catch {
-        if (active) {
-          setStorageUsageError(t('settings.storageLoadFailed'));
-          setKeyPoolStatusError(t('settings.keyPoolLoadFailed'));
-        }
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [getIdToken, t]);
+  const handleToggleAutoNav = () => {
+    setChatAutoNavigate((current) => {
+      const next = !current;
+      writeChatAutoNavigate(next);
+      return next;
+    });
+  };
 
-  if (settingsSubview === 'api-keys') {
-    return (
-      <main className="auth-screen settings-screen" dir={isRtl ? 'rtl' : 'ltr'}>
-        <div className="settings-shell">
-          <header className="settings-topbar">
+  const allLanguages = useMemo(() => getAvailableLanguages(), []);
+  const filteredLanguages = useMemo(() => {
+    const q = langSearch.trim().toLowerCase();
+    if (!q) return allLanguages;
+    return allLanguages.filter(
+      (l) =>
+        l.nativeName.toLowerCase().includes(q) ||
+        l.englishName.toLowerCase().includes(q) ||
+        l.code.toLowerCase().includes(q),
+    );
+  }, [allLanguages, langSearch]);
+
+  const filteredVoices = useMemo(() => {
+    const q = voiceSearch.trim().toLowerCase();
+    return voices.filter((v) => {
+      if (voiceFilter !== 'all' && !v.lang.toLowerCase().startsWith(voiceFilter)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        v.name.toLowerCase().includes(q) ||
+        v.lang.toLowerCase().includes(q)
+      );
+    });
+  }, [voices, voiceFilter, voiceSearch]);
+
+  const activeFontSpec =
+    CHAT_FONT_SIZE_SPECS.find((s) => s.level === fontSize) ?? CHAT_FONT_SIZE_SPECS[2]!;
+  const currentFontLabel = isAr
+    ? activeFontSpec.labelAr
+    : isFr
+      ? activeFontSpec.labelFr
+      : activeFontSpec.labelEn;
+
+  const currentDefaultMeta = getSectionMeta(defaultSec, isAr, isFr);
+  const currentVoiceName = useMemo(() => {
+    if (!selectedVoiceUri) {
+      return isAr ? 'تلقائي حسب اللغة' : isFr ? 'Automatique' : 'Automatic';
+    }
+    const found = voices.find((v) => v.voiceURI === selectedVoiceUri);
+    return found ? found.name : selectedVoiceUri;
+  }, [selectedVoiceUri, voices, isAr, isFr]);
+
+  const subviewTitle = (): string => {
+    switch (subview) {
+      case 'profile':
+        return isAr ? 'الملف الشخصي والحساب' : isFr ? 'Profil et compte' : 'Profile & Account';
+      case 'skills':
+        return isAr ? 'المهارات (Skills)' : 'Skills';
+      case 'api-keys':
+        return t('settings.apiKeysTitle');
+      case 'language':
+        return t('settings.language');
+      case 'font-size':
+        return isAr ? 'حجم النص في المحادثة' : isFr ? 'Taille du texte' : 'Chat Text Size';
+      case 'default-screen':
+        return isAr ? 'الواجهة الافتراضية' : isFr ? 'Écran par défaut' : 'Default Startup Screen';
+      case 'voice':
+        return isAr ? 'الأصوات والقراءة المسموعة' : isFr ? 'Voix de lecture' : 'Voice & Read-Aloud';
+      case 'preferences':
+        return isAr ? 'المظهر والتفضيلات' : isFr ? 'Apparence et préférences' : 'Appearance & Preferences';
+      case 'storage-about':
+        return isAr ? 'التخزين وحول YFactory' : isFr ? 'Stockage et À propos' : 'Storage & About';
+      default:
+        return t('settings.title');
+    }
+  };
+
+  const handleTopBack = () => {
+    stopSpeechPreview();
+    setSpeakingVoiceUri(null);
+    if (subview !== null) {
+      setSubview(null);
+    } else {
+      onBack();
+    }
+  };
+
+  return (
+    <main className="auth-screen settings-screen yf-stg-root" dir={isRtl ? 'rtl' : 'ltr'}>
+      <div className="settings-shell yf-stg-shell">
+        {/* ONE single, clean, unified Settings Header */}
+        <header className="yf-stg-topbar">
+          <button
+            className="yf-stg-back-btn"
+            type="button"
+            onClick={handleTopBack}
+            aria-label={subview ? (isAr ? 'رجوع للإعدادات' : 'Back to Settings') : t('settings.backToDashboard')}
+            data-testid={subview ? 'button-settings-subpage-back' : 'button-settings-back'}
+          >
+            <ArrowLeft size={19} aria-hidden="true" />
+          </button>
+          <h1 className="yf-stg-topbar-title">{subviewTitle()}</h1>
+          {subview === null ? (
             <button
-              className="settings-back"
+              className="yf-stg-icon-action"
               type="button"
-              onClick={() => setSettingsSubview(null)}
-              data-testid="button-secrets-back"
+              onClick={() => signOutDialogRef.current?.open()}
+              aria-label={t('settings.logout')}
+              title={t('settings.logout')}
+              data-testid="button-settings-logout"
             >
-              <ArrowLeft size={17} aria-hidden="true" />
-              <span>{t('settings.backToSettings')}</span>
+              <LogOut size={17} aria-hidden="true" />
             </button>
-            <div className="settings-brand" aria-label="YFactory">
-              <span className="settings-brand-mark">Y</span>
-              <span>YFactory</span>
-            </div>
-            <span className="settings-back-spacer" aria-hidden="true" />
-          </header>
-          <div className="settings-content api-keys-page-content">
+          ) : (
+            <span className="yf-stg-topbar-spacer" aria-hidden="true" />
+          )}
+        </header>
+
+        {/* SUBVIEW: SKILLS */}
+        {subview === 'skills' && (
+          <div className="yf-stg-subview yf-stg-subview-wide" data-testid="settings-subview-skills">
+            <SkillsSettingsPanel
+              locale={locale}
+              initialScope={initialSkillScope}
+              getIdToken={getIdToken}
+              onBack={() => setSubview(null)}
+            />
+          </div>
+        )}
+
+        {/* SUBVIEW: API KEYS / PROVIDER CENTER */}
+        {subview === 'api-keys' && (
+          <div className="yf-stg-subview yf-stg-subview-wide" data-testid="settings-subview-api-keys">
             <ProviderCenter
               userId={user.uid}
               getIdToken={getIdToken}
               initialModelTarget={initialModelTarget}
             />
           </div>
-        </div>
-      </main>
-    );
-  }
+        )}
 
-  if (settingsSubview === 'about' || settingsSubview === 'premium') {
-    const isPremium = settingsSubview === 'premium';
-    return (
-      <main className="auth-screen settings-screen" dir={isRtl ? 'rtl' : 'ltr'}>
-        <div className="settings-shell">
-          <header className="settings-topbar">
-            <button
-              className="settings-back"
-              type="button"
-              onClick={() => setSettingsSubview(null)}
-              data-testid="button-settings-subpage-back"
-            >
-              <ArrowLeft size={17} aria-hidden="true" />
-              <span>{t('settings.backToSettings')}</span>
-            </button>
-            <div className="settings-brand" aria-label="YFactory">
-              <span className="settings-brand-mark">Y</span>
-              <span>YFactory</span>
-            </div>
-            <span className="settings-back-spacer" aria-hidden="true" />
-          </header>
-          <section className="settings-info-card" data-testid={`settings-info-${settingsSubview}`}>
-            <span className="settings-info-icon" aria-hidden="true">
-              {isPremium ? <Sparkles size={24} /> : <Info size={24} />}
-            </span>
-            <h1>{isPremium ? t('settings.premiumFeatures') : t('settings.aboutYFactory')}</h1>
-            <p>{isPremium ? extraCopy.premiumDetails : extraCopy.aboutDetails}</p>
-            <span className="settings-status-pill">
-              {isPremium ? t('settings.comingSoon') : 'YFactory AI · Web Studio'}
-            </span>
-          </section>
-        </div>
-      </main>
-    );
-  }
-
-  const notifHint =
-    notifStatus === 'unsupported'
-      ? extraCopy.notifUnsupported
-      : notifStatus === 'denied'
-        ? extraCopy.notifDenied
-        : notificationsEnabled
-          ? extraCopy.notifOn
-          : extraCopy.notifOff;
-
-  return (
-    <main className="auth-screen settings-screen" dir={isRtl ? 'rtl' : 'ltr'}>
-      <div className="settings-shell">
-        <header className="settings-topbar">
-          <button className="settings-back" type="button" onClick={onBack} data-testid="button-settings-back">
-            <ArrowLeft size={17} aria-hidden="true" />
-            <span>{t('settings.backToDashboard')}</span>
-          </button>
-          <div className="settings-brand" aria-label="YFactory">
-            <span className="settings-brand-mark">Y</span>
-            <span>YFactory</span>
-          </div>
-          <button
-            className="settings-logout"
-            type="button"
-            onClick={() => signOutDialogRef.current?.open()}
-            data-testid="button-settings-logout"
-          >
-            <LogOut size={16} aria-hidden="true" />
-            <span>{t('settings.logout')}</span>
-          </button>
-        </header>
-
-        <div className="settings-content">
-          <div className="settings-heading">
-            <div>
-              <div className="settings-eyebrow"><span /> {t('settings.accountEyebrow')}</div>
-              <h1>{t('settings.title')}</h1>
-              <p>{t('settings.subtitle')}</p>
-            </div>
-            <button className="settings-mobile-back" type="button" onClick={onBack} aria-label={t('settings.backToDashboard')} data-testid="button-settings-mobile-back">
-              <ArrowLeft size={18} />
-            </button>
-          </div>
-
-          <section className="account-panel" aria-labelledby="account-title">
-            <div className="section-kicker">{t('settings.account')}</div>
-            <div className="account-info">
-              {user.photoURL ? (
-                <img className="account-avatar" src={user.photoURL} alt="" loading="lazy" data-testid="img-account-avatar" />
-              ) : (
-                <div className="account-avatar account-avatar-fallback" aria-hidden="true">
-                  {initials || <UserRound size={21} />}
+        {/* SUBVIEW: PROFILE & ACCOUNT */}
+        {subview === 'profile' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-profile">
+            <section className="yf-stg-card">
+              <div className="yf-stg-profile-hero">
+                {user.photoURL ? (
+                  <img className="account-avatar" src={user.photoURL} alt="" loading="lazy" data-testid="img-account-avatar" />
+                ) : (
+                  <div className="account-avatar account-avatar-fallback" aria-hidden="true">
+                    {initials || <UserRound size={22} />}
+                  </div>
+                )}
+                <div className="yf-stg-profile-meta">
+                  <strong data-testid="text-account-name">{displayName}</strong>
+                  {user.email && <small data-testid="text-account-email">{user.email}</small>}
+                  <span className="account-verified">
+                    <ShieldCheck size={14} /> <span>{t('settings.signedIn')}</span>
+                  </span>
                 </div>
-              )}
-              <div className="account-copy">
-                <h2 id="account-title" data-testid="text-account-name">{displayName}</h2>
-                {user.email && <p data-testid="text-account-email">{user.email}</p>}
               </div>
-              <span className="account-verified"><ShieldCheck size={15} /> <span>{t('settings.signedIn')}</span></span>
-            </div>
-          </section>
 
-          <section className="settings-preferences-panel" aria-label={t('settings.language')}>
-            <div className="settings-preference-row">
-              <div className="settings-preference-copy">
-                <Globe2 size={19} aria-hidden="true" />
-                <strong>{t('settings.language')}</strong>
+              <div className="yf-profile-edit-row">
+                <label className="yf-settings-field-label" htmlFor="yf-profile-display-name">
+                  <Pencil size={13} aria-hidden="true" />
+                  <span>
+                    {isAr
+                      ? 'اسم العرض (لا يغيّر البريد أو تسجيل Google)'
+                      : 'Display name (keeps your email & Google login intact)'}
+                  </span>
+                </label>
+                <div className="yf-profile-edit-controls">
+                  <input
+                    id="yf-profile-display-name"
+                    type="text"
+                    inputMode="text"
+                    autoComplete="name"
+                    maxLength={60}
+                    dir="auto"
+                    className="yf-settings-text-input"
+                    value={nameDraft}
+                    onChange={(e) => {
+                      setNameDraft(e.target.value);
+                      setNameFeedback(null);
+                    }}
+                    placeholder={isAr ? 'اكتب اسمك هنا...' : 'Enter your display name...'}
+                    data-testid="input-profile-display-name"
+                  />
+                  <button
+                    type="button"
+                    className="yf-settings-save-btn"
+                    disabled={
+                      nameSaving ||
+                      !sanitizeDisplayName(nameDraft) ||
+                      sanitizeDisplayName(nameDraft) === savedName
+                    }
+                    onClick={() => void handleSaveProfileName()}
+                    data-testid="button-save-profile-name"
+                  >
+                    <Save size={14} aria-hidden="true" />
+                    <span>{nameSaving ? (isAr ? 'جارٍ الحفظ...' : 'Saving...') : (isAr ? 'حفظ الاسم' : 'Save')}</span>
+                  </button>
+                </div>
+                {nameFeedback && (
+                  <p className={nameFeedback.ok ? 'yf-settings-ok' : 'settings-inline-error'} role="status">
+                    {nameFeedback.text}
+                  </p>
+                )}
               </div>
+            </section>
+
+            <section className="yf-stg-card">
               <button
                 type="button"
-                className="settings-language-trigger"
-                onClick={() => setLanguagePickerOpen(true)}
-                aria-haspopup="dialog"
-                data-testid="select-language"
+                className="yf-stg-action-row"
+                onClick={() => signOutDialogRef.current?.open()}
               >
-                <span dir="auto">{currentLang.nativeName}</span>
-                <ChevronDown size={16} aria-hidden="true" />
+                <LogOut size={18} aria-hidden="true" />
+                <span>{t('settings.logout')}</span>
               </button>
-            </div>
-          </section>
+            </section>
 
-          <section className="settings-preferences-panel" aria-label={t('settings.apiKeysTitle')}>
-            <button
-              className="settings-preference-link settings-secrets-link"
-              type="button"
-              onClick={() => setSettingsSubview('api-keys')}
-              data-testid="button-open-api-keys"
-            >
-              <span className="settings-preference-copy">
-                <LockKeyhole size={19} aria-hidden="true" />
-                <span className="settings-secrets-link-copy">
-                  <strong>{t('settings.apiKeysTitle')}</strong>
-                  <small>{t('settings.apiKeysEntryDescription')}</small>
-                </span>
-              </span>
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
-          </section>
-
-          <section className="settings-preferences-panel" aria-label={t('settings.preferences')}>
-            <div className="settings-preference-row">
-              <div className="settings-preference-copy">
-                <ArrowUpRight size={19} aria-hidden="true" />
-                <span className="settings-secrets-link-copy">
-                  <strong>{extraCopy.autoNavTitle}</strong>
-                  <small>
-                    {chatAutoNavigate ? extraCopy.autoNavOn : extraCopy.autoNavOff}
-                  </small>
-                </span>
+            <section className="danger-zone" aria-labelledby="danger-zone-title">
+              <div>
+                <h2 id="danger-zone-title">{t('settings.dangerZone')}</h2>
+                <p>{t('settings.deleteAccountDescription')}</p>
               </div>
-              <div className="settings-preference-state">
+              <button
+                className="settings-delete-account"
+                type="button"
+                onClick={() => deleteAccountDialogRef.current?.open()}
+                data-testid="button-delete-account"
+              >
+                <Trash2 size={16} aria-hidden="true" />
+                <span>{t('settings.deleteAccount')}</span>
+              </button>
+            </section>
+          </div>
+        )}
+
+        {/* SUBVIEW: LANGUAGE */}
+        {subview === 'language' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-language">
+            <div className="yf-stg-search-box">
+              <Search size={16} aria-hidden="true" />
+              <input
+                type="search"
+                inputMode="search"
+                enterKeyHint="search"
+                autoComplete="off"
+                value={langSearch}
+                onChange={(e) => setLangSearch(e.target.value)}
+                placeholder={isAr ? 'ابحث عن لغة...' : isFr ? 'Rechercher une langue...' : 'Search languages...'}
+              />
+              {langSearch && (
                 <button
                   type="button"
-                  className={chatAutoNavigate ? 'settings-switch is-on' : 'settings-switch'}
-                  role="switch"
-                  aria-checked={chatAutoNavigate}
-                  aria-label={extraCopy.autoNavTitle}
-                  onClick={toggleChatAutoNavigate}
-                  data-testid="toggle-chat-auto-navigate"
+                  className="yf-select-search-clear"
+                  onClick={() => setLangSearch('')}
+                  aria-label="Clear"
                 >
-                  <span />
+                  <X size={14} />
                 </button>
-              </div>
-            </div>
-
-            <div className="settings-preference-row">
-              <div className="settings-preference-copy">
-                <Bell size={19} aria-hidden="true" />
-                <span className="settings-secrets-link-copy">
-                  <strong>{t('settings.notifications')}</strong>
-                  <small>{notifHint}</small>
-                </span>
-              </div>
-              <div className="settings-preference-state">
-                <button
-                  type="button"
-                  className={notificationsEnabled ? 'settings-switch is-on' : 'settings-switch'}
-                  role="switch"
-                  aria-checked={notificationsEnabled}
-                  aria-label={t('settings.notifications')}
-                  disabled={notifBusy || notifStatus === 'unsupported'}
-                  onClick={() => void handleToggleNotifications()}
-                  data-testid="toggle-notifications"
-                >
-                  <span />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-preference-row">
-              <div className="settings-preference-copy">
-                {theme === 'dark' ? (
-                  <Moon size={19} aria-hidden="true" />
-                ) : (
-                  <Sun size={19} aria-hidden="true" />
-                )}
-                <span className="settings-secrets-link-copy">
-                  <strong>
-                    {theme === 'dark' ? extraCopy.themeDark : extraCopy.themeLight}
-                  </strong>
-                  <small>
-                    {theme === 'dark' ? extraCopy.themeHintDark : extraCopy.themeHintLight}
-                  </small>
-                </span>
-              </div>
-              <div className="settings-preference-state">
-                <button
-                  type="button"
-                  className={theme === 'dark' ? 'settings-switch is-on' : 'settings-switch'}
-                  role="switch"
-                  aria-checked={theme === 'dark'}
-                  aria-label={t('settings.darkMode')}
-                  onClick={handleToggleTheme}
-                  data-testid="toggle-dark-mode"
-                >
-                  <span />
-                </button>
-              </div>
-            </div>
-
-            <button
-              className="settings-preference-link"
-              type="button"
-              onClick={() => setSettingsSubview('about')}
-              data-testid="button-about-yfactory"
-            >
-              <span className="settings-preference-copy">
-                <Info size={19} aria-hidden="true" />
-                <strong>{t('settings.aboutYFactory')}</strong>
-              </span>
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
-            <button
-              className="settings-preference-link"
-              type="button"
-              onClick={() => setSettingsSubview('premium')}
-              data-testid="button-premium-features"
-            >
-              <span className="settings-preference-copy">
-                <Sparkles size={19} aria-hidden="true" />
-                <strong>{t('settings.premiumFeatures')}</strong>
-              </span>
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
-          </section>
-
-          <details className="account-panel key-pool-status-panel" data-testid="key-pool-status-panel" hidden>
-            <summary className="key-pool-status-summary">
-              <h2>{t('settings.keyPoolTitle')}</h2>
-              <ChevronDown size={18} aria-hidden="true" />
-            </summary>
-            <div className="key-pool-status-content">
-              {keyPoolStatusError ? (
-                <p className="settings-inline-error" role="status">{keyPoolStatusError}</p>
-              ) : !keyPoolStatus ? (
-                <p role="status">{t('settings.keyPoolLoading')}</p>
-              ) : keyPoolStatus.filter((provider) => provider.credentialCount > 0).length === 0 ? (
-                <p>{t('settings.keyPoolEmpty')}</p>
-              ) : (
-                <div className="key-pool-provider-list">
-                  {keyPoolStatus.filter((provider) => provider.credentialCount > 0).map((provider) => (
-                  <div className="key-pool-provider" key={provider.provider}>
-                    <div className="key-pool-provider-heading">
-                      <strong>{t(`settings.keyPoolProviders.${provider.provider}`)}</strong>
-                      <span>{t('settings.keyPoolCount', { count: provider.credentialCount })}</span>
-                    </div>
-                    {provider.credentials.length > 0 && (
-                      <ul>
-                        {provider.credentials.map((credential) => (
-                          <li key={`${provider.provider}-${credential.index}`}>
-                            <span>{t('settings.keyPoolIndex', { index: credential.index })}</span>
-                            <span>
-                              {credential.state === 'ready'
-                                ? t('settings.statusReady')
-                                : credential.state === 'disabled'
-                                  ? t('settings.statusDisabled')
-                                  : t('settings.keyPoolCooldownUntil', {
-                                      time: typeof credential.until === 'number'
-                                        ? new Date(credential.until).toLocaleString(locale)
-                                        : '—',
-                                    })}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                  ))}
-                </div>
               )}
             </div>
-          </details>
-          <section className="account-panel storage-usage-panel" aria-labelledby="cloudinary-usage-title">
-            <div className="section-kicker"><HardDrive size={14} /> {t('settings.cloudinaryStorage')}</div>
-            <h2 id="cloudinary-usage-title">{t('settings.storageUsage')}</h2>
-            {!storageUsage && storageUsageError ? (
-              <p className="settings-inline-error">{storageUsageError}</p>
-            ) : !cloudinaryEnabled ? (
-              <p>{t('settings.storageDisabled')}</p>
-            ) : storageUsage && !storageUsage.configured ? (
-              <p>{t('settings.storageCredentialsMissing')}</p>
-            ) : storageUsage?.configured && storageUsage.usedBytes !== null && storageUsage.limitBytes !== null ? (
-              <>
-                <div className="storage-usage-copy">
-                  <span>{formatBytes(storageUsage.usedBytes)} {t('settings.storageUsed')}</span>
-                  <span>{formatBytes(storageUsage.limitBytes)} {t('settings.storageLimit')}</span>
-                </div>
-                <div className="factory-storage-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) * 100))}>
-                  <span className={storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) >= 0.8 ? 'storage-warning' : ''} style={{ width: `${Math.min(100, storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) * 100)}%` }} />
-                </div>
-                {storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) >= 0.8 && <p className="settings-inline-warning">{t('settings.storageWarning')}</p>}
-              </>
-            ) : (
-              <p>{t('settings.storageUsageUnavailable')}</p>
-            )}
-          </section>
-          <section className="danger-zone" aria-labelledby="danger-zone-title">
-            <div>
-              <h2 id="danger-zone-title">{t('settings.dangerZone')}</h2>
-              <p>{t('settings.deleteAccountDescription')}</p>
-            </div>
-            <button
-              className="settings-delete-account"
-              type="button"
-              onClick={() => deleteAccountDialogRef.current?.open()}
-              data-testid="button-delete-account"
-            >
-              <Trash2 size={16} aria-hidden="true" />
-              <span>{t('settings.deleteAccount')}</span>
-            </button>
-          </section>
-        </div>
-        <footer className="settings-footer">
-          <span>YFactory</span>
-          <span className="footer-separator" />
-          <span>{t('settings.creatorWorkspace')}</span>
-        </footer>
-      </div>
 
-      <LanguagePickerDialog
-        open={languagePickerOpen}
-        currentCode={currentLang.code}
-        onClose={() => setLanguagePickerOpen(false)}
-        onSelect={(lang) => changeAppLanguage(lang.code)}
-      />
+            {langSavedMsg && (
+              <p className="yf-settings-ok" role="status">{langSavedMsg}</p>
+            )}
+
+            <div className="yf-stg-option-list">
+              {filteredLanguages.map((lang) => {
+                const active = lang.code === pendingLangCode;
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`yf-stg-option-card${active ? ' is-selected' : ''}`}
+                    onClick={() => {
+                      setPendingLangCode(lang.code);
+                      setLangSavedMsg('');
+                    }}
+                  >
+                    <span className="yf-stg-option-copy">
+                      <strong dir="auto">{lang.nativeName}</strong>
+                      <small>{lang.englishName}</small>
+                    </span>
+                    <span className={`yf-stg-radio${active ? ' is-selected' : ''}`} aria-hidden="true">
+                      <span />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="yf-stg-sticky-footer">
+              <button
+                type="button"
+                className="yf-settings-save-btn"
+                style={{ width: '100%' }}
+                disabled={pendingLangCode === currentLang.code}
+                onClick={() => {
+                  changeAppLanguage(pendingLangCode);
+                  setLangSavedMsg(
+                    isAr ? 'تم تطبيق اللغة وحفظها بنجاح.' : 'Language saved & applied.',
+                  );
+                }}
+                data-testid="button-confirm-settings-language"
+              >
+                <Check size={16} aria-hidden="true" />
+                <span>{isAr ? 'تأكيد وحفظ اللغة' : isFr ? 'Confirmer la langue' : 'Confirm & Save Language'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* SUBVIEW: CHAT TEXT SIZE */}
+        {subview === 'font-size' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-font-size">
+            <section className="yf-stg-card">
+              <div className="yf-stg-card-head">
+                <strong>{isAr ? 'معاينة فورية لرسالة في المحادثة' : 'Live Chat Message Preview'}</strong>
+                <span className="yf-stg-pill">{currentFontLabel}</span>
+              </div>
+              <div
+                className="yf-font-live-preview"
+                style={{ fontSize: `${activeFontSpec.pxExample}px` }}
+                dir="auto"
+              >
+                {isAr
+                  ? 'مرحباً! هكذا سيظهر حجم الخط فعلياً داخل محادثات YFactory AI في كل الرسائل والعناوين.'
+                  : isFr
+                    ? 'Bonjour ! Voici la taille réelle du texte dans vos discussions YFactory AI.'
+                    : 'Hello! This is the exact text size applied across your YFactory AI chat messages.'}
+              </div>
+
+              <div className="yf-font-slider-row">
+                <span style={{ fontSize: 12 }}>A</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={CHAT_FONT_SIZE_SPECS.length - 1}
+                  step={1}
+                  value={Math.max(0, CHAT_FONT_SIZE_SPECS.findIndex((s) => s.level === fontSize))}
+                  onChange={(e) => {
+                    const idx = Number(e.target.value);
+                    const next = CHAT_FONT_SIZE_SPECS[idx]?.level ?? 'md';
+                    handleSelectFontSize(next);
+                  }}
+                  aria-label={isAr ? 'حجم النص في المحادثة' : 'Chat text size'}
+                  data-testid="slider-chat-font-size"
+                />
+                <span style={{ fontSize: 20, fontWeight: 700 }}>A</span>
+              </div>
+            </section>
+
+            <div className="yf-stg-option-list">
+              {CHAT_FONT_SIZE_SPECS.map((spec) => {
+                const active = spec.level === fontSize;
+                const lbl = isAr ? spec.labelAr : isFr ? spec.labelFr : spec.labelEn;
+                return (
+                  <button
+                    key={spec.level}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`yf-stg-option-card${active ? ' is-selected' : ''}`}
+                    onClick={() => handleSelectFontSize(spec.level)}
+                  >
+                    <span className="yf-stg-option-copy">
+                      <strong>{lbl}</strong>
+                      <small dir="ltr">{spec.pxExample}px · {Math.round(spec.scale * 100)}%</small>
+                    </span>
+                    <span className={`yf-stg-radio${active ? ' is-selected' : ''}`} aria-hidden="true">
+                      <span />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {fontSavedMsg && (
+              <p className="yf-settings-ok" role="status">
+                <Check size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 5 }} />
+                {fontSavedMsg}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* SUBVIEW: DEFAULT STARTUP SCREEN */}
+        {subview === 'default-screen' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-default-screen">
+            <p className="yf-stg-helper">
+              {isAr
+                ? 'اختر القسم الذي يفتح تلقائياً عند تشغيل التطبيق. هذا الإعداد مستقل تماماً عن بدء محادثة جديدة داخل الشات.'
+                : 'Choose which workspace opens automatically when you launch YFactory AI.'}
+            </p>
+
+            <div className="yf-stg-option-list">
+              {(
+                [
+                  { id: 'chat', icon: <MessageCircle size={18} /> },
+                  { id: 'image', icon: <ImageIcon size={18} /> },
+                  { id: 'stories', icon: <BookOpen size={18} /> },
+                  { id: 'code', icon: <Code2 size={18} /> },
+                  { id: 'students', icon: <GraduationCap size={18} /> },
+                ] as const
+              ).map(({ id, icon }) => {
+                const active = defaultSec === id;
+                const meta = getSectionMeta(id, isAr, isFr);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`yf-stg-option-card${active ? ' is-selected' : ''}`}
+                    onClick={() => handleSelectDefaultSection(id)}
+                    data-testid={`button-default-section-${id}`}
+                  >
+                    <span className="yf-stg-icon" aria-hidden="true">{icon}</span>
+                    <span className="yf-stg-option-copy">
+                      <strong>{meta.label}</strong>
+                      <small>{meta.desc}</small>
+                    </span>
+                    <span className={`yf-stg-radio${active ? ' is-selected' : ''}`} aria-hidden="true">
+                      <span />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {secSavedMsg && (
+              <p className="yf-settings-ok" role="status">
+                <Check size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 5 }} />
+                {secSavedMsg}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* SUBVIEW: READ-ALOUD VOICES */}
+        {subview === 'voice' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-voice">
+            {!speechSupported ? (
+              <section className="yf-stg-card">
+                <p style={{ margin: 0, color: 'var(--app-secondary)' }}>
+                  {isAr
+                    ? 'القراءة الصوتية غير مدعومة في هذا المتصفح.'
+                    : 'Speech synthesis is not supported in this browser.'}
+                </p>
+              </section>
+            ) : (
+              <>
+                <div className="yf-stg-filter-chips">
+                  {(
+                    [
+                      ['all', isAr ? `الكل (${voices.length})` : `All (${voices.length})`],
+                      ['ar', 'العربية'],
+                      ['en', 'English'],
+                      ['fr', 'Français'],
+                    ] as const
+                  ).map(([code, label]) => (
+                    <button
+                      key={code}
+                      type="button"
+                      className={`yf-stg-chip${voiceFilter === code ? ' is-active' : ''}`}
+                      onClick={() => setVoiceFilter(code)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="yf-stg-search-box">
+                  <Search size={16} aria-hidden="true" />
+                  <input
+                    type="search"
+                    inputMode="search"
+                    enterKeyHint="search"
+                    autoComplete="off"
+                    value={voiceSearch}
+                    onChange={(e) => setVoiceSearch(e.target.value)}
+                    placeholder={isAr ? 'ابحث باسم الصوت أو اللغة...' : 'Filter voices...'}
+                  />
+                  {voiceSearch && (
+                    <button
+                      type="button"
+                      className="yf-select-search-clear"
+                      onClick={() => setVoiceSearch('')}
+                      aria-label="Clear"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                {voiceSavedMsg && (
+                  <p className="yf-settings-ok" role="status">
+                    <Check size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 5 }} />
+                    {voiceSavedMsg}
+                  </p>
+                )}
+
+                <div className="yf-stg-option-list">
+                  <div className={`yf-stg-voice-row${selectedVoiceUri === '' ? ' is-selected' : ''}`}>
+                    <button
+                      type="button"
+                      className="yf-stg-voice-select"
+                      onClick={() => handleSelectVoice('')}
+                    >
+                      <span className="yf-stg-option-copy">
+                        <strong>{isAr ? 'تلقائي حسب لغة الرسالة' : 'Automatic (match language)'}</strong>
+                        <small>{isAr ? 'يختار أفضل صوت متوفر تلقائياً' : 'Picks best device voice per language'}</small>
+                      </span>
+                      <span className={`yf-stg-radio${selectedVoiceUri === '' ? ' is-selected' : ''}`} aria-hidden="true">
+                        <span />
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="yf-stg-voice-play"
+                      onClick={() => handlePreviewVoice('', isAr ? 'ar-SA' : 'en-US')}
+                      aria-label={isAr ? 'معاينة' : 'Preview'}
+                    >
+                      {speakingVoiceUri === '__auto__' ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                    </button>
+                  </div>
+
+                  {filteredVoices.map((v) => {
+                    const active = selectedVoiceUri === v.voiceURI;
+                    const playing = speakingVoiceUri === v.voiceURI;
+                    return (
+                      <div
+                        key={v.voiceURI}
+                        className={`yf-stg-voice-row${active ? ' is-selected' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className="yf-stg-voice-select"
+                          onClick={() => handleSelectVoice(v.voiceURI)}
+                        >
+                          <span className="yf-stg-option-copy">
+                            <strong dir="ltr">{v.name}</strong>
+                            <small dir="ltr">
+                              {v.lang} · {v.localService ? 'Local' : 'Cloud'}
+                            </small>
+                          </span>
+                          <span className={`yf-stg-radio${active ? ' is-selected' : ''}`} aria-hidden="true">
+                            <span />
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`yf-stg-voice-play${playing ? ' is-playing' : ''}`}
+                          onClick={() => handlePreviewVoice(v.voiceURI, v.lang)}
+                          aria-label={playing ? (isAr ? 'إيقاف' : 'Stop') : (isAr ? 'معاينة' : 'Preview')}
+                        >
+                          {playing ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* SUBVIEW: APPEARANCE & PREFERENCES */}
+        {subview === 'preferences' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-preferences">
+            <section className="settings-preferences-panel">
+              <div className="settings-preference-row">
+                <div className="settings-preference-copy">
+                  {theme === 'dark' ? <Moon size={19} aria-hidden="true" /> : <Sun size={19} aria-hidden="true" />}
+                  <span className="settings-secrets-link-copy">
+                    <strong>{theme === 'dark' ? (isAr ? 'الوضع الداكن' : 'Dark Mode') : (isAr ? 'الوضع الفاتح' : 'Light Mode')}</strong>
+                    <small>{theme === 'dark' ? (isAr ? 'مظهر داكن بلمسات ذهبية' : 'Dark workspace with gold accents') : (isAr ? 'مظهر فاتح وواضح' : 'Bright light theme')}</small>
+                  </span>
+                </div>
+                <div className="settings-preference-state">
+                  <button
+                    type="button"
+                    className={theme === 'dark' ? 'settings-switch is-on' : 'settings-switch'}
+                    role="switch"
+                    aria-checked={theme === 'dark'}
+                    aria-label={t('settings.darkMode')}
+                    onClick={handleToggleTheme}
+                    data-testid="toggle-dark-mode"
+                  >
+                    <span />
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-preference-row">
+                <div className="settings-preference-copy">
+                  <Bell size={19} aria-hidden="true" />
+                  <span className="settings-secrets-link-copy">
+                    <strong>{t('settings.notifications')}</strong>
+                    <small>
+                      {notifStatus === 'unsupported'
+                        ? (isAr ? 'غير مدعومة في هذا المتصفح' : 'Unsupported in this browser')
+                        : notifStatus === 'denied'
+                          ? (isAr ? 'محظورة من إعدادات المتصفح' : 'Blocked in browser permissions')
+                          : notificationsEnabled
+                            ? (isAr ? 'مفعّلة — تصلك تنبيهات عند اكتمال التوليد' : 'Enabled for generation alerts')
+                            : (isAr ? 'فعّل التنبيهات لاكتمال الصور والقصص' : 'Notify when generations finish')}
+                    </small>
+                  </span>
+                </div>
+                <div className="settings-preference-state">
+                  <button
+                    type="button"
+                    className={notificationsEnabled ? 'settings-switch is-on' : 'settings-switch'}
+                    role="switch"
+                    aria-checked={notificationsEnabled}
+                    aria-label={t('settings.notifications')}
+                    disabled={notifBusy || notifStatus === 'unsupported'}
+                    onClick={() => void handleToggleNotifications()}
+                    data-testid="toggle-notifications"
+                  >
+                    <span />
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-preference-row">
+                <div className="settings-preference-copy">
+                  <ArrowUpRight size={19} aria-hidden="true" />
+                  <span className="settings-secrets-link-copy">
+                    <strong>{isAr ? 'الانتقال التلقائي من الشات' : 'Auto-navigate from Chat'}</strong>
+                    <small>
+                      {chatAutoNavigate
+                        ? (isAr ? 'ينقلك تلقائياً للصور أو قصصي عند التنفيذ' : 'Jump to workspace when Chat runs an action')
+                        : (isAr ? 'تبقى داخل الشات أثناء التنفيذ' : 'Stay inside Chat while actions run')}
+                    </small>
+                  </span>
+                </div>
+                <div className="settings-preference-state">
+                  <button
+                    type="button"
+                    className={chatAutoNavigate ? 'settings-switch is-on' : 'settings-switch'}
+                    role="switch"
+                    aria-checked={chatAutoNavigate}
+                    aria-label={isAr ? 'الانتقال التلقائي من الشات' : 'Auto-navigate from Chat'}
+                    onClick={handleToggleAutoNav}
+                    data-testid="toggle-chat-auto-navigate"
+                  >
+                    <span />
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* SUBVIEW: STORAGE & ABOUT */}
+        {subview === 'storage-about' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-storage-about">
+            <section className="account-panel storage-usage-panel" aria-labelledby="cloudinary-usage-title">
+              <div className="section-kicker"><HardDrive size={14} /> {t('settings.cloudinaryStorage')}</div>
+              <h2 id="cloudinary-usage-title">{t('settings.storageUsage')}</h2>
+              {!storageUsage && storageUsageError ? (
+                <p className="settings-inline-error">{storageUsageError}</p>
+              ) : !cloudinaryEnabled ? (
+                <p>{t('settings.storageDisabled')}</p>
+              ) : storageUsage && !storageUsage.configured ? (
+                <p>{t('settings.storageCredentialsMissing')}</p>
+              ) : storageUsage?.configured && storageUsage.usedBytes !== null && storageUsage.limitBytes !== null ? (
+                <>
+                  <div className="storage-usage-copy">
+                    <span>{formatBytes(storageUsage.usedBytes)} {t('settings.storageUsed')}</span>
+                    <span>{formatBytes(storageUsage.limitBytes)} {t('settings.storageLimit')}</span>
+                  </div>
+                  <div className="factory-storage-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) * 100))}>
+                    <span className={storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) >= 0.8 ? 'storage-warning' : ''} style={{ width: `${Math.min(100, storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) * 100)}%` }} />
+                  </div>
+                  {storageUsage.usedBytes / Math.max(storageUsage.limitBytes, 1) >= 0.8 && (
+                    <p className="settings-inline-warning">{t('settings.storageWarning')}</p>
+                  )}
+                </>
+              ) : (
+                <p>{t('settings.storageUsageUnavailable')}</p>
+              )}
+            </section>
+
+            <section className="settings-info-card">
+              <span className="settings-info-icon" aria-hidden="true">
+                <Info size={22} />
+              </span>
+              <h1>{t('settings.aboutYFactory')}</h1>
+              <p>
+                {isAr
+                  ? 'منصة ويب متكاملة للمحادثة الذكية، إنشاء الملفات، الصور، القصص المصوّرة، البرمجة، والطلاب بنظام مفاتيح المستخدم المشفّرة (BYOK).'
+                  : 'Unified AI studio for Chat, File Creation, Images, Stories, Code, and Students powered by encrypted BYOK keys.'}
+              </p>
+              <span className="settings-status-pill">YFactory AI · Web Studio</span>
+              {keyPoolStatus && keyPoolStatus.length > 0 && (
+                <small style={{ color: 'var(--app-tertiary)' }}>
+                  {isAr
+                    ? `المزودون المربوطون: ${keyPoolStatus.filter((p) => p.credentialCount > 0).length}`
+                    : `Connected providers: ${keyPoolStatus.filter((p) => p.credentialCount > 0).length}`}
+                </small>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* ROOT SETTINGS MENU: Clean Vertical Organized List (Every item opens its own focused screen) */}
+        {subview === null && (
+          <div className="yf-stg-home" data-testid="settings-root-menu">
+            {/* Compact Profile Card Row */}
+            <button
+              type="button"
+              className="yf-stg-profile-row"
+              onClick={() => setSubview('profile')}
+              data-testid="button-open-profile"
+            >
+              {user.photoURL ? (
+                <img className="yf-stg-avatar" src={user.photoURL} alt="" loading="lazy" />
+              ) : (
+                <span className="yf-stg-avatar yf-stg-avatar-fallback" aria-hidden="true">
+                  {initials || <UserRound size={19} />}
+                </span>
+              )}
+              <span className="yf-stg-copy">
+                <strong>{displayName}</strong>
+                <small>{user.email || (isAr ? 'تعديل الملف الشخصي والحساب' : 'Edit profile & account')}</small>
+              </span>
+              <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+            </button>
+
+            {/* Group 1: AI Workspace & Capabilities */}
+            <div className="yf-stg-group">
+              <span className="yf-stg-group-label">
+                {isAr ? 'الذكاء الاصطناعي والمزودون' : isFr ? 'IA et fournisseurs' : 'AI & Providers'}
+              </span>
+              <div className="yf-stg-list">
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('skills')}
+                  data-testid="button-open-skills"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><Sparkles size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{isAr ? 'المهارات (Skills)' : 'Skills'}</strong>
+                    <small>{isAr ? 'تخصيص أسلوب وقواعد الذكاء الاصطناعي' : 'Manage custom AI behaviors'}</small>
+                  </span>
+                  {activeSkillCount > 0 && (
+                    <span className="yf-stg-badge">{activeSkillCount}</span>
+                  )}
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('api-keys')}
+                  data-testid="button-open-api-keys"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><LockKeyhole size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{t('settings.apiKeysTitle')}</strong>
+                    <small>{t('settings.apiKeysEntryDescription')}</small>
+                  </span>
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* Group 2: Personalization & Experience */}
+            <div className="yf-stg-group">
+              <span className="yf-stg-group-label">
+                {isAr ? 'التخصيص والتجربة' : isFr ? 'Personnalisation' : 'Personalization'}
+              </span>
+              <div className="yf-stg-list">
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('language')}
+                  data-testid="select-language"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><Globe2 size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{t('settings.language')}</strong>
+                    <small dir="auto">{currentLang.nativeName}</small>
+                  </span>
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('font-size')}
+                  data-testid="button-open-font-size"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><Type size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{isAr ? 'حجم النص في المحادثة' : isFr ? 'Taille du texte' : 'Chat Text Size'}</strong>
+                    <small>{currentFontLabel}</small>
+                  </span>
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('default-screen')}
+                  data-testid="button-open-default-screen"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><Home size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{isAr ? 'الواجهة الافتراضية' : isFr ? 'Écran par défaut' : 'Default Startup Screen'}</strong>
+                    <small>{currentDefaultMeta.label}</small>
+                  </span>
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+
+                {speechSupported && (
+                  <button
+                    type="button"
+                    className="yf-stg-row"
+                    onClick={() => setSubview('voice')}
+                    data-testid="button-open-voice"
+                  >
+                    <span className="yf-stg-icon" aria-hidden="true"><Volume2 size={18} /></span>
+                    <span className="yf-stg-copy">
+                      <strong>{isAr ? 'الأصوات والقراءة المسموعة' : isFr ? 'Voix de lecture' : 'Voice & Read-Aloud'}</strong>
+                      <small dir="auto">{currentVoiceName}</small>
+                    </span>
+                    <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('preferences')}
+                  data-testid="button-open-preferences"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><SlidersHorizontal size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{isAr ? 'المظهر والتفضيلات' : isFr ? 'Apparence et préférences' : 'Appearance & Preferences'}</strong>
+                    <small>
+                      {theme === 'dark' ? (isAr ? 'داكن' : 'Dark') : (isAr ? 'فاتح' : 'Light')}
+                      {' · '}
+                      {notificationsEnabled ? (isAr ? 'الإشعارات مفعّلة' : 'Notifications On') : (isAr ? 'الإشعارات متوقفة' : 'Notifications Off')}
+                    </small>
+                  </span>
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* Group 3: Storage & System */}
+            <div className="yf-stg-group">
+              <span className="yf-stg-group-label">
+                {isAr ? 'التطبيق والتخزين' : isFr ? 'Application' : 'App & Storage'}
+              </span>
+              <div className="yf-stg-list">
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('storage-about')}
+                  data-testid="button-open-storage-about"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><HardDrive size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{isAr ? 'التخزين وحول YFactory' : isFr ? 'Stockage et À propos' : 'Storage & About'}</strong>
+                    <small>{isAr ? 'استخدام Cloudinary ومعلومات المنصة' : 'Storage usage & app info'}</small>
+                  </span>
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <footer className="settings-footer">
+              <span>YFactory</span>
+              <span className="footer-separator" />
+              <span>{t('settings.creatorWorkspace')}</span>
+            </footer>
+          </div>
+        )}
+      </div>
 
       <ConfirmActionDialog
         ref={signOutDialogRef}

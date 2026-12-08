@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -28,9 +29,11 @@ import {
   ProviderCenterApiError,
   removeProviderKeyModel,
   setDefaultProviderKey,
+  testOfficialProviderConnection,
   updateProviderKey,
   type CatalogAuditSummary,
   type LiveDiscoveredModel,
+  type ProviderConnectionTestRecord,
   type ProviderDetailResponse,
   type ProviderSummaryItem,
 } from '@/lib/providerCenterApi';
@@ -54,6 +57,7 @@ type FilterTab =
   | 'code'
   | 'image'
   | 'video'
+  | 'storage'
   | 'free_tier'
   | 'paid';
 
@@ -82,20 +86,39 @@ function getCopy(lang: string) {
       fCode: `برمجة`,
       fImage: `صور`,
       fVideo: `فيديو`,
+      fStorage: `تخزين`,
       fFree: `باقة مجانية`,
       fPaid: `مدفوع`,
-      keysCount: (c: number, m: number) => `${c}/${m} مفاتيح`,
+      keysCount: (c: number, m: number | null) =>
+        m === null ? `${c} مفاتيح · ∞` : `${c}/${m} مفاتيح`,
       modelsCount: (c: number) => `${c} نموذج`,
       stConnected: `متصل`,
       stNotConf: `غير مهيأ`,
       stFailing: `تحقق من المفتاح`,
       stCooldown: `تهدئة مؤقتة`,
       stUnavail: `بلا API عامة`,
+      keyStatusReady: `جاهز`,
+      keyStatusCooldown: `تهدئة مؤقتة`,
+      keyStatusFailing: `فشل المصادقة`,
+      testKeyBtn: `اختبار`,
+      testingKeyBtn: `جارٍ الاختبار...`,
+      keyTestOk: (ms: number | null) =>
+        ms ? `اتصال ناجح (${ms}ms)` : `اتصال ناجح`,
       backToCenter: `العودة لمركز المزودين`,
       loading: `جارٍ تحميل مركز المزودين...`,
       emptySearch: `لا يوجد مزود مطابق للبحث أو الفلتر الحالي.`,
       keysSection: `مفاتيح API الخاصة بك`,
-      keyLimitHint: (c: number, m: number) => `${c} من ${m} مفاتيح مستخدمة (مشفر بـ AES-256-GCM ومخفي دائماً)`,
+      keyLimitHint: (c: number, m: number | null) =>
+        m === null
+          ? `${c} مفتاح محفوظ — عدد غير محدود مع تبديل تلقائي (مشفر بـ AES-256-GCM ومخفي دائماً)`
+          : `${c} من ${m} مفاتيح مستخدمة (مشفر بـ AES-256-GCM ومخفي دائماً)`,
+      clCloudNamePh: `Cloud Name (مثال: dxyz123)`,
+      clApiKeyPh: `API Key (مثال: 123456789012345)`,
+      clApiSecretPh: `API Secret (يبقى مشفراً على الخادم فقط)`,
+      clOrUrlHint: `أو الصق رابط cloudinary://api_key:api_secret@cloud_name مباشرةً:`,
+      cfAccountIdPh: `Cloudflare Account ID`,
+      cfApiTokenPh: `Cloudflare API Token (Workers AI)`,
+      agnesKeyPh: `الصق مفتاح Agnes AI API هنا...`,
       addKeyBtn: `إضافة مفتاح API`,
       keyLabelPh: `اسم اختياري للمفتاح (مثلاً: المفتاح الرئيسي)`,
       keyValPh: `الصق مفتاح API هنا...`,
@@ -169,20 +192,39 @@ function getCopy(lang: string) {
     fCode: `Code`,
     fImage: `Image`,
     fVideo: `Video`,
+    fStorage: `Storage`,
     fFree: `Free Tier`,
     fPaid: `Paid`,
-    keysCount: (c: number, m: number) => `${c}/${m} keys`,
+    keysCount: (c: number, m: number | null) =>
+      m === null ? `${c} keys · ∞` : `${c}/${m} keys`,
     modelsCount: (c: number) => `${c} models`,
     stConnected: `Connected`,
     stNotConf: `Not configured`,
     stFailing: `Check key`,
     stCooldown: `Cooling down`,
     stUnavail: `No public API`,
+    keyStatusReady: `Ready`,
+    keyStatusCooldown: `Cooldown`,
+    keyStatusFailing: `Auth failed`,
+    testKeyBtn: `Test`,
+    testingKeyBtn: `Testing...`,
+    keyTestOk: (ms: number | null) =>
+      ms ? `Connected (${ms}ms)` : `Connected`,
     backToCenter: `Back to Provider Center`,
     loading: `Loading Provider Center...`,
     emptySearch: `No providers match your current search or filter.`,
     keysSection: `Your API Keys`,
-    keyLimitHint: (c: number, m: number) => `${c} of ${m} keys saved (AES-256-GCM encrypted & hidden)`,
+    keyLimitHint: (c: number, m: number | null) =>
+      m === null
+        ? `${c} key(s) saved — unlimited keys with automatic failover (AES-256-GCM encrypted)`
+        : `${c} of ${m} keys saved (AES-256-GCM encrypted & hidden)`,
+    clCloudNamePh: `Cloud Name (e.g. dxyz123)`,
+    clApiKeyPh: `API Key (e.g. 123456789012345)`,
+    clApiSecretPh: `API Secret (stays encrypted on backend only)`,
+    clOrUrlHint: `Or paste full cloudinary://api_key:api_secret@cloud_name URL:`,
+    cfAccountIdPh: `Cloudflare Account ID`,
+    cfApiTokenPh: `Cloudflare API Token (Workers AI)`,
+    agnesKeyPh: `Paste your Agnes AI API key...`,
     addKeyBtn: `Add API Key`,
     keyLabelPh: `Optional key label (e.g. Primary key)`,
     keyValPh: `Paste your API key...`,
@@ -251,6 +293,7 @@ function capLabel(cap: string, isAr: boolean): string {
     image_understanding: ['Vision', 'رؤية'],
     video_generation: ['Video', 'فيديو'],
     image_to_video: ['Img→Video', 'صورة→فيديو'],
+    storage: ['Storage', 'تخزين'],
   };
   const pair = map[cap];
   return pair ? (isAr ? pair[1] : pair[0]) : cap;
@@ -295,8 +338,17 @@ export default function ProviderCenter({
   const [addFormOpen, setAddFormOpen] = useState(false);
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyValue, setNewKeyValue] = useState('');
+  const [clCloudName, setClCloudName] = useState('');
+  const [clApiKey, setClApiKey] = useState('');
+  const [clApiSecret, setClApiSecret] = useState('');
+  const [cfAccountId, setCfAccountId] = useState('');
+  const [cfApiToken, setCfApiToken] = useState('');
   const [newKeyDefault, setNewKeyDefault] = useState(true);
   const [keyBusy, setKeyBusy] = useState(false);
+  const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
+  const [keyTestResults, setKeyTestResults] = useState<
+    Record<string, ProviderConnectionTestRecord>
+  >({});
   const [editKeyState, setEditKeyState] = useState<{
     keyId: string;
     kind: 'rename' | 'replace';
@@ -367,6 +419,14 @@ export default function ProviderCenter({
       setManualModelId('');
       setAddFormOpen(false);
       setEditKeyState(null);
+      setKeyTestResults({});
+      setClCloudName('');
+      setClApiKey('');
+      setClApiSecret('');
+      setCfAccountId('');
+      setCfApiToken('');
+      setNewKeyValue('');
+      setNewKeyLabel('');
       try {
         const token = await getIdToken();
         const data = await fetchProviderDetails(token, providerId);
@@ -414,6 +474,9 @@ export default function ProviderCenter({
       ) {
         return false;
       }
+      if (filter === 'storage' && !p.capabilities.includes('storage')) {
+        return false;
+      }
       if (
         filter === 'free_tier' &&
         !p.accessTypes.includes('free_tier') &&
@@ -423,11 +486,18 @@ export default function ProviderCenter({
       }
       if (filter === 'paid' && !p.accessTypes.includes('paid')) return false;
       if (!q) return true;
+      const localizedCaps = p.capabilities.flatMap((cap) => [
+        cap,
+        capLabel(cap, false),
+        capLabel(cap, true),
+      ]);
       const hay = [
         p.id,
         p.name,
         p.shortDescription,
-        ...p.capabilities,
+        p.pricingSummary,
+        p.connectionDetails.apiBaseUrl ?? '',
+        ...localizedCaps,
         ...p.modelNamesPreview,
       ]
         .join(' ')
@@ -523,9 +593,32 @@ export default function ProviderCenter({
     });
   }, [liveModels, activeKey, detail, modelSearch, modelFilter, enabledModelSet]);
 
+  const resolveNewKeyValue = (): string => {
+    const pid = detail?.provider.id;
+    if (pid === 'cloudinary') {
+      if (newKeyValue.trim()) return newKeyValue.trim();
+      const cn = clCloudName.trim();
+      const ak = clApiKey.trim();
+      const sec = clApiSecret.trim();
+      if (cn && ak && sec) {
+        return `cloudinary://${encodeURIComponent(ak)}:${encodeURIComponent(sec)}@${cn}`;
+      }
+      return '';
+    }
+    if (pid === 'cloudflare') {
+      if (newKeyValue.trim().includes(':')) return newKeyValue.trim();
+      const acc = cfAccountId.trim();
+      const tok = cfApiToken.trim();
+      if (acc && tok) return `${acc}:${tok}`;
+      return '';
+    }
+    return newKeyValue.trim();
+  };
+
   const handleAddKey = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!detail || !getIdToken || !newKeyValue.trim() || keyBusy) return;
+    const resolvedVal = resolveNewKeyValue();
+    if (!detail || !getIdToken || !resolvedVal || keyBusy) return;
     setKeyBusy(true);
     setDetailError('');
     setDetailNotice('');
@@ -533,11 +626,16 @@ export default function ProviderCenter({
       const token = await getIdToken();
       const created = await addProviderKey(token, detail.provider.id, {
         label: newKeyLabel.trim() || undefined,
-        value: newKeyValue.trim(),
+        value: resolvedVal,
         makeDefault: newKeyDefault,
       });
       setNewKeyLabel('');
       setNewKeyValue('');
+      setClCloudName('');
+      setClApiKey('');
+      setClApiSecret('');
+      setCfAccountId('');
+      setCfApiToken('');
       setAddFormOpen(false);
       setDetailNotice(ui.keySavedOk);
       const refreshed = await fetchProviderDetails(token, detail.provider.id);
@@ -552,6 +650,29 @@ export default function ProviderCenter({
       setKeyBusy(false);
     }
   };
+
+  const handleTestSingleKey = async (keyId: string) => {
+    if (!detail || !getIdToken || testingKeyId) return;
+    setTestingKeyId(keyId);
+    setDetailError('');
+    try {
+      const token = await getIdToken();
+      const result = await testOfficialProviderConnection(token, detail.provider.id, {
+        keyId,
+      });
+      setKeyTestResults((prev) => ({ ...prev, [keyId]: result }));
+      const refreshed = await fetchProviderDetails(token, detail.provider.id);
+      setDetail(refreshed);
+      void loadCatalog();
+    } catch (err) {
+      setDetailError(
+        err instanceof ProviderCenterApiError ? err.message : 'Connection test failed.',
+      );
+    } finally {
+      setTestingKeyId(null);
+    }
+  };
+
 
   const handleSetDefault = async (keyId: string) => {
     if (!detail || !getIdToken || keyBusy) return;
@@ -781,7 +902,8 @@ export default function ProviderCenter({
                   <h2>{ui.keysSection}</h2>
                   <small>{ui.keyLimitHint(detail.keys.length, p.maxKeys)}</small>
                 </div>
-                {p.role !== 'no_public_api' && detail.keys.length < p.maxKeys && (
+                {p.role !== 'no_public_api' &&
+                  (p.maxKeys === null || detail.keys.length < p.maxKeys) && (
                   <button
                     type="button"
                     className="pc-btn is-primary"
@@ -811,18 +933,92 @@ export default function ProviderCenter({
                     value={newKeyLabel}
                     onChange={(e) => setNewKeyLabel(e.currentTarget.value)}
                   />
-                  <input
-                    className="pc-input"
-                    type="password"
-                    required
-                    maxLength={4096}
-                    dir="ltr"
-                    autoComplete="new-password"
-                    placeholder={ui.keyValPh}
-                    value={newKeyValue}
-                    onChange={(e) => setNewKeyValue(e.currentTarget.value)}
-                    data-testid="input-pc-key-value"
-                  />
+                  {p.id === 'cloudinary' ? (
+                    <>
+                      <input
+                        className="pc-input"
+                        type="text"
+                        dir="ltr"
+                        maxLength={200}
+                        placeholder={ui.clCloudNamePh}
+                        value={clCloudName}
+                        onChange={(e) => setClCloudName(e.currentTarget.value)}
+                        data-testid="input-pc-cloudinary-cloudname"
+                      />
+                      <input
+                        className="pc-input"
+                        type="text"
+                        dir="ltr"
+                        maxLength={200}
+                        placeholder={ui.clApiKeyPh}
+                        value={clApiKey}
+                        onChange={(e) => setClApiKey(e.currentTarget.value)}
+                        data-testid="input-pc-cloudinary-apikey"
+                      />
+                      <input
+                        className="pc-input"
+                        type="password"
+                        dir="ltr"
+                        maxLength={500}
+                        autoComplete="new-password"
+                        placeholder={ui.clApiSecretPh}
+                        value={clApiSecret}
+                        onChange={(e) => setClApiSecret(e.currentTarget.value)}
+                        data-testid="input-pc-cloudinary-secret"
+                      />
+                      <small style={{ color: 'var(--app-secondary)', fontSize: 11.5 }}>
+                        {ui.clOrUrlHint}
+                      </small>
+                      <input
+                        className="pc-input"
+                        type="password"
+                        maxLength={4096}
+                        dir="ltr"
+                        autoComplete="new-password"
+                        placeholder="cloudinary://api_key:api_secret@cloud_name"
+                        value={newKeyValue}
+                        onChange={(e) => setNewKeyValue(e.currentTarget.value)}
+                        data-testid="input-pc-key-value"
+                      />
+                    </>
+                  ) : p.id === 'cloudflare' ? (
+                    <>
+                      <input
+                        className="pc-input"
+                        type="text"
+                        dir="ltr"
+                        maxLength={200}
+                        placeholder={ui.cfAccountIdPh}
+                        value={cfAccountId}
+                        onChange={(e) => setCfAccountId(e.currentTarget.value)}
+                        data-testid="input-pc-cloudflare-account"
+                      />
+                      <input
+                        className="pc-input"
+                        type="password"
+                        dir="ltr"
+                        maxLength={2048}
+                        autoComplete="new-password"
+                        placeholder={ui.cfApiTokenPh}
+                        value={cfApiToken}
+                        onChange={(e) => setCfApiToken(e.currentTarget.value)}
+                        data-testid="input-pc-cloudflare-token"
+                      />
+                    </>
+                  ) : (
+                    <input
+                      className="pc-input"
+                      type="password"
+                      required
+                      maxLength={4096}
+                      dir="ltr"
+                      autoComplete="new-password"
+                      placeholder={p.id === 'agnes' ? ui.agnesKeyPh : ui.keyValPh}
+                      value={newKeyValue}
+                      onChange={(e) => setNewKeyValue(e.currentTarget.value)}
+                      data-testid="input-pc-key-value"
+                    />
+                  )}
                   <label className="pc-checkbox-row">
                     <input
                       type="checkbox"
@@ -835,7 +1031,7 @@ export default function ProviderCenter({
                     <button
                       type="submit"
                       className="pc-btn is-primary"
-                      disabled={keyBusy || !newKeyValue.trim()}
+                      disabled={keyBusy || !resolveNewKeyValue()}
                       data-testid="button-pc-save-key"
                     >
                       {keyBusy && <LoaderCircle className="loading-spinner" size={14} />}
@@ -870,10 +1066,57 @@ export default function ProviderCenter({
                                 {ui.defBadge}
                               </span>
                             )}
+                            <span
+                              className={`pc-status-badge is-${
+                                k.status === 'ready'
+                                  ? 'connected'
+                                  : k.status === 'cooldown'
+                                    ? 'cooldown'
+                                    : 'failing'
+                              }`}
+                            >
+                              {k.status === 'ready'
+                                ? ui.keyStatusReady
+                                : k.status === 'cooldown'
+                                  ? ui.keyStatusCooldown
+                                  : ui.keyStatusFailing}
+                            </span>
                           </div>
                           <code dir="ltr">{k.maskedValue}</code>
+                          {keyTestResults[k.id] && (
+                            <small
+                              style={{
+                                display: 'block',
+                                marginTop: 4,
+                                fontSize: 11.5,
+                                color: keyTestResults[k.id]!.authenticated
+                                  ? 'var(--app-success-text, #34d399)'
+                                  : 'var(--app-danger-text, #f87171)',
+                              }}
+                            >
+                              {keyTestResults[k.id]!.authenticated
+                                ? `✓ ${ui.keyTestOk(keyTestResults[k.id]!.apiResponseTimeMs ?? keyTestResults[k.id]!.networkLatencyMs)}`
+                                : `✕ ${keyTestResults[k.id]!.errorMessage || 'Authentication failed.'}`}
+                            </small>
+                          )}
                         </div>
                         <div className="pc-key-actions">
+                          <button
+                            type="button"
+                            className="pc-btn"
+                            disabled={keyBusy || testingKeyId !== null}
+                            onClick={() => void handleTestSingleKey(k.id)}
+                            data-testid={`button-pc-test-key-${k.id}`}
+                          >
+                            {testingKeyId === k.id ? (
+                              <LoaderCircle className="loading-spinner" size={13} />
+                            ) : (
+                              <Wifi size={13} />
+                            )}
+                            <span>
+                              {testingKeyId === k.id ? ui.testingKeyBtn : ui.testKeyBtn}
+                            </span>
+                          </button>
                           {!k.isDefault && (
                             <button
                               type="button"
@@ -938,7 +1181,11 @@ export default function ProviderCenter({
                             dir={editKeyState.kind === 'replace' ? 'ltr' : 'auto'}
                             placeholder={
                               editKeyState.kind === 'replace'
-                                ? ui.replacePh
+                                ? p.id === 'cloudinary'
+                                  ? 'cloudinary://api_key:api_secret@cloud_name'
+                                  : p.id === 'cloudflare'
+                                    ? 'account_id:api_token'
+                                    : ui.replacePh
                                 : ui.renamePh
                             }
                             value={editKeyState.value}
@@ -948,7 +1195,6 @@ export default function ProviderCenter({
                                 value: e.currentTarget.value,
                               })
                             }
-                            autoFocus
                           />
                           <button
                             type="submit"
@@ -1026,7 +1272,7 @@ export default function ProviderCenter({
                 </div>
               )}
 
-              {activeKey && (
+              {activeKey && p.chatAdapterReady && (
                 <form
                   className="pc-inline-add-model"
                   onSubmit={(e) => void handleAddManualModel(e)}
@@ -1119,12 +1365,18 @@ export default function ProviderCenter({
                                 {ui.openWeightsNote}
                               </span>
                             )}
+                            {m.category === 'image_generation' && (
+                              <span className="pc-cap-badge">{capLabel('image_generation', isAr)}</span>
+                            )}
+                            {m.category === 'media_storage' && (
+                              <span className="pc-cap-badge">{capLabel('storage', isAr)}</span>
+                            )}
                             {m.source === 'live' && liveSupported && (
                               <span className="pc-cap-badge is-gold">Live API</span>
                             )}
                           </div>
                         </div>
-                        {activeKey && (
+                        {activeKey && p.chatAdapterReady && m.category === 'text_chat' && (
                           <button
                             type="button"
                             className={`pc-model-toggle ${enabled ? 'is-enabled' : ''}`}
@@ -1335,6 +1587,7 @@ export default function ProviderCenter({
             ['code', ui.fCode],
             ['image', ui.fImage],
             ['video', ui.fVideo],
+            ['storage', ui.fStorage],
             ['free_tier', ui.fFree],
             ['paid', ui.fPaid],
           ] as const

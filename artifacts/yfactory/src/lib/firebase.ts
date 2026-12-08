@@ -4,6 +4,7 @@ import {
   getAuth,
   signInWithPopup,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
@@ -67,4 +68,20 @@ export async function signInWithGoogle() {
 export async function signOutFromFirebase() {
   if (!auth) return;
   await signOut(auth);
+}
+
+export async function updateFirebaseDisplayName(
+  displayName: string,
+): Promise<string> {
+  const clean = displayName
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  if (!auth?.currentUser) {
+    throw new Error('Not signed in.');
+  }
+  await updateProfile(auth.currentUser, { displayName: clean });
+  await auth.currentUser.reload().catch(() => undefined);
+  return clean;
 }

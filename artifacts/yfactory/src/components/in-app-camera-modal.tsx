@@ -21,7 +21,11 @@ type InAppCameraModalProps = {
   mode?: "document" | "photo" | "video";
   onClose: () => void;
   onCapture: (file: File) => void;
-  onCaptureVideoFrames?: (files: File[], durationSec: number) => void;
+  onCaptureVideoFrames?: (
+    files: File[],
+    durationSec: number,
+    recordedVideoFile?: File | null,
+  ) => void;
 };
 
 type CapturedFrameItem = {
@@ -200,6 +204,8 @@ export default function InAppCameraModal({
   const [extractingVideo, setExtractingVideo] = useState(false);
   const [videoFrames, setVideoFrames] = useState<CapturedFrameItem[]>([]);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
+  const [recordedVideoUrl, setRecordedVideoUrl] = useState<string | null>(null);
+  const [recordedVideoFile, setRecordedVideoFile] = useState<File | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -208,6 +214,8 @@ export default function InAppCameraModal({
   const sampleTimerRef = useRef<number | null>(null);
   const recStartRef = useRef<number>(0);
   const rawFramesRef = useRef<CapturedFrameItem[]>([]);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaChunksRef = useRef<Blob[]>([]);
 
   const clearTimers = useCallback(() => {
     if (recTimerRef.current !== null) {
@@ -247,6 +255,12 @@ export default function InAppCameraModal({
     });
     rawFramesRef.current.forEach((f) => URL.revokeObjectURL(f.url));
     rawFramesRef.current = [];
+    setRecordedVideoUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRecordedVideoFile(null);
+    mediaChunksRef.current = [];
     setVideoDurationSec(0);
     setRecSeconds(0);
   }, []);
@@ -354,6 +368,36 @@ export default function InAppCameraModal({
     setRecording(false);
     await captureOneVideoKeyframe();
 
+    let clipFile: File | null = null;
+    const mr = mediaRecorderRef.current;
+    if (mr && mr.state !== "inactive") {
+      clipFile = await new Promise<File | null>((resolve) => {
+        const prevStop = mr.onstop;
+        mr.onstop = (ev) => {
+          if (typeof prevStop === "function") prevStop.call(mr, ev);
+          const mime = mr.mimeType || "video/webm";
+          const blob = new Blob(mediaChunksRef.current, { type: mime });
+          mediaChunksRef.current = [];
+          if (blob.size > 0) {
+            const ext = mime.includes("mp4") ? "mp4" : "webm";
+            resolve(
+              new File([blob], `yfactory-video-${Date.now()}.${ext}`, {
+                type: mime,
+              }),
+            );
+          } else {
+            resolve(null);
+          }
+        };
+        try {
+          mr.stop();
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    mediaRecorderRef.current = null;
+
     const elapsed = Math.max(
       1,
       Math.min(
@@ -371,6 +415,10 @@ export default function InAppCameraModal({
     });
 
     stopStream();
+    if (clipFile) {
+      setRecordedVideoFile(clipFile);
+      setRecordedVideoUrl(URL.createObjectURL(clipFile));
+    }
     setVideoDurationSec(elapsed);
     setVideoFrames(selected);
   }, [clearTimers, captureOneVideoKeyframe, stopStream]);
@@ -379,9 +427,32 @@ export default function InAppCameraModal({
     if (recording) return;
     rawFramesRef.current.forEach((f) => URL.revokeObjectURL(f.url));
     rawFramesRef.current = [];
+    mediaChunksRef.current = [];
     recStartRef.current = Date.now();
     setRecSeconds(0);
     setRecording(true);
+
+    // Record real playable clip alongside keyframes for pre-send preview & upload
+    const activeStream = streamRef.current;
+    if (activeStream && typeof MediaRecorder !== "undefined") {
+      try {
+        const preferredMime = MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
+          ? "video/webm;codecs=vp8"
+          : MediaRecorder.isTypeSupported("video/mp4")
+            ? "video/mp4"
+            : "";
+        const mr = preferredMime
+          ? new MediaRecorder(activeStream, { mimeType: preferredMime })
+          : new MediaRecorder(activeStream);
+        mr.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) mediaChunksRef.current.push(ev.data);
+        };
+        mr.start(500);
+        mediaRecorderRef.current = mr;
+      } catch {
+        mediaRecorderRef.current = null;
+      }
+    }
 
     void captureOneVideoKeyframe();
     sampleTimerRef.current = window.setInterval(() => {
@@ -450,13 +521,16 @@ export default function InAppCameraModal({
   };
 
   const handleConfirmVideo = () => {
-    if (videoFrames.length === 0) return;
+    if (videoFrames.length === 0 && !recordedVideoFile) return;
     const files = videoFrames.map((f) => f.file);
     const dur = videoDurationSec || 1;
+    const clip = recordedVideoFile;
     clearPreview();
     stopStream();
     if (onCaptureVideoFrames) {
-      onCaptureVideoFrames(files, dur);
+      onCaptureVideoFrames(files, dur, clip);
+    } else if (clip) {
+      onCapture(clip);
     } else if (files[0]) {
       onCapture(files[0]);
     }
@@ -479,6 +553,8 @@ export default function InAppCameraModal({
       try {
         const res = await sampleKeyframesFromVideoFile(file);
         if (res.frames.length > 0) {
+          setRecordedVideoFile(file);
+          setRecordedVideoUrl(URL.createObjectURL(file));
           setVideoFrames(res.frames);
           setVideoDurationSec(res.durationSec);
         } else {
@@ -576,6 +652,27 @@ export default function InAppCameraModal({
           </div>
         ) : videoFrames.length > 0 ? (
           <div className="ycam-frames-review">
+            {recordedVideoUrl && (
+              <div style={{ width: "min(100%, 420px)", margin: "0 auto 10px" }}>
+                <video
+                  src={recordedVideoUrl}
+                  controls
+                  playsInline
+                  style={{
+                    width: "100%",
+                    maxHeight: "34dvh",
+                    borderRadius: 12,
+                    background: "#000",
+                    border: "1px solid rgba(240,178,74,0.35)",
+                  }}
+                />
+                {recordedVideoFile && (
+                  <p style={{ margin: "6px 0 0", fontSize: 12, color: "#cbd5e1", textAlign: "center" }} dir="ltr">
+                    {videoDurationSec}s · {(recordedVideoFile.size / (1024 * 1024)).toFixed(2)} MB
+                  </p>
+                )}
+              </div>
+            )}
             <div className="ycam-frames-grid">
               {videoFrames.map((fr, idx) => (
                 <div key={fr.url} className="ycam-frame-card">

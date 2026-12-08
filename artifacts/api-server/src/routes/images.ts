@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { Router, type IRouter } from "express";
-import { getCloudinaryUsage } from "../lib/cloudinary";
+import {
+  createDirectCloudinaryUploadSignature,
+  getCloudinaryUsage,
+} from "../lib/cloudinary";
+import { createUserVaultImagePool } from "../lib/apiKeyVault";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "../lib/firebaseAdmin";
 import { storyImageStorage } from "../lib/storyImageStorage";
 import {
@@ -245,6 +249,37 @@ router.get("/images/storage-usage", async (req, res): Promise<void> => {
   }
 });
 
+router.post("/images/cloudinary-signature", async (req, res): Promise<void> => {
+  res.set("Cache-Control", "no-store, private");
+  const uid = await authenticatedUid(req, res);
+  if (!uid) return;
+  const purpose = req.body?.purpose === "image-edits" ? "image-edits" : "story-image";
+  const storyId = typeof req.body?.storyId === "string" ? req.body.storyId.trim() : "";
+  if (purpose === "story-image" && !/^[A-Za-z0-9_-]{1,200}$/.test(storyId)) {
+    res.status(400).json({ error: "Provide a valid storyId.", code: "invalid_story_id" });
+    return;
+  }
+  const imageId = randomUUID();
+  const folder =
+    purpose === "image-edits"
+      ? `users/${uid}/stories/image-edits/images`
+      : `users/${uid}/stories/${storyId}/images`;
+  try {
+    const sig = await createDirectCloudinaryUploadSignature(uid, folder, imageId);
+    if (!sig) {
+      res.status(503).json({
+        error: "Add a Cloudinary credential in Provider Center (Secrets) first.",
+        code: "cloudinary_not_configured",
+      });
+      return;
+    }
+    res.json({ ...sig, imageId });
+  } catch (error) {
+    req.log.warn({ reason: error instanceof Error ? error.message : "unknown" }, "Could not sign Cloudinary upload.");
+    res.status(500).json({ error: "Could not create Cloudinary upload signature.", code: "signature_failed" });
+  }
+});
+
 router.post("/images/stories/:storyId/images", async (req, res): Promise<void> => {
   const uid = await authenticatedUid(req, res);
   if (!uid) return;
@@ -254,9 +289,105 @@ router.post("/images/stories/:storyId/images", async (req, res): Promise<void> =
     return;
   }
   try {
-    const { asset } = await parseImageData(req.body?.imageData);
-    asset.provider = typeof req.body?.provider === "string" ? req.body.provider.slice(0, 64) : "pollinations";
+    const provider = typeof req.body?.provider === "string" ? req.body.provider.slice(0, 64) : "pollinations";
     const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.slice(0, 20_000) : "";
+
+    // Fast path: Browser already uploaded directly to Cloudinary using signed payload (zero image bytes through server)
+    const direct = req.body?.directUpload;
+    if (direct && typeof direct === "object") {
+      const rec = direct as Record<string, unknown>;
+      const secureUrl = typeof rec.secureUrl === "string" ? rec.secureUrl.trim() : "";
+      const publicId = typeof rec.publicId === "string" ? rec.publicId.trim() : "";
+      const imageId = typeof rec.imageId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(rec.imageId)
+        ? rec.imageId
+        : randomUUID();
+      const sizeBytes = typeof rec.bytes === "number" && Number.isFinite(rec.bytes) && rec.bytes > 0
+        ? Math.min(MAX_IMAGE_BYTES, Math.round(rec.bytes))
+        : 0;
+      const format = typeof rec.format === "string" ? rec.format.slice(0, 16) : "image";
+      const expectedFolder = `users/${uid}/stories/${storyId}/images`;
+
+      let parsedUrl: URL | null = null;
+      try { parsedUrl = new URL(secureUrl); } catch { parsedUrl = null; }
+      if (
+        !parsedUrl ||
+        parsedUrl.protocol !== "https:" ||
+        parsedUrl.hostname !== "res.cloudinary.com" ||
+        !publicId.startsWith(`${expectedFolder}/`)
+      ) {
+        res.status(400).json({ error: "Invalid direct Cloudinary upload reference.", code: "invalid_direct_upload" });
+        return;
+      }
+
+      const db = getFirebaseAdmin().db;
+      const storyRef = db.collection("users").doc(uid).collection("stories").doc(storyId);
+      const imageRef = storyRef.collection("images").doc(imageId);
+      let sequence = 0;
+      await db.runTransaction(async (transaction) => {
+        const [story, images] = await Promise.all([
+          transaction.get(storyRef),
+          transaction.get(storyRef.collection("images")),
+        ]);
+        if (!story.exists) throw new StoryNotFoundError();
+        const storyData = story.data() ?? {};
+        const count = Math.max(0, Math.floor(Number(storyData.imageCount) || 0));
+        if (count >= MAX_STORY_IMAGES) throw new StoryLimitReachedError();
+        const usedIndexes = new Set<number>();
+        for (const image of images.docs) {
+          const data = image.data();
+          const idx = Number(data.index ?? data.sequence);
+          if (Number.isInteger(idx) && idx >= 1 && idx <= MAX_STORY_IMAGES) usedIndexes.add(idx);
+        }
+        sequence = Array.from({ length: MAX_STORY_IMAGES }, (_, i) => i + 1).find((i) => !usedIndexes.has(i)) ?? 0;
+        if (!sequence) throw new StoryLimitReachedError();
+        transaction.create(imageRef, {
+          index: sequence,
+          scenePrompt: prompt,
+          prompt,
+          imageUrl: secureUrl,
+          url: secureUrl,
+          status: "done",
+          error: "",
+          batchId: `single-${imageRef.id}`,
+          batchTotal: 1,
+          createdAt: FieldValue.serverTimestamp(),
+          sizeBytes,
+          storagePath: publicId,
+          publicId,
+          folder: expectedFolder,
+          format,
+          provider,
+        });
+        transaction.update(storyRef, {
+          imageSequence: Math.max(Math.floor(Number(storyData.imageSequence) || 0), sequence),
+          imageCount: FieldValue.increment(1),
+          storageBytes: FieldValue.increment(sizeBytes),
+        });
+      });
+
+      res.status(201).json({
+        id: imageRef.id,
+        url: secureUrl,
+        imageUrl: secureUrl,
+        prompt,
+        scenePrompt: prompt,
+        createdAt: new Date(),
+        sizeBytes,
+        storagePath: publicId,
+        publicId,
+        folder: expectedFolder,
+        format,
+        provider,
+        index: sequence,
+        status: "done",
+        error: "",
+        sequence,
+      });
+      return;
+    }
+
+    const { asset } = await parseImageData(req.body?.imageData);
+    asset.provider = provider;
     const saved = await saveOneImage(uid, storyId, prompt, asset);
     res.status(201).json(saved);
   } catch (error) {
@@ -323,28 +454,58 @@ router.post("/images/edit", async (req, res): Promise<void> => {
     res.status(400).json({ error: "Add an edit prompt of up to 20,000 characters.", code: "invalid_request" });
     return;
   }
-  let reference: { bytes: Buffer; mimeType: string };
-  try {
-    reference = parseImageEditReference(req.body?.referenceImage);
-  } catch (error) {
-    res.status(400).json({
-      error: error instanceof Error ? error.message : "The reference image is invalid.",
-      code: "invalid_reference",
-    });
-    return;
+
+  const directRefUrl = typeof req.body?.referenceImageUrl === "string" ? req.body.referenceImageUrl.trim() : "";
+  const directRefPublicId = typeof req.body?.referencePublicId === "string" ? req.body.referencePublicId.trim() : "";
+  const expectedEditPrefix = `users/${uid}/stories/image-edits/images/`;
+  let useDirectRef = false;
+  if (directRefUrl && directRefPublicId.startsWith(expectedEditPrefix)) {
+    try {
+      const parsed = new URL(directRefUrl);
+      if (parsed.protocol === "https:" && parsed.hostname === "res.cloudinary.com") {
+        useDirectRef = true;
+      }
+    } catch {
+      useDirectRef = false;
+    }
   }
 
-  let uploadedReference: Awaited<ReturnType<typeof storyImageStorage.upload>> | null = null;
+  let reference: { bytes: Buffer; mimeType: string } | null = null;
+  if (!useDirectRef) {
+    try {
+      reference = parseImageEditReference(req.body?.referenceImage);
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : "The reference image is invalid.",
+        code: "invalid_reference",
+      });
+      return;
+    }
+  }
+
+  let uploadedReference: { imageUrl: string; publicId?: string; storagePath?: string } | null = null;
   let generated: GeneratedImageAsset | null = null;
+  const userPool = createUserVaultImagePool(uid);
   try {
-    uploadedReference = await storyImageStorage.upload(
-      uid,
-      "image-edits",
-      randomUUID(),
-      reference.bytes,
-      reference.mimeType,
+    if (useDirectRef) {
+      uploadedReference = { imageUrl: directRefUrl, publicId: directRefPublicId };
+    } else if (reference) {
+      uploadedReference = await storyImageStorage.upload(
+        uid,
+        "image-edits",
+        randomUUID(),
+        reference.bytes,
+        reference.mimeType,
+      );
+    }
+    if (!uploadedReference) throw new Error("Reference image missing.");
+    generated = await generateImageEditWithReference(
+      prompt,
+      uploadedReference.imageUrl,
+      fetch,
+      undefined,
+      userPool,
     );
-    generated = await generateImageEditWithReference(prompt, uploadedReference.imageUrl);
   } catch (error) {
     if (error instanceof ImageGenerationFailure) {
       const status = error.code === "missing_key" ? 503 : error.code === "bad_prompt" ? 400 : 502;
@@ -402,6 +563,8 @@ router.post("/images/generate", async (req, res): Promise<void> => {
             generatedByIndex[imageIndex] = await generateImageWithFallback(
               prompt.trim(),
               fetch,
+              undefined,
+              createUserVaultImagePool(uid),
             );
           } catch {
             // Preserve successful images in a partially completed batch.
