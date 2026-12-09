@@ -152,6 +152,14 @@ function decryptValue(data: StoredKey): string {
   ]).toString("utf8");
 }
 
+function tryDecryptValue(data: StoredKey): string | null {
+  try {
+    return decryptValue(data);
+  } catch {
+    return null;
+  }
+}
+
 export function decryptVaultSecret(data: Record<string, unknown>): string {
   return decryptValue(data as StoredKey);
 }
@@ -263,11 +271,11 @@ function metadataFromSnapshot(
   now = Date.now(),
 ): VaultKeyMetadata {
   const data = snapshot.data() as StoredKey;
-  const secret = decryptValue(data);
+  const secret = tryDecryptValue(data);
   const storedProvider = typeof data.provider === "string" ? data.provider : null;
   const cooldownUntil = cooldownMillis(data.cooldownUntil);
   const status: ProviderKeyStatus =
-    data.failureStatus === "failing"
+    secret === null || data.failureStatus === "failing"
       ? "failing"
       : cooldownUntil && cooldownUntil > now
         ? "cooldown"
@@ -295,7 +303,12 @@ function metadataFromSnapshot(
     models: Array.isArray(data.models)
       ? [...new Set(data.models.filter(isValidVaultModelId).map((m) => m.trim()))]
       : [],
-    maskedValue: secret.length > 4 ? `••••••${secret.slice(-4)}` : "••••",
+    maskedValue:
+      secret === null
+        ? "•••• (re-enter key)"
+        : secret.length > 4
+          ? `••••••${secret.slice(-4)}`
+          : "••••",
     enabled: data.enabled === true,
     isDefault: data.isDefault === true,
     createdAt: createdAtMillis(data.createdAt),
@@ -414,10 +427,10 @@ export async function getGenerationKeys(
           (!cooldownUntil || cooldownUntil <= Date.now())
         );
       })
-      .map((document) => ({
-        id: document.id,
-        value: decryptValue(document.data() as StoredKey),
-      }));
+      .flatMap((document) => {
+        const value = tryDecryptValue(document.data() as StoredKey);
+        return value ? [{ id: document.id, value }] : [];
+      });
 
     const rotationKey = `${uid}:${provider}`;
     const offset = rotationOffsets.get(rotationKey) ?? 0;
@@ -564,7 +577,7 @@ export async function getVaultKeyValue(
 ): Promise<string | null> {
   const snapshot = await userProviderKeysCollection(uid, provider).doc(keyId).get();
   if (!snapshot.exists) return null;
-  return decryptValue(snapshot.data() as StoredKey);
+  return tryDecryptValue(snapshot.data() as StoredKey);
 }
 
 export type ChatVaultEntry = {
@@ -600,12 +613,14 @@ export async function getChatVaultEntry(
     !modelName ||
     (modelName !== legacyModelName && !savedModels.includes(modelName))
   ) return null;
+  const value = tryDecryptValue(data);
+  if (!value) return null;
   const cooldownUntil = cooldownMillis(data.cooldownUntil);
   return {
     id: snapshot.id,
     provider,
     modelName,
-    value: decryptValue(data),
+    value,
     enabled: data.enabled === true,
     failed: data.failureStatus === "failing",
     ...(cooldownUntil ? { cooldownUntil } : {}),
@@ -718,7 +733,10 @@ export async function getGeminiChatKeyPool(uid: string): Promise<GeminiChatKeyPo
     return data.enabled === true;
   });
   const hasAuthFailed = enabled.length > 0 &&
-    enabled.every((document) => (document.data() as StoredKey).failureStatus === "failing");
+    enabled.every((document) => {
+      const data = document.data() as StoredKey;
+      return data.failureStatus === "failing" || tryDecryptValue(data) === null;
+    });
   const hasCooldown = enabled.some((document) => {
     const data = document.data() as StoredKey;
     const cooldownUntil = cooldownMillis(data.cooldownUntil);
@@ -737,10 +755,10 @@ export async function getGeminiChatKeyPool(uid: string): Promise<GeminiChatKeyPo
         left.id.localeCompare(right.id);
     });
   return {
-    keys: eligible.map((document) => ({
-      id: document.id,
-      value: decryptValue(document.data() as StoredKey),
-    })),
+    keys: eligible.flatMap((document) => {
+      const value = tryDecryptValue(document.data() as StoredKey);
+      return value ? [{ id: document.id, value }] : [];
+    }),
     hasAny: enabled.length > 0,
     hasAuthFailed,
     hasCooldown,
@@ -985,15 +1003,21 @@ export async function getDefaultProviderKeySecret(
     (doc) => (doc.data() as StoredKey).enabled === true,
   );
   if (docs.length === 0) return null;
-  const chosen =
-    (preferredKeyId ? docs.find((d) => d.id === preferredKeyId) : undefined) ??
-    docs.find((d) => (d.data() as StoredKey).isDefault === true) ??
-    docs[0];
-  if (!chosen) return null;
-  return {
-    id: chosen.id,
-    value: decryptValue(chosen.data() as StoredKey),
-  };
+  const ordered = [
+    ...(preferredKeyId ? docs.filter((d) => d.id === preferredKeyId) : []),
+    ...docs.filter((d) => (d.data() as StoredKey).isDefault === true),
+    ...docs,
+  ];
+  const seen = new Set<string>();
+  for (const candidate of ordered) {
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    const value = tryDecryptValue(candidate.data() as StoredKey);
+    if (value) {
+      return { id: candidate.id, value };
+    }
+  }
+  return null;
 }
 
 
