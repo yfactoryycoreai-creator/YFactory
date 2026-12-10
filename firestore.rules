@@ -32,26 +32,12 @@ service cloud.firestore {
                             && hasNoLegacyProviderKeys(request.resource.data);
       allow delete: if ownsUser();
 
+      // My Stories & Scenes (Zero Server AI direct Firestore sync)
       match /stories/{storyId} {
-        function ownsStory() {
-          return request.auth != null && request.auth.uid == userId;
-        }
-
-        allow read, delete: if ownsStory();
-        allow create: if ownsStory()
-                      && request.resource.data.storyName is string
-                      && request.resource.data.script == ''
-                      && request.resource.data.createdAt is timestamp
-                      && request.resource.data.imageCount == 0
-                      && request.resource.data.storageBytes == 0;
-        allow update: if ownsStory()
-                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['script'])
-                      && request.resource.data.script is string;
+        allow read, create, update, delete: if ownsUser();
 
         match /images/{imageId} {
-          allow read: if ownsStory();
-          // Image documents and counters remain protected unless migrated later.
-          allow create, update, delete: if false;
+          allow read, create, update, delete: if ownsUser();
         }
 
         match /downloadTokens/{tokenId} {
@@ -70,7 +56,7 @@ service cloud.firestore {
         allow create, update: if ownsUser() && isValidE2eeVaultDoc(request.resource.data);
       }
 
-      // Direct Firestore chat conversations sync (preserves existing users/{uid}/conversations path).
+      // Direct Firestore chat conversations sync.
       match /conversations/{conversationId} {
         allow read, delete: if ownsUser();
         allow create, update: if ownsUser()
@@ -80,6 +66,38 @@ service cloud.firestore {
 
       // Direct browser connection & ping diagnostics history.
       match /providerDiagnostics/{recordId} {
+        allow read, create, update, delete: if ownsUser();
+      }
+
+      // Book Publisher projects (preserves users/{uid}/bookExports).
+      match /bookExports/{bookId} {
+        allow read, create, update, delete: if ownsUser();
+      }
+
+      // Students Workspace, Exams, and Topic Mastery (preserves exact collection names).
+      match /studentLessons/{lessonId} {
+        allow read, create, update, delete: if ownsUser();
+      }
+
+      match /studentExams/{examId} {
+        allow read, create, update, delete: if ownsUser();
+      }
+
+      match /studentMastery/{topicId} {
+        allow read, create, update, delete: if ownsUser();
+      }
+
+      // Custom Skills & Active Skills State (preserves customSkills + skillsMeta).
+      match /customSkills/{skillId} {
+        allow read, create, update, delete: if ownsUser();
+      }
+
+      match /skillsMeta/{docId} {
+        allow read, create, update, delete: if ownsUser();
+      }
+
+      // Agent Tasks Drawer (preserves users/{uid}/agentTasks).
+      match /agentTasks/{taskId} {
         allow read, create, update, delete: if ownsUser();
       }
     }
