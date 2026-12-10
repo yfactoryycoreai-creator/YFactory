@@ -1,3 +1,21 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  type DocumentData,
+} from "firebase/firestore";
+import { firestore } from "@/lib/firebase";
+import { requireSignedInUid } from "@/lib/e2eeBrowserVault";
+import { loadChatModels, sendChatCompletion } from "@/lib/chatApi";
+
 export type BookTemplateId =
   | "fantasy"
   | "mystery"
@@ -917,136 +935,529 @@ export class BookApiError extends Error {
 
   constructor(message: string, code: string, status: number) {
     super(message);
+    this.name = "BookApiError";
     this.code = code;
     this.status = status;
   }
 }
 
-async function bookRequest<T>(
-  path: string,
-  idToken: string,
-  init: RequestInit = {},
-): Promise<T> {
-  const resp = await fetch(path, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...init.headers,
-    },
-  });
-  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!resp.ok) {
-    throw new BookApiError(
-      typeof data.error === "string" ? data.error : "Book request failed.",
-      typeof data.code === "string" ? data.code : "book_request_failed",
-      resp.status,
-    );
+function booksCollection(uid: string) {
+  if (!firestore) {
+    throw new BookApiError("Firebase Firestore is not configured.", "firestore_unavailable", 500);
   }
-  return data as T;
+  return collection(firestore, "users", uid, "bookExports");
+}
+
+function toMillisBook(val: unknown, fallback = Date.now()): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  return fallback;
+}
+
+function stripUndefinedBook<T>(obj: T): T {
+  return JSON.parse(JSON.stringify(obj)) as T;
+}
+
+function normalizeSavedBook(id: string, data: DocumentData): SavedBookProject {
+  const createdAt = toMillisBook(data.createdAt);
+  const updatedAt = toMillisBook(data.updatedAt, createdAt);
+  return {
+    id,
+    storyId: typeof data.storyId === "string" ? data.storyId : null,
+    storyName: typeof data.storyName === "string" ? data.storyName : "",
+    bookLanguage: typeof data.bookLanguage === "string" ? data.bookLanguage : "ar",
+    narrativeTone:
+      typeof data.narrativeTone === "string"
+        ? (data.narrativeTone as BookNarrativeTone)
+        : "literary",
+    title: typeof data.title === "string" ? data.title : "Untitled Book",
+    subtitle: typeof data.subtitle === "string" ? data.subtitle : "",
+    authorName: typeof data.authorName === "string" ? data.authorName : "",
+    coverImageUrl: typeof data.coverImageUrl === "string" ? data.coverImageUrl : null,
+    coverImageId: typeof data.coverImageId === "string" ? data.coverImageId : null,
+    copyrightText: typeof data.copyrightText === "string" ? data.copyrightText : "",
+    rightsNotice: typeof data.rightsNotice === "string" ? data.rightsNotice : "",
+    includeTitlePage: data.includeTitlePage !== false,
+    includeIntro: data.includeIntro !== false,
+    introTitle: typeof data.introTitle === "string" ? data.introTitle : "",
+    introText: typeof data.introText === "string" ? data.introText : "",
+    includeToc: data.includeToc !== false,
+    includeBackCover: data.includeBackCover !== false,
+    backCoverTitle: typeof data.backCoverTitle === "string" ? data.backCoverTitle : "",
+    backCoverText: typeof data.backCoverText === "string" ? data.backCoverText : "",
+    chapters: Array.isArray(data.chapters) ? (data.chapters as BookChapter[]) : [],
+    editorialPages: Array.isArray(data.editorialPages)
+      ? (data.editorialPages as BookEditorialPage[])
+      : undefined,
+    design: (data.design as BookDesignSettings) ?? {
+      template: "fantasy",
+      pageSize: "trade_6x9",
+      fontFamily: "Georgia, serif",
+      marginPreset: "standard",
+      fontSize: "medium",
+      imageLayout: "editorial_auto",
+      coverStyle: "classic_framed",
+      accentColor: "#c89b3c",
+      paperColor: "#faf6ef",
+      textColor: "#1d1a16",
+      direction: "rtl",
+      showPageNumbers: true,
+      showRunningHeader: true,
+      highQualityImages: true,
+    },
+    exportCount: typeof data.exportCount === "number" ? data.exportCount : 0,
+    lastExportedAt:
+      typeof data.lastExportedAt === "number" ? data.lastExportedAt : null,
+    lastExportPageCount:
+      typeof data.lastExportPageCount === "number" ? data.lastExportPageCount : null,
+    createdAt,
+    updatedAt,
+  };
 }
 
 export async function fetchSavedBooks(
-  idToken: string,
+  _idToken: string,
 ): Promise<SavedBookProject[]> {
-  const data = await bookRequest<{ books: SavedBookProject[] }>(
-    "/api/books",
-    idToken,
+  const uid = requireSignedInUid();
+  const snap = await getDocs(
+    query(booksCollection(uid), orderBy("updatedAt", "desc")),
   );
-  return data.books;
+  return snap.docs.map((d) => normalizeSavedBook(d.id, d.data()));
 }
 
 export async function fetchBookWriterModels(
   idToken: string,
 ): Promise<BookWriterModelOption[]> {
-  const data = await bookRequest<{ models: BookWriterModelOption[] }>(
-    "/api/books/models",
-    idToken,
-  );
-  return data.models;
+  const models = await loadChatModels(idToken);
+  return models.map((m, idx) => ({
+    provider: m.provider,
+    providerName: m.providerName,
+    keyId: m.id,
+    modelName: m.modelName,
+    recommended: idx === 0 || /gemini|claude|gpt|deepseek/i.test(m.modelName),
+  }));
+}
+
+function tryParseJsonPayloadBook(raw: string): Record<string, unknown> | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === "object") return parsed as Record<string, unknown>;
+  } catch {
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        const parsed = JSON.parse(match[0]);
+        if (parsed && typeof parsed === "object") return parsed as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function groupScenesIntoChaptersBrowser(
+  scenes: ComposeBookNarrativeRequest["scenes"],
+  targetChapters?: number,
+): Array<{ chapterIndex: number; scenes: ComposeBookNarrativeRequest["scenes"] }> {
+  if (scenes.length === 0) {
+    return [{ chapterIndex: 0, scenes: [] }];
+  }
+  const desired =
+    targetChapters && targetChapters >= 1
+      ? Math.min(scenes.length, Math.min(20, Math.floor(targetChapters)))
+      : Math.max(1, Math.min(12, Math.ceil(scenes.length / 2)));
+  const groups: Array<{
+    chapterIndex: number;
+    scenes: ComposeBookNarrativeRequest["scenes"];
+  }> = Array.from({ length: desired }, (_, i) => ({ chapterIndex: i, scenes: [] }));
+  scenes.forEach((sc, idx) => {
+    const bucket = Math.min(desired - 1, Math.floor((idx * desired) / scenes.length));
+    groups[bucket]!.scenes.push(sc);
+  });
+  return groups.filter((g) => g.scenes.length > 0);
 }
 
 export async function composeBookNarrativeApi(
   idToken: string,
   payload: ComposeBookNarrativeRequest,
 ): Promise<ComposeBookNarrativeResponse> {
-  return bookRequest<ComposeBookNarrativeResponse>(
-    "/api/books/compose-narrative",
-    idToken,
-    { method: "POST", body: JSON.stringify(payload) },
+  const models = await loadChatModels(idToken);
+  const chosen =
+    (payload.modelSelection?.keyId && payload.modelSelection?.modelName
+      ? models.find(
+          (m) =>
+            m.id === payload.modelSelection?.keyId &&
+            m.modelName === payload.modelSelection?.modelName,
+        )
+      : undefined) ?? models[0];
+
+  if (!chosen) {
+    throw new BookApiError(
+      "Add a chat API key (such as Gemini or OpenRouter) in Provider Center first.",
+      "missing_key",
+      400,
+    );
+  }
+
+  const langOpt = getBookLanguageOption(payload.bookLanguage || "ar");
+  const direction: BookDirection = langOpt.direction;
+  const tone = payload.narrativeTone ?? "literary";
+  const groups = groupScenesIntoChaptersBrowser(
+    payload.scenes ?? [],
+    payload.targetChapters,
   );
+  const totalChapters = groups.length;
+
+  let bookMeta = {
+    title: payload.storyName || "Untitled Story",
+    subtitle: "",
+    introTitle: direction === "rtl" ? "مقدمة الكتاب" : "Preface",
+    introText: "",
+    backCoverTitle: direction === "rtl" ? "عن هذا الكتاب" : "About This Book",
+    backCoverText: "",
+  };
+
+  const systemPrompt = [
+    "You are a senior literary editor and commercial book author for YFactory Publishing Studio.",
+    `TARGET BOOK LANGUAGE: ${langOpt.labelEn} (${langOpt.nativeLabel}).`,
+    `EVERY SINGLE OUTPUT FIELD MUST be written exclusively in ${langOpt.labelEn}.`,
+    `NARRATIVE TONE: ${tone}.`,
+    "RULES:",
+    "1. Never copy raw image-generation prompts or camera terms into the prose.",
+    payload.preservePlot !== false
+      ? "2. Preserve all story events in chronological order and keep characters consistent."
+      : "2. Keep core characters coherent while elevating literary pacing.",
+    payload.includeDialogue !== false
+      ? "3. Write immersive literary prose with vivid atmosphere and natural character dialogue."
+      : "3. Write rich atmospheric literary narrative prose.",
+    "4. Each chapter must have 3-5 well-crafted paragraphs separated by \\n\\n.",
+    "5. Respond ONLY with a valid JSON object matching the schema.",
+  ].join("\n");
+
+  const composedChapters: BookChapter[] = [];
+  const BATCH_SIZE = 4;
+
+  for (let startIdx = 0; startIdx < groups.length; startIdx += BATCH_SIZE) {
+    const slice = groups.slice(startIdx, startIdx + BATCH_SIZE);
+    const isFirstBatch = startIdx === 0;
+    const prevSummary =
+      composedChapters.length > 0
+        ? `Previous chapter ended with: "${composedChapters[composedChapters.length - 1]!.title}" — ${composedChapters[composedChapters.length - 1]!.body.slice(-300)}`
+        : "Opening of the book.";
+
+    const batchSpec = slice.map((g) => ({
+      chapterNumber: g.chapterIndex + 1,
+      scenes: g.scenes.map((sc) => ({
+        sceneNumber: sc.sceneNumber,
+        imageId: sc.imageId,
+        visualBeat: (sc.prompt || "").slice(0, 320),
+        existingNarration: (sc.narration || "").slice(0, 320),
+      })),
+    }));
+
+    const userPrompt = [
+      `SOURCE STORY TITLE: ${payload.storyName}`,
+      payload.characterTraits?.length
+        ? `CHARACTER TRAITS: ${payload.characterTraits.join("; ")}`
+        : "",
+      payload.script ? `STORY SCRIPT:\n${payload.script.slice(0, 4500)}` : "",
+      `CONTINUITY: ${prevSummary}`,
+      payload.customInstructions ? `INSTRUCTIONS: ${payload.customInstructions}` : "",
+      `TOTAL CHAPTERS: ${totalChapters}. WRITE CHAPTERS ${startIdx + 1} TO ${startIdx + slice.length}.`,
+      `SCENES:\n${JSON.stringify(batchSpec, null, 2)}`,
+      isFirstBatch
+        ? `Return STRICT JSON: {"title":"...","subtitle":"...","introTitle":"...","introText":"...","backCoverTitle":"...","backCoverText":"...","chapters":[{"chapterNumber":1,"title":"...","subtitle":"...","quote":"...","body":"...","captions":[{"imageId":"...","caption":"..."}]}]}`
+        : `Return STRICT JSON: {"chapters":[{"chapterNumber":${startIdx + 1},"title":"...","subtitle":"...","quote":"...","body":"...","captions":[{"imageId":"...","caption":"..."}]}]}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    let rawReply: string;
+    try {
+      rawReply = await sendChatCompletion(idToken, {
+        provider: chosen.provider,
+        keyId: chosen.id,
+        modelName: chosen.modelName,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+      });
+    } catch (err) {
+      throw new BookApiError(
+        `${chosen.modelName}: AI book composition failed.`,
+        err instanceof Error ? err.message : "compose_failed",
+        503,
+      );
+    }
+
+    const parsed = tryParseJsonPayloadBook(rawReply);
+    if (isFirstBatch && parsed) {
+      if (typeof parsed.title === "string" && parsed.title.trim()) {
+        bookMeta.title = parsed.title.trim().slice(0, 160);
+      }
+      if (typeof parsed.subtitle === "string" && parsed.subtitle.trim()) {
+        bookMeta.subtitle = parsed.subtitle.trim().slice(0, 220);
+      }
+      if (typeof parsed.introTitle === "string" && parsed.introTitle.trim()) {
+        bookMeta.introTitle = parsed.introTitle.trim().slice(0, 120);
+      }
+      if (typeof parsed.introText === "string" && parsed.introText.trim()) {
+        bookMeta.introText = parsed.introText.trim().slice(0, 4000);
+      }
+      if (typeof parsed.backCoverTitle === "string" && parsed.backCoverTitle.trim()) {
+        bookMeta.backCoverTitle = parsed.backCoverTitle.trim().slice(0, 160);
+      }
+      if (typeof parsed.backCoverText === "string" && parsed.backCoverText.trim()) {
+        bookMeta.backCoverText = parsed.backCoverText.trim().slice(0, 2500);
+      }
+    }
+
+    const aiChapters = Array.isArray(parsed?.chapters)
+      ? (parsed.chapters as Array<Record<string, unknown>>)
+      : [];
+
+    slice.forEach((group, localIdx) => {
+      const chNum = group.chapterIndex + 1;
+      const matched =
+        aiChapters.find((c) => Number(c?.chapterNumber) === chNum) ??
+        aiChapters[localIdx] ??
+        null;
+
+      const captionMap = new Map<string, string>();
+      if (matched && Array.isArray(matched.captions)) {
+        for (const item of matched.captions) {
+          if (item && typeof item === "object") {
+            const co = item as Record<string, unknown>;
+            const cid = String(co.imageId ?? "").trim();
+            const cap = String(co.caption ?? "").trim();
+            if (cid && cap) captionMap.set(cid, cap.slice(0, 220));
+          }
+        }
+      }
+
+      const fallbackBody = group.scenes
+        .map((sc) => sc.narration || sc.prompt || "")
+        .filter(Boolean)
+        .join("\n\n");
+
+      composedChapters.push({
+        id: `ch_${chNum}_${Date.now()}`,
+        title:
+          typeof matched?.title === "string" && matched.title.trim()
+            ? matched.title.trim().slice(0, 160)
+            : direction === "rtl"
+              ? `الفصل ${chNum}`
+              : `Chapter ${chNum}`,
+        subtitle:
+          typeof matched?.subtitle === "string" && matched.subtitle.trim()
+            ? matched.subtitle.trim().slice(0, 180)
+            : undefined,
+        quote:
+          typeof matched?.quote === "string" && matched.quote.trim()
+            ? matched.quote.trim().slice(0, 240)
+            : undefined,
+        body:
+          typeof matched?.body === "string" && matched.body.trim()
+            ? matched.body.trim().slice(0, 12_000)
+            : fallbackBody,
+        images: group.scenes.map((sc) => ({
+          imageId: sc.imageId,
+          storyId: sc.storyId,
+          url: sc.url,
+          caption: captionMap.get(sc.imageId) ?? sc.narration ?? "",
+        })),
+      });
+    });
+  }
+
+  return {
+    bookLanguage: langOpt.code,
+    direction,
+    title: bookMeta.title,
+    subtitle: bookMeta.subtitle,
+    introTitle: bookMeta.introTitle,
+    introText: bookMeta.introText,
+    backCoverTitle: bookMeta.backCoverTitle,
+    backCoverText: bookMeta.backCoverText,
+    chapters: composedChapters,
+    modelUsed: {
+      provider: chosen.provider,
+      keyId: chosen.id,
+      modelName: chosen.modelName,
+    },
+  };
 }
 
 export async function createSavedBook(
-  idToken: string,
+  _idToken: string,
   payload: Omit<
     SavedBookProject,
     "id" | "exportCount" | "lastExportedAt" | "lastExportPageCount" | "createdAt" | "updatedAt"
   >,
 ): Promise<SavedBookProject> {
-  const data = await bookRequest<{ book: SavedBookProject }>(
-    "/api/books",
-    idToken,
-    { method: "POST", body: JSON.stringify(payload) },
-  );
-  return data.book;
+  const uid = requireSignedInUid();
+  const now = Date.now();
+  const docRef = doc(booksCollection(uid));
+  const record = stripUndefinedBook({
+    ...payload,
+    exportCount: 0,
+    lastExportedAt: null,
+    lastExportPageCount: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await setDoc(docRef, { ...record, serverUpdatedAt: serverTimestamp() });
+  return normalizeSavedBook(docRef.id, record);
 }
 
 export async function updateSavedBook(
-  idToken: string,
+  _idToken: string,
   bookId: string,
   payload: Partial<SavedBookProject>,
 ): Promise<SavedBookProject> {
-  const data = await bookRequest<{ book: SavedBookProject }>(
-    `/api/books/${encodeURIComponent(bookId)}`,
-    idToken,
-    { method: "PUT", body: JSON.stringify(payload) },
-  );
-  return data.book;
+  const uid = requireSignedInUid();
+  const docRef = doc(booksCollection(uid), bookId);
+  const existing = await getDoc(docRef);
+  if (!existing.exists()) {
+    throw new BookApiError("Book project not found.", "book_not_found", 404);
+  }
+  const updates = stripUndefinedBook({
+    ...payload,
+    updatedAt: Date.now(),
+  });
+  delete (updates as Record<string, unknown>).id;
+  await updateDoc(docRef, { ...updates, serverUpdatedAt: serverTimestamp() });
+  const refreshed = await getDoc(docRef);
+  return normalizeSavedBook(refreshed.id, refreshed.data() ?? {});
 }
 
 export async function markBookExported(
-  idToken: string,
+  _idToken: string,
   bookId: string,
   pageCount: number,
 ): Promise<SavedBookProject> {
-  const data = await bookRequest<{ book: SavedBookProject }>(
-    `/api/books/${encodeURIComponent(bookId)}/exported`,
-    idToken,
-    { method: "POST", body: JSON.stringify({ pageCount }) },
-  );
-  return data.book;
+  const uid = requireSignedInUid();
+  const docRef = doc(booksCollection(uid), bookId);
+  const existing = await getDoc(docRef);
+  if (!existing.exists()) {
+    throw new BookApiError("Book project not found.", "book_not_found", 404);
+  }
+  const prevCount =
+    Number((existing.data() as { exportCount?: unknown }).exportCount) || 0;
+  const now = Date.now();
+  await updateDoc(docRef, {
+    exportCount: prevCount + 1,
+    lastExportedAt: now,
+    lastExportPageCount: Math.max(1, Math.floor(pageCount) || 1),
+    updatedAt: now,
+    serverUpdatedAt: serverTimestamp(),
+  });
+  const refreshed = await getDoc(docRef);
+  return normalizeSavedBook(refreshed.id, refreshed.data() ?? {});
 }
 
 export async function deleteSavedBookApi(
-  idToken: string,
+  _idToken: string,
   bookId: string,
 ): Promise<void> {
-  await bookRequest(`/api/books/${encodeURIComponent(bookId)}`, idToken, {
-    method: "DELETE",
-  });
+  const uid = requireSignedInUid();
+  await deleteDoc(doc(booksCollection(uid), bookId));
 }
 
 export async function fetchStoryBookAssets(
-  idToken: string,
+  _idToken: string,
   storyId: string,
 ): Promise<StoryAssetsResponse> {
-  return bookRequest(
-    `/api/books/stories/${encodeURIComponent(storyId)}/assets`,
-    idToken,
-  );
+  const uid = requireSignedInUid();
+  if (!firestore) {
+    throw new BookApiError("Firebase Firestore is not configured.", "firestore_unavailable", 500);
+  }
+  const storyRef = doc(firestore, "users", uid, "stories", storyId);
+  const [storySnap, imagesSnap] = await Promise.all([
+    getDoc(storyRef),
+    getDocs(collection(firestore, "users", uid, "stories", storyId, "images")),
+  ]);
+  if (!storySnap.exists()) {
+    throw new BookApiError("Story not found.", "story_not_found", 404);
+  }
+  const sData = storySnap.data();
+  const images: StoryAssetImage[] = imagesSnap.docs
+    .map((d, idx) => {
+      const data = d.data();
+      const url =
+        typeof data.imageUrl === "string"
+          ? data.imageUrl
+          : typeof data.url === "string"
+            ? data.url
+            : "";
+      const prompt =
+        typeof data.scenePrompt === "string"
+          ? data.scenePrompt
+          : typeof data.prompt === "string"
+            ? data.prompt
+            : "";
+      const sceneNumber =
+        typeof data.index === "number"
+          ? data.index
+          : typeof data.sequence === "number"
+            ? data.sequence
+            : idx + 1;
+      return {
+        id: d.id,
+        storyId,
+        url,
+        sceneNumber,
+        prompt,
+        narration: typeof data.narration === "string" ? data.narration : undefined,
+        scenePrompt: prompt,
+        aspectRatio: typeof data.aspectRatio === "string" ? data.aspectRatio : "1:1",
+        createdAt: toMillisBook(data.createdAt),
+      };
+    })
+    .filter((img) => Boolean(img.url))
+    .sort((a, b) => a.sceneNumber - b.sceneNumber);
+
+  return {
+    storyId,
+    storyName: typeof sData.storyName === "string" ? sData.storyName : "",
+    script: typeof sData.script === "string" ? sData.script : "",
+    characterTraits: Array.isArray(sData.characterTraits)
+      ? (sData.characterTraits as string[])
+      : [],
+    aspectRatio: typeof sData.aspectRatio === "string" ? sData.aspectRatio : "1:1",
+    images,
+  };
 }
 
 export async function fetchStoryImageBlobUrl(
-  idToken: string,
+  _idToken: string,
   storyId: string,
   imageId: string,
 ): Promise<string | null> {
   try {
-    const resp = await fetch(
-      `/api/books/stories/${encodeURIComponent(storyId)}/images/${encodeURIComponent(imageId)}/raw`,
-      { headers: { Authorization: `Bearer ${idToken}` } },
+    const uid = requireSignedInUid();
+    if (!firestore) return null;
+    const imgSnap = await getDoc(
+      doc(firestore, "users", uid, "stories", storyId, "images", imageId),
     );
+    if (!imgSnap.exists()) return null;
+    const data = imgSnap.data();
+    const url =
+      typeof data.imageUrl === "string"
+        ? data.imageUrl
+        : typeof data.url === "string"
+          ? data.url
+          : "";
+    if (!url) return null;
+    if (url.startsWith("data:image/")) return url;
+    const resp = await fetch(url, { mode: "cors" });
     if (!resp.ok) return null;
     const blob = await resp.blob();
     return URL.createObjectURL(blob);
