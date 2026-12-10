@@ -1,3 +1,14 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from "firebase/firestore";
+import { auth, firestore } from "@/lib/firebase";
 import { useCallback, useEffect, useState } from "react";
 
 export type SkillScope =
@@ -335,52 +346,64 @@ export function applySkillsToMotionPrompt(rawPrompt: string): string {
   return `${rawPrompt.trim()}\nSkill Direction: ${cues.join(" · ")}`;
 }
 
-async function skillsFetch<T>(
-  path: string,
-  idToken: string,
-  init: RequestInit = {},
-): Promise<T> {
-  const resp = await fetch(path, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...init.headers,
-    },
-  });
-  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!resp.ok) {
-    throw new Error(
-      typeof data.error === "string"
-        ? data.error
-        : `Skills API error (HTTP ${resp.status})`,
-    );
-  }
-  return data as T;
+
+function getSignedInUidOrNull(): string | null {
+  return auth?.currentUser?.uid ?? null;
+}
+
+function userCustomSkillsCol(uid: string) {
+  if (!firestore) return null;
+  return collection(firestore, "users", uid, "customSkills");
+}
+
+function userSkillsStateDoc(uid: string) {
+  if (!firestore) return null;
+  return doc(firestore, "users", uid, "skillsMeta", "state");
 }
 
 export async function syncSkillsFromServer(
-  getIdToken?: () => Promise<string>,
+  _getIdToken?: () => Promise<string>,
   force = false,
 ): Promise<CachedSkillsState> {
-  if (!getIdToken || (hydratedFromServer && !force)) {
+  const uid = getSignedInUidOrNull();
+  if (!uid || !firestore || (hydratedFromServer && !force)) {
     return readCachedState();
   }
   try {
-    const tok = await getIdToken();
-    const remote = await skillsFetch<{
-      customSkills: YFactorySkill[];
-      activeIds: string[];
-      updatedAt: number;
-    }>("/api/skills", tok);
+    const col = userCustomSkillsCol(uid);
+    const stateRef = userSkillsStateDoc(uid);
+    if (!col || !stateRef) return readCachedState();
+    const [skillsSnap, stateSnap] = await Promise.all([
+      getDocs(col),
+      getDoc(stateRef),
+    ]);
+    const customSkills: YFactorySkill[] = skillsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name ?? "Custom Skill"),
+        description: String(data.description ?? ""),
+        scopes: Array.isArray(data.scopes)
+          ? (data.scopes as SkillScope[])
+          : ["all"],
+        instructions: String(data.instructions ?? ""),
+        promptPrefix: String(data.promptPrefix ?? ""),
+        isBuiltIn: false,
+        createdAt: typeof data.createdAt === "number" ? data.createdAt : Date.now(),
+        updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : Date.now(),
+      };
+    });
+    const stateData = stateSnap.exists() ? stateSnap.data() : {};
+    const activeIds = Array.isArray(stateData.activeIds)
+      ? stateData.activeIds.filter((x): x is string => typeof x === "string")
+      : readCachedState().activeIds;
+
     hydratedFromServer = true;
     const next: CachedSkillsState = {
-      customSkills: (remote.customSkills ?? []).map((s) => ({
-        ...s,
-        isBuiltIn: false,
-      })),
-      activeIds: remote.activeIds ?? [],
-      updatedAt: remote.updatedAt ?? Date.now(),
+      customSkills,
+      activeIds,
+      updatedAt:
+        typeof stateData.updatedAt === "number" ? stateData.updatedAt : Date.now(),
     };
     writeCachedState(next);
     return next;
@@ -391,7 +414,7 @@ export async function syncSkillsFromServer(
 
 export async function toggleSkillActive(
   skillId: string,
-  getIdToken?: () => Promise<string>,
+  _getIdToken?: () => Promise<string>,
 ): Promise<string[]> {
   const cur = readCachedState();
   const isOn = cur.activeIds.includes(skillId);
@@ -399,32 +422,24 @@ export async function toggleSkillActive(
     ? cur.activeIds.filter((id) => id !== skillId)
     : [...cur.activeIds, skillId].slice(-MAX_ACTIVE);
 
-  writeCachedState({ ...cur, activeIds: nextActive, updatedAt: Date.now() });
+  const now = Date.now();
+  writeCachedState({ ...cur, activeIds: nextActive, updatedAt: now });
 
-  if (getIdToken) {
-    try {
-      const tok = await getIdToken();
-      const res = await skillsFetch<{ activeIds: string[] }>(
-        "/api/skills/state",
-        tok,
-        { method: "PUT", body: JSON.stringify({ activeIds: nextActive }) },
-      );
-      writeCachedState({
-        ...readCachedState(),
-        activeIds: res.activeIds,
-        updatedAt: Date.now(),
-      });
-      return res.activeIds;
-    } catch {
-      // Keep optimistic local toggle if server is temporarily unavailable.
-    }
+  const uid = getSignedInUidOrNull();
+  const stateRef = uid ? userSkillsStateDoc(uid) : null;
+  if (stateRef) {
+    await setDoc(
+      stateRef,
+      { activeIds: nextActive, updatedAt: now, serverUpdatedAt: serverTimestamp() },
+      { merge: true },
+    ).catch(() => undefined);
   }
   return nextActive;
 }
 
 export async function clearActiveSkillsForScope(
   scope: SkillScope,
-  getIdToken?: () => Promise<string>,
+  _getIdToken?: () => Promise<string>,
 ): Promise<string[]> {
   const cur = readCachedState();
   const all = getAllSkills();
@@ -435,17 +450,17 @@ export async function clearActiveSkillsForScope(
     if (!sk) return false;
     return !sk.scopes.includes(scope) && !sk.scopes.includes("all");
   });
-  writeCachedState({ ...cur, activeIds: nextActive, updatedAt: Date.now() });
-  if (getIdToken) {
-    try {
-      const tok = await getIdToken();
-      await skillsFetch("/api/skills/state", tok, {
-        method: "PUT",
-        body: JSON.stringify({ activeIds: nextActive }),
-      });
-    } catch {
-      // ignore transient error
-    }
+  const now = Date.now();
+  writeCachedState({ ...cur, activeIds: nextActive, updatedAt: now });
+
+  const uid = getSignedInUidOrNull();
+  const stateRef = uid ? userSkillsStateDoc(uid) : null;
+  if (stateRef) {
+    await setDoc(
+      stateRef,
+      { activeIds: nextActive, updatedAt: now, serverUpdatedAt: serverTimestamp() },
+      { merge: true },
+    ).catch(() => undefined);
   }
   return nextActive;
 }
@@ -459,28 +474,16 @@ export async function saveNewCustomSkill(
     promptPrefix?: string;
     activate?: boolean;
   },
-  getIdToken?: () => Promise<string>,
+  _getIdToken?: () => Promise<string>,
 ): Promise<YFactorySkill> {
-  if (getIdToken) {
-    const tok = await getIdToken();
-    const res = await skillsFetch<{ skill: YFactorySkill; activeIds: string[] }>(
-      "/api/skills",
-      tok,
-      { method: "POST", body: JSON.stringify(input) },
-    );
-    const cur = readCachedState();
-    const created: YFactorySkill = { ...res.skill, isBuiltIn: false };
-    writeCachedState({
-      customSkills: [created, ...cur.customSkills.filter((s) => s.id !== created.id)],
-      activeIds: res.activeIds,
-      updatedAt: Date.now(),
-    });
-    return created;
-  }
-
   const now = Date.now();
-  const local: YFactorySkill = {
-    id: `skill_local_${now}`,
+  const uid = getSignedInUidOrNull();
+  const col = uid ? userCustomSkillsCol(uid) : null;
+  const skillRef = col ? doc(col) : null;
+  const id = skillRef?.id ?? `skill_local_${now}`;
+
+  const created: YFactorySkill = {
+    id,
     name: input.name.trim().slice(0, 80),
     description: input.description.trim().slice(0, 220),
     scopes: input.scopes.length > 0 ? input.scopes : ["all"],
@@ -490,16 +493,40 @@ export async function saveNewCustomSkill(
     createdAt: now,
     updatedAt: now,
   };
+
   const cur = readCachedState();
+  const nextActive =
+    input.activate !== false
+      ? [...new Set([...cur.activeIds, created.id])].slice(-MAX_ACTIVE)
+      : cur.activeIds;
+
+  if (skillRef && uid) {
+    await setDoc(skillRef, {
+      name: created.name,
+      description: created.description,
+      scopes: created.scopes,
+      instructions: created.instructions,
+      promptPrefix: created.promptPrefix,
+      createdAt: now,
+      updatedAt: now,
+      serverUpdatedAt: serverTimestamp(),
+    });
+    const stateRef = userSkillsStateDoc(uid);
+    if (stateRef) {
+      await setDoc(
+        stateRef,
+        { activeIds: nextActive, updatedAt: now, serverUpdatedAt: serverTimestamp() },
+        { merge: true },
+      ).catch(() => undefined);
+    }
+  }
+
   writeCachedState({
-    customSkills: [local, ...cur.customSkills],
-    activeIds:
-      input.activate !== false
-        ? [...new Set([...cur.activeIds, local.id])].slice(-MAX_ACTIVE)
-        : cur.activeIds,
+    customSkills: [created, ...cur.customSkills.filter((s) => s.id !== created.id)],
+    activeIds: nextActive,
     updatedAt: now,
   });
-  return local;
+  return created;
 }
 
 export async function editCustomSkill(
@@ -511,66 +538,73 @@ export async function editCustomSkill(
     instructions: string;
     promptPrefix?: string;
   },
-  getIdToken?: () => Promise<string>,
+  _getIdToken?: () => Promise<string>,
 ): Promise<YFactorySkill> {
-  if (getIdToken) {
-    const tok = await getIdToken();
-    const res = await skillsFetch<{ skill: YFactorySkill }>(
-      `/api/skills/${encodeURIComponent(skillId)}`,
-      tok,
-      { method: "PATCH", body: JSON.stringify(patch) },
-    );
-    const cur = readCachedState();
-    const updated: YFactorySkill = { ...res.skill, isBuiltIn: false };
-    writeCachedState({
-      ...cur,
-      customSkills: cur.customSkills.map((s) => (s.id === updated.id ? updated : s)),
-      updatedAt: Date.now(),
-    });
-    return updated;
-  }
-
+  const now = Date.now();
   const cur = readCachedState();
   const existing = cur.customSkills.find((s) => s.id === skillId);
-  if (!existing) throw new Error("Skill not found.");
   const updated: YFactorySkill = {
-    ...existing,
-    ...patch,
-    promptPrefix: patch.promptPrefix ?? existing.promptPrefix,
-    updatedAt: Date.now(),
+    id: skillId,
+    name: patch.name.trim().slice(0, 80),
+    description: patch.description.trim().slice(0, 220),
+    scopes: patch.scopes.length > 0 ? patch.scopes : ["all"],
+    instructions: patch.instructions.trim().slice(0, 3000),
+    promptPrefix: (patch.promptPrefix ?? existing?.promptPrefix ?? "").trim().slice(0, 400),
+    isBuiltIn: false,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
   };
+
+  const uid = getSignedInUidOrNull();
+  const col = uid ? userCustomSkillsCol(uid) : null;
+  if (col) {
+    await updateDoc(doc(col, skillId), {
+      name: updated.name,
+      description: updated.description,
+      scopes: updated.scopes,
+      instructions: updated.instructions,
+      promptPrefix: updated.promptPrefix,
+      updatedAt: now,
+      serverUpdatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
+
   writeCachedState({
     ...cur,
-    customSkills: cur.customSkills.map((s) => (s.id === skillId ? updated : s)),
-    updatedAt: Date.now(),
+    customSkills: cur.customSkills.some((s) => s.id === skillId)
+      ? cur.customSkills.map((s) => (s.id === skillId ? updated : s))
+      : [updated, ...cur.customSkills],
+    updatedAt: now,
   });
   return updated;
 }
 
 export async function removeCustomSkill(
   skillId: string,
-  getIdToken?: () => Promise<string>,
+  _getIdToken?: () => Promise<string>,
 ): Promise<void> {
-  if (getIdToken) {
-    const tok = await getIdToken();
-    const res = await skillsFetch<{ deleted: boolean; activeIds: string[] }>(
-      `/api/skills/${encodeURIComponent(skillId)}`,
-      tok,
-      { method: "DELETE" },
-    );
-    const cur = readCachedState();
-    writeCachedState({
-      customSkills: cur.customSkills.filter((s) => s.id !== skillId),
-      activeIds: res.activeIds,
-      updatedAt: Date.now(),
-    });
-    return;
-  }
   const cur = readCachedState();
+  const nextActive = cur.activeIds.filter((id) => id !== skillId);
+  const now = Date.now();
+
+  const uid = getSignedInUidOrNull();
+  const col = uid ? userCustomSkillsCol(uid) : null;
+  if (col && uid) {
+    await deleteDoc(doc(col, skillId)).catch(() => undefined);
+    const stateRef = userSkillsStateDoc(uid);
+    if (stateRef) {
+      await setDoc(
+        stateRef,
+        { activeIds: nextActive, updatedAt: now, serverUpdatedAt: serverTimestamp() },
+        { merge: true },
+      ).catch(() => undefined);
+    }
+  }
+
   writeCachedState({
     customSkills: cur.customSkills.filter((s) => s.id !== skillId),
-    activeIds: cur.activeIds.filter((id) => id !== skillId),
-    updatedAt: Date.now(),
+    activeIds: nextActive,
+    updatedAt: now,
   });
 }
 
@@ -580,7 +614,7 @@ export function useYFactorySkills(getIdToken?: () => Promise<string>) {
   useEffect(() => {
     const onChange = () => setTick((t) => t + 1);
     window.addEventListener(CHANGE_EVENT, onChange);
-    if (getIdToken && !hydratedFromServer) {
+    if (!hydratedFromServer) {
       void syncSkillsFromServer(getIdToken);
     }
     return () => window.removeEventListener(CHANGE_EVENT, onChange);
