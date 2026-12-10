@@ -13,6 +13,20 @@ service cloud.firestore {
                && !('glm_keys' in data);
       }
 
+      function isValidE2eeVaultDoc(data) {
+        return data.provider is string
+               && data.label is string
+               && data.iv is string
+               && data.ciphertext is string
+               && data.maskedValue is string
+               && data.enabled is bool
+               && data.isDefault is bool
+               && !('value' in data)
+               && !('apiKey' in data)
+               && !('secret' in data)
+               && !('plaintext' in data);
+      }
+
       allow read: if ownsUser() && hasNoLegacyProviderKeys(resource.data);
       allow create, update: if ownsUser()
                             && hasNoLegacyProviderKeys(request.resource.data);
@@ -36,19 +50,37 @@ service cloud.firestore {
 
         match /images/{imageId} {
           allow read: if ownsStory();
-          // Image documents and counters are written only by the authenticated API server.
+          // Image documents and counters remain protected unless migrated later.
           allow create, update, delete: if false;
         }
 
         match /downloadTokens/{tokenId} {
-          // ZIP tokens contain short-lived download authority and are API-server managed.
           allow read, create, update, delete: if false;
         }
       }
 
+      // Legacy server-side vault remains locked to Admin SDK only.
       match /providerKeys/{document=**} {
-        // Provider keys are accessible only through the Admin SDK vault API.
         allow read, write: if false;
+      }
+
+      // Zero-Server E2EE Vault: stores browser-encrypted AES-256-GCM ciphertext only.
+      match /e2eeVault/{keyId} {
+        allow read, delete: if ownsUser();
+        allow create, update: if ownsUser() && isValidE2eeVaultDoc(request.resource.data);
+      }
+
+      // Direct Firestore chat conversations sync (preserves existing users/{uid}/conversations path).
+      match /conversations/{conversationId} {
+        allow read, delete: if ownsUser();
+        allow create, update: if ownsUser()
+                              && request.resource.data.title is string
+                              && request.resource.data.messages is list;
+      }
+
+      // Direct browser connection & ping diagnostics history.
+      match /providerDiagnostics/{recordId} {
+        allow read, create, update, delete: if ownsUser();
       }
     }
   }
