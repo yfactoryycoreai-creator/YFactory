@@ -1,13 +1,43 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit as fsLimit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  type DocumentData,
+} from "firebase/firestore";
+import { firestore } from "@/lib/firebase";
+import { findCatalogProvider } from "@/lib/browserProviderCatalog";
+import {
+  clearBrowserKeyFailure,
+  listBrowserVaultKeys,
+  listDecryptedBrowserProviderKeys,
+  recordBrowserKeyFailure,
+  requireSignedInUid,
+} from "@/lib/e2eeBrowserVault";
+import {
+  DirectStreamAbortedError,
+  DirectTransportError,
+  runDirectChatWithFailover,
+} from "@/lib/directAiTransport";
+
 export type ChatModelOption = {
   provider: string;
   id: string;
   providerName: string;
   modelName: string;
 };
-export type ChatRole = 'system' | 'user' | 'assistant';
+export type ChatRole = "system" | "user" | "assistant";
 
 export type ChatImageAttachment = {
-  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+  mimeType: "image/jpeg" | "image/png" | "image/webp" | "image/gif";
   dataUrl: string;
 };
 
@@ -18,19 +48,19 @@ export type ChatMessageInput = {
 };
 
 export type ChatFailureCode =
-  | 'missing_key'
-  | 'rate_limited'
-  | 'auth_failed'
-  | 'timeout'
-  | 'bad_prompt'
-  | 'model_not_found';
+  | "missing_key"
+  | "rate_limited"
+  | "auth_failed"
+  | "timeout"
+  | "bad_prompt"
+  | "model_not_found";
 
-export type StoredChatFeedback = 'like' | 'dislike' | null;
+export type StoredChatFeedback = "like" | "dislike" | null;
 
 export type StoredChatAttachmentMeta = {
   id?: string;
   name: string;
-  kind: 'image' | 'file' | 'story' | 'audio' | 'video';
+  kind: "image" | "file" | "story" | "audio" | "video";
   mimeType?: string;
   sizeBytes?: number;
   url?: string;
@@ -63,14 +93,14 @@ export type StoredChatSource = {
 export type StoredChatProgressStep = {
   id: string;
   label: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
-  kind?: 'think' | 'file' | 'tool' | 'search' | 'build' | 'review';
+  status: "pending" | "running" | "completed" | "failed" | "cancelled";
+  kind?: "think" | "file" | "tool" | "search" | "build" | "review";
   detail?: string;
 };
 
 export type StoredChatMessage = {
   id: string;
-  role: 'user' | 'assistant';
+  role: "user" | "assistant";
   text: string;
   modelName?: string;
   feedback?: StoredChatFeedback;
@@ -109,96 +139,95 @@ export type ChatConversationSearchResult = {
   projectName: string | null;
   messageCount: number;
   snippet: string;
-  matchedIn: 'title' | 'message';
+  matchedIn: "title" | "message";
   updatedAt: number;
 };
-
-const failureCodes: ChatFailureCode[] = [
-  'missing_key',
-  'rate_limited',
-  'auth_failed',
-  'timeout',
-  'bad_prompt',
-  'model_not_found',
-];
 
 export class ChatApiError extends Error {
   constructor(readonly code: ChatFailureCode) {
     super(code);
-    this.name = 'ChatApiError';
+    this.name = "ChatApiError";
   }
 }
 
 export class ChatStreamAbortedError extends Error {
   constructor() {
-    super('aborted');
-    this.name = 'ChatStreamAbortedError';
+    super("aborted");
+    this.name = "ChatStreamAbortedError";
   }
 }
 
-function parseFailureCode(payload: unknown): ChatFailureCode {
-  if (
-    typeof payload === 'object' &&
-    payload !== null &&
-    failureCodes.includes(
-      (payload as { code?: ChatFailureCode }).code as ChatFailureCode,
-    )
-  ) {
-    return (payload as { code: ChatFailureCode }).code;
+function mapDirectError(err: unknown): ChatApiError | ChatStreamAbortedError {
+  if (err instanceof ChatApiError || err instanceof ChatStreamAbortedError) return err;
+  if (err instanceof DirectStreamAbortedError) return new ChatStreamAbortedError();
+  if (err instanceof DirectTransportError) {
+    if (err.code === "cors_blocked_no_fallback") return new ChatApiError("missing_key");
+    if (err.code === "missing_key") return new ChatApiError("missing_key");
+    if (err.code === "auth_failed") return new ChatApiError("auth_failed");
+    if (err.code === "rate_limited") return new ChatApiError("rate_limited");
+    if (err.code === "model_not_found") return new ChatApiError("model_not_found");
+    if (err.code === "bad_prompt") return new ChatApiError("bad_prompt");
+    return new ChatApiError("timeout");
   }
-  return 'bad_prompt';
-}
-
-async function request<T>(
-  idToken: string,
-  path: string,
-  options: {
-    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
-    body?: unknown;
-  } = {},
-): Promise<T> {
-  const method =
-    options.method ?? (options.body === undefined ? 'GET' : 'POST');
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method,
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        ...(options.body === undefined
-          ? {}
-          : { 'Content-Type': 'application/json' }),
-      },
-      cache: 'no-store',
-      ...(options.body === undefined
-        ? {}
-        : { body: JSON.stringify(options.body) }),
-    });
-  } catch {
-    throw new ChatApiError('timeout');
-  }
-  if (response.status === 204) {
-    return undefined as T;
-  }
-  const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new ChatApiError(parseFailureCode(payload));
-  }
-  return payload as T;
+  return new ChatApiError("timeout");
 }
 
 export async function loadChatModels(
-  idToken: string,
+  _idToken: string,
 ): Promise<ChatModelOption[]> {
-  const result = await request<{ models: ChatModelOption[] }>(
-    idToken,
-    '/api/chat/models',
-  );
-  return result.models;
+  const keys = await listBrowserVaultKeys();
+  const options: ChatModelOption[] = [];
+  const seen = new Set<string>();
+
+  for (const key of keys) {
+    if (!key.enabled || key.status === "failing") continue;
+    const providerName =
+      key.providerName ?? findCatalogProvider(key.provider)?.name ?? key.provider;
+    for (const modelName of key.models) {
+      const dedupeKey = `${key.provider}::${key.id}::${modelName}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      options.push({
+        provider: key.provider,
+        id: key.id,
+        providerName,
+        modelName,
+      });
+    }
+  }
+  return options;
+}
+
+async function resolveKeysForChat(provider: string, preferredKeyId: string) {
+  const normalized = provider.trim().toLowerCase();
+  const [providerKeys, openRouterKeys] = await Promise.all([
+    listDecryptedBrowserProviderKeys([normalized], {
+      preferredKeyId,
+      includeCooldown: false,
+    }),
+    normalized === "openrouter"
+      ? Promise.resolve([])
+      : listDecryptedBrowserProviderKeys(["openrouter"], {
+          includeCooldown: false,
+        }),
+  ]);
+
+  return {
+    keys: providerKeys.map((k) => ({
+      id: k.id,
+      apiKey: k.value,
+      customBaseUrl: k.customBaseUrl ?? null,
+    })),
+    openRouterKeys: openRouterKeys.map((k) => ({
+      id: k.id,
+      apiKey: k.value,
+      customBaseUrl: k.customBaseUrl ?? null,
+    })),
+  };
 }
 
 export async function sendChatCompletion(
-  idToken: string,
+  _idToken: string,
   input: {
     provider: string;
     keyId: string;
@@ -206,16 +235,33 @@ export async function sendChatCompletion(
     messages: ChatMessageInput[];
   },
 ): Promise<string> {
-  const result = await request<{ reply: string }>(
-    idToken,
-    '/api/chat/completions',
-    { method: 'POST', body: input },
-  );
-  return result.reply;
+  try {
+    const { keys, openRouterKeys } = await resolveKeysForChat(
+      input.provider,
+      input.keyId,
+    );
+    const result = await runDirectChatWithFailover({
+      providerId: input.provider,
+      model: input.modelName,
+      messages: input.messages,
+      keys,
+      openRouterKeys,
+      stream: false,
+      onKeySuccess: (keyId) => {
+        void clearBrowserKeyFailure(keyId);
+      },
+      onKeyFailure: (keyId, status) => {
+        void recordBrowserKeyFailure(keyId, status);
+      },
+    });
+    return result.reply;
+  } catch (err) {
+    throw mapDirectError(err);
+  }
 }
 
 export async function streamChatCompletion(
-  idToken: string,
+  _idToken: string,
   input: {
     provider: string;
     keyId: string;
@@ -227,154 +273,249 @@ export async function streamChatCompletion(
     onDelta: (chunk: string) => void;
   },
 ): Promise<string> {
-  let response: Response;
   try {
-    response = await fetch('/api/chat/completions/stream', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
-      cache: 'no-store',
-      body: JSON.stringify(input),
+    const { keys, openRouterKeys } = await resolveKeysForChat(
+      input.provider,
+      input.keyId,
+    );
+    const result = await runDirectChatWithFailover({
+      providerId: input.provider,
+      model: input.modelName,
+      messages: input.messages,
+      keys,
+      openRouterKeys,
+      stream: true,
       signal: options.signal,
+      onDelta: options.onDelta,
+      onKeySuccess: (keyId) => {
+        void clearBrowserKeyFailure(keyId);
+      },
+      onKeyFailure: (keyId, status) => {
+        void recordBrowserKeyFailure(keyId, status);
+      },
     });
-  } catch (error) {
-    if (
-      options.signal?.aborted ||
-      (error instanceof DOMException && error.name === 'AbortError')
-    ) {
-      throw new ChatStreamAbortedError();
-    }
-    throw new ChatApiError('timeout');
+    return result.reply;
+  } catch (err) {
+    throw mapDirectError(err);
   }
+}
 
-  if (!response.ok) {
-    const payload: unknown = await response.json().catch(() => null);
-    throw new ChatApiError(parseFailureCode(payload));
+/* ==================== DIRECT FIRESTORE CONVERSATIONS SYNC ==================== */
+
+const MAX_CONVERSATIONS_LIST = 200;
+const MAX_MESSAGES_PER_CONVERSATION = 200;
+const MAX_MESSAGE_TEXT_LENGTH = 32_000;
+const MAX_TITLE_LENGTH = 120;
+const MAX_PROJECT_NAME_LENGTH = 80;
+
+function conversationsCollection(uid: string) {
+  if (!firestore) {
+    throw new ChatApiError("timeout");
   }
+  return collection(firestore, "users", uid, "conversations");
+}
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if (contentType.includes('application/json') || !response.body) {
-    const payload: unknown = await response.json().catch(() => null);
-    const reply =
-      typeof payload === 'object' &&
-      payload !== null &&
-      typeof (payload as { reply?: unknown }).reply === 'string'
-        ? (payload as { reply: string }).reply
-        : '';
-    if (!reply) throw new ChatApiError('timeout');
-    options.onDelta(reply);
-    return reply;
-  }
+function toMillis(val: unknown, fallback = Date.now()): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  return fallback;
+}
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-  let accumulated = '';
+function sanitizeOptionalString(val: unknown, maxLen: number): string | null {
+  if (typeof val !== "string") return null;
+  const clean = val.trim().slice(0, maxLen);
+  return clean || null;
+}
 
-  const processEventLine = (rawLine: string) => {
-    const line = rawLine.trim();
-    if (!line.startsWith('data:')) return;
-    const dataStr = line.slice(5).trim();
-    if (!dataStr) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(dataStr);
-    } catch {
-      return;
-    }
-    if (typeof parsed !== 'object' || parsed === null) return;
-    const event = parsed as {
-      type?: unknown;
-      content?: unknown;
-      code?: unknown;
+function sanitizeTitle(val: unknown, fallback = "New chat"): string {
+  if (typeof val !== "string") return fallback;
+  const clean = val.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_LENGTH);
+  return clean || fallback;
+}
+
+function stripUndefined<T>(obj: T): T {
+  return JSON.parse(JSON.stringify(obj)) as T;
+}
+
+function sanitizeMessages(raw: unknown): StoredChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StoredChatMessage[] = [];
+  for (const item of raw.slice(-MAX_MESSAGES_PER_CONVERSATION)) {
+    if (!item || typeof item !== "object") continue;
+    const m = item as Record<string, unknown>;
+    const role = m.role === "user" || m.role === "assistant" ? m.role : null;
+    if (!role) continue;
+    const id =
+      typeof m.id === "string" && m.id.trim()
+        ? m.id.trim().slice(0, 128)
+        : `msg_${Date.now()}_${out.length}`;
+    const text =
+      typeof m.text === "string" ? m.text.slice(0, MAX_MESSAGE_TEXT_LENGTH) : "";
+    const msg: StoredChatMessage = {
+      id,
+      role,
+      text,
+      createdAt: toMillis(m.createdAt),
     };
-    if (event.type === 'delta' && typeof event.content === 'string') {
-      accumulated += event.content;
-      options.onDelta(event.content);
-    } else if (event.type === 'error') {
-      throw new ChatApiError(parseFailureCode(event));
+    if (typeof m.modelName === "string" && m.modelName.trim()) {
+      msg.modelName = m.modelName.trim().slice(0, 200);
     }
+    if (m.feedback === "like" || m.feedback === "dislike" || m.feedback === null) {
+      msg.feedback = m.feedback;
+    }
+    if (typeof m.bookmarked === "boolean") msg.bookmarked = m.bookmarked;
+    if (typeof m.stopped === "boolean") msg.stopped = m.stopped;
+    if (Array.isArray(m.attachments)) {
+      msg.attachments = stripUndefined(m.attachments.slice(0, 10)) as StoredChatAttachmentMeta[];
+    }
+    if (Array.isArray(m.generatedImages)) {
+      msg.generatedImages = stripUndefined(m.generatedImages.slice(0, 12)) as StoredGeneratedImageRef[];
+    }
+    if (Array.isArray(m.generatedFiles)) {
+      msg.generatedFiles = stripUndefined(m.generatedFiles.slice(0, 6)) as StoredGeneratedFileRef[];
+    }
+    if (Array.isArray(m.sources)) {
+      msg.sources = stripUndefined(m.sources.slice(0, 24)) as StoredChatSource[];
+    }
+    if (Array.isArray(m.progressSteps)) {
+      msg.progressSteps = stripUndefined(m.progressSteps.slice(0, 24)) as StoredChatProgressStep[];
+    }
+    out.push(msg);
+  }
+  return out;
+}
+
+function summaryFromData(id: string, data: DocumentData): ChatConversationSummary {
+  const messages = sanitizeMessages(data.messages);
+  const lastMsg = messages[messages.length - 1];
+  const createdAt = toMillis(data.createdAt);
+  const updatedAt = toMillis(data.updatedAt, createdAt);
+  return {
+    id,
+    title: sanitizeTitle(data.title, "New chat"),
+    pinned: data.pinned === true,
+    projectName: sanitizeOptionalString(data.projectName, MAX_PROJECT_NAME_LENGTH),
+    modelProvider: sanitizeOptionalString(data.modelProvider, 64),
+    modelKeyId: sanitizeOptionalString(data.modelKeyId, 128),
+    modelName: sanitizeOptionalString(data.modelName, 200),
+    messageCount:
+      typeof data.messageCount === "number" ? data.messageCount : messages.length,
+    lastMessagePreview:
+      typeof data.lastMessagePreview === "string"
+        ? data.lastMessagePreview
+        : lastMsg
+          ? lastMsg.text.replace(/\s+/g, " ").trim().slice(0, 160)
+          : "",
+    createdAt,
+    updatedAt,
   };
+}
 
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        processEventLine(line);
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      for (const line of buffer.split(/\r?\n/)) {
-        processEventLine(line);
-      }
-    }
-  } catch (error) {
-    if (
-      options.signal?.aborted ||
-      (error instanceof DOMException && error.name === 'AbortError')
-    ) {
-      throw new ChatStreamAbortedError();
-    }
-    if (error instanceof ChatApiError) throw error;
-    if (accumulated.trim()) return accumulated;
-    throw new ChatApiError('timeout');
-  } finally {
-    reader.releaseLock();
-  }
+function detailFromData(id: string, data: DocumentData): ChatConversationDetail {
+  return {
+    ...summaryFromData(id, data),
+    messages: sanitizeMessages(data.messages),
+  };
+}
 
-  if (options.signal?.aborted) {
-    throw new ChatStreamAbortedError();
-  }
-  if (!accumulated.trim()) {
-    throw new ChatApiError('timeout');
-  }
-  return accumulated;
+function extractMatchSnippet(text: string, needleLower: string): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const idx = clean.toLocaleLowerCase().indexOf(needleLower);
+  if (idx < 0) return clean.slice(0, 140);
+  const start = Math.max(0, idx - 42);
+  const end = Math.min(clean.length, idx + needleLower.length + 88);
+  return `${start > 0 ? "…" : ""}${clean.slice(start, end).trim()}${end < clean.length ? "…" : ""}`;
 }
 
 export async function listChatConversations(
-  idToken: string,
+  _idToken: string,
 ): Promise<ChatConversationSummary[]> {
-  const result = await request<{ conversations: ChatConversationSummary[] }>(
-    idToken,
-    '/api/chat/conversations',
+  const uid = requireSignedInUid();
+  const snap = await getDocs(
+    query(
+      conversationsCollection(uid),
+      orderBy("updatedAt", "desc"),
+      fsLimit(MAX_CONVERSATIONS_LIST),
+    ),
   );
-  return result.conversations;
+  const items = snap.docs.map((d) => summaryFromData(d.id, d.data()));
+  return items.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
 }
 
 export async function searchChatConversationsApi(
-  idToken: string,
-  query: string,
+  _idToken: string,
+  rawQuery: string,
 ): Promise<ChatConversationSearchResult[]> {
-  const clean = query.trim();
-  if (!clean) return [];
-  const result = await request<{ results: ChatConversationSearchResult[] }>(
-    idToken,
-    `/api/chat/conversations/search?q=${encodeURIComponent(clean)}`,
+  const uid = requireSignedInUid();
+  const needle = rawQuery.trim().slice(0, 120);
+  if (!needle) return [];
+  const needleLower = needle.toLocaleLowerCase();
+
+  const snap = await getDocs(
+    query(
+      conversationsCollection(uid),
+      orderBy("updatedAt", "desc"),
+      fsLimit(MAX_CONVERSATIONS_LIST),
+    ),
   );
-  return result.results;
+
+  const matches: ChatConversationSearchResult[] = [];
+  for (const d of snap.docs) {
+    if (matches.length >= 40) break;
+    const data = d.data();
+    const summary = summaryFromData(d.id, data);
+    const titleMatch =
+      summary.title.toLocaleLowerCase().includes(needleLower) ||
+      (summary.projectName ?? "").toLocaleLowerCase().includes(needleLower);
+
+    const messages = sanitizeMessages(data.messages);
+    let matchedMessageText: string | null = null;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m && m.text.toLocaleLowerCase().includes(needleLower)) {
+        matchedMessageText = m.text;
+        break;
+      }
+    }
+    if (!titleMatch && !matchedMessageText) continue;
+
+    matches.push({
+      id: summary.id,
+      title: summary.title,
+      pinned: summary.pinned,
+      projectName: summary.projectName,
+      messageCount: summary.messageCount,
+      snippet: matchedMessageText
+        ? extractMatchSnippet(matchedMessageText, needleLower)
+        : summary.lastMessagePreview || summary.title,
+      matchedIn: titleMatch ? "title" : "message",
+      updatedAt: summary.updatedAt,
+    });
+  }
+
+  return matches.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
 }
 
 export async function getChatConversation(
-  idToken: string,
+  _idToken: string,
   conversationId: string,
 ): Promise<ChatConversationDetail> {
-  const result = await request<{ conversation: ChatConversationDetail }>(
-    idToken,
-    `/api/chat/conversations/${encodeURIComponent(conversationId)}`,
-  );
-  return result.conversation;
+  const uid = requireSignedInUid();
+  const snap = await getDoc(doc(conversationsCollection(uid), conversationId));
+  if (!snap.exists()) {
+    throw new ChatApiError("bad_prompt");
+  }
+  return detailFromData(snap.id, snap.data());
 }
 
 export async function createChatConversation(
-  idToken: string,
+  _idToken: string,
   input: {
     title?: string;
     pinned?: boolean;
@@ -385,16 +526,41 @@ export async function createChatConversation(
     messages?: StoredChatMessage[];
   },
 ): Promise<ChatConversationDetail> {
-  const result = await request<{ conversation: ChatConversationDetail }>(
-    idToken,
-    '/api/chat/conversations',
-    { method: 'POST', body: input },
-  );
-  return result.conversation;
+  const uid = requireSignedInUid();
+  const now = Date.now();
+  const messages = sanitizeMessages(input.messages ?? []);
+  const firstUser = messages.find((m) => m.role === "user");
+  const fallbackTitle = firstUser
+    ? firstUser.text.replace(/\s+/g, " ").trim().slice(0, 60)
+    : "New chat";
+  const title = sanitizeTitle(input.title, fallbackTitle || "New chat");
+  const lastMessage = messages[messages.length - 1];
+  const lastMessagePreview = lastMessage
+    ? lastMessage.text.replace(/\s+/g, " ").trim().slice(0, 160)
+    : "";
+
+  const docRef = doc(conversationsCollection(uid));
+  const payload: Record<string, unknown> = {
+    title,
+    pinned: input.pinned === true,
+    projectName: sanitizeOptionalString(input.projectName, MAX_PROJECT_NAME_LENGTH),
+    modelProvider: sanitizeOptionalString(input.modelProvider, 64),
+    modelKeyId: sanitizeOptionalString(input.modelKeyId, 128),
+    modelName: sanitizeOptionalString(input.modelName, 200),
+    messages,
+    messageCount: messages.length,
+    lastMessagePreview,
+    createdAt: now,
+    updatedAt: now,
+    serverUpdatedAt: serverTimestamp(),
+  };
+
+  await setDoc(docRef, payload);
+  return detailFromData(docRef.id, payload);
 }
 
 export async function updateChatConversation(
-  idToken: string,
+  _idToken: string,
   conversationId: string,
   patch: {
     title?: string;
@@ -406,21 +572,52 @@ export async function updateChatConversation(
     messages?: StoredChatMessage[];
   },
 ): Promise<ChatConversationDetail> {
-  const result = await request<{ conversation: ChatConversationDetail }>(
-    idToken,
-    `/api/chat/conversations/${encodeURIComponent(conversationId)}`,
-    { method: 'PATCH', body: patch },
-  );
-  return result.conversation;
+  const uid = requireSignedInUid();
+  const docRef = doc(conversationsCollection(uid), conversationId);
+  const existing = await getDoc(docRef);
+  if (!existing.exists()) {
+    throw new ChatApiError("bad_prompt");
+  }
+
+  const now = Date.now();
+  const updates: Record<string, unknown> = {
+    updatedAt: now,
+    serverUpdatedAt: serverTimestamp(),
+  };
+  if (patch.title !== undefined) updates.title = sanitizeTitle(patch.title);
+  if (patch.pinned !== undefined) updates.pinned = patch.pinned === true;
+  if (patch.projectName !== undefined) {
+    updates.projectName = sanitizeOptionalString(patch.projectName, MAX_PROJECT_NAME_LENGTH);
+  }
+  if (patch.modelProvider !== undefined) {
+    updates.modelProvider = sanitizeOptionalString(patch.modelProvider, 64);
+  }
+  if (patch.modelKeyId !== undefined) {
+    updates.modelKeyId = sanitizeOptionalString(patch.modelKeyId, 128);
+  }
+  if (patch.modelName !== undefined) {
+    updates.modelName = sanitizeOptionalString(patch.modelName, 200);
+  }
+  if (patch.messages !== undefined) {
+    const messages = sanitizeMessages(patch.messages);
+    const lastMessage = messages[messages.length - 1];
+    updates.messages = messages;
+    updates.messageCount = messages.length;
+    updates.lastMessagePreview = lastMessage
+      ? lastMessage.text.replace(/\s+/g, " ").trim().slice(0, 160)
+      : "";
+  }
+
+  await updateDoc(docRef, updates);
+  const refreshed = await getDoc(docRef);
+  if (!refreshed.exists()) throw new ChatApiError("bad_prompt");
+  return detailFromData(refreshed.id, refreshed.data());
 }
 
 export async function deleteChatConversation(
-  idToken: string,
+  _idToken: string,
   conversationId: string,
 ): Promise<void> {
-  await request<void>(
-    idToken,
-    `/api/chat/conversations/${encodeURIComponent(conversationId)}`,
-    { method: 'DELETE' },
-  );
+  const uid = requireSignedInUid();
+  await deleteDoc(doc(conversationsCollection(uid), conversationId));
 }
