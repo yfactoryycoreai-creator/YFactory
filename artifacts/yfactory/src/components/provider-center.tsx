@@ -5,7 +5,10 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
+  Copy,
   ExternalLink,
+  Globe,
   KeyRound,
   Layers,
   LoaderCircle,
@@ -13,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
@@ -37,6 +41,10 @@ import {
   type ProviderDetailResponse,
   type ProviderSummaryItem,
 } from '@/lib/providerCenterApi';
+import {
+  DIRECT_PROVIDER_ROUTES,
+  isProviderCorsBlocked,
+} from '@/lib/directAiTransport';
 import { isRtlLanguage } from '@/lib/languages';
 import {
   ProviderConnectionTester,
@@ -67,6 +75,97 @@ function providerInitials(name: string): string {
   const parts = name.replace(/[^A-Za-z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean);
   if (parts.length >= 2) return `${parts[0]![0]}${parts[1]![0]}`.toUpperCase();
   return name.slice(0, 2).toUpperCase();
+}
+
+function validateHttpsRelayUrl(raw: string): {
+  valid: boolean;
+  normalized: string | null;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, normalized: null };
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) {
+      return { valid: false, normalized: null };
+    }
+    return { valid: true, normalized: parsed.toString().replace(/\/+$/, '') };
+  } catch {
+    return { valid: false, normalized: null };
+  }
+}
+
+function buildCloudflareWorkerRelayTemplate(
+  providerId: string,
+  providerName: string,
+  fallbackBaseUrl?: string | null,
+): string {
+  const route = DIRECT_PROVIDER_ROUTES[providerId.trim().toLowerCase()];
+  const upstreamBase = (route?.baseUrl || fallbackBaseUrl || 'https://api.example.com/v1')
+    .trim()
+    .replace(/\/+$/, '');
+  let upstreamHost = 'api.example.com';
+  try {
+    upstreamHost = new URL(upstreamBase).hostname;
+  } catch {
+    // fallback host already set
+  }
+
+  return `// Personal Cloudflare Worker Relay for ${providerName}
+// Required env var: ALLOWED_ORIGIN = "https://your-yfactory-origin.example"
+// Forwards ONLY to ${upstreamHost} and never logs auth headers.
+const UPSTREAM_BASE = "${upstreamBase}";
+const ALLOWED_UPSTREAM_HOST = "${upstreamHost}";
+
+export default {
+  async fetch(request, env) {
+    const allowedOrigin = (env.ALLOWED_ORIGIN || "").trim();
+    const origin = request.headers.get("Origin") || "";
+    if (!allowedOrigin || origin !== allowedOrigin) {
+      return new Response("Forbidden origin", { status: 403 });
+    }
+
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": allowedOrigin,
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Vary": "Origin",
+    };
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+    if (request.method !== "GET" && request.method !== "POST") {
+      return new Response("Method not allowed", { status: 405, headers: corsHeaders });
+    }
+
+    const reqUrl = new URL(request.url);
+    const targetUrl = new URL(\`\${UPSTREAM_BASE}\${reqUrl.pathname}\${reqUrl.search}\`);
+    if (targetUrl.hostname !== ALLOWED_UPSTREAM_HOST || targetUrl.protocol !== "https:") {
+      return new Response("Invalid upstream host", { status: 400, headers: corsHeaders });
+    }
+
+    const forwardHeaders = new Headers();
+    const contentType = request.headers.get("Content-Type");
+    if (contentType) forwardHeaders.set("Content-Type", contentType);
+    const auth = request.headers.get("Authorization");
+    if (auth) forwardHeaders.set("Authorization", auth);
+
+    const upstream = await fetch(targetUrl.toString(), {
+      method: request.method,
+      headers: forwardHeaders,
+      body: request.method === "POST" ? request.body : undefined,
+    });
+
+    const respHeaders = new Headers(upstream.headers);
+    for (const [key, value] of Object.entries(corsHeaders)) {
+      respHeaders.set(key, value);
+    }
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: respHeaders,
+    });
+  },
+};`;
 }
 
 function getCopy(lang: string) {
@@ -114,7 +213,7 @@ function getCopy(lang: string) {
           : `${c} من ${m} مفاتيح مستخدمة (مشفر بـ AES-256-GCM ومخفي دائماً)`,
       clCloudNamePh: `Cloud Name (مثال: dxyz123)`,
       clApiKeyPh: `API Key (مثال: 123456789012345)`,
-      clApiSecretPh: `API Secret (يبقى مشفراً على الخادم فقط)`,
+      clApiSecretPh: `API Secret (يبقى مشفراً محلياً بـ AES-256-GCM)`,
       clOrUrlHint: `أو الصق رابط cloudinary://api_key:api_secret@cloud_name مباشرةً:`,
       cfAccountIdPh: `Cloudflare Account ID`,
       cfApiTokenPh: `Cloudflare API Token (Workers AI)`,
@@ -122,6 +221,22 @@ function getCopy(lang: string) {
       addKeyBtn: `إضافة مفتاح API`,
       keyLabelPh: `اسم اختياري للمفتاح (مثلاً: المفتاح الرئيسي)`,
       keyValPh: `الصق مفتاح API هنا...`,
+      relayUrlLabel: `رابط Custom Relay (اختياري — HTTPS)`,
+      relayUrlLabelCors: `رابط Custom Relay الشخصي (موصى به لتجاوز حظر CORS)`,
+      relayUrlPh: `https://my-relay.your-subdomain.workers.dev`,
+      relayUrlHint: `اتركه فارغاً للاتصال المباشر من المتصفح، أو أدخل رابط HTTPS لوسيط شخصي تملكه.`,
+      relayUrlHintCors: `هذا المزود يحظر طلبات المتصفح المباشرة (CORS). أدخل رابط HTTPS لوسيط شخصي تملكه (مثل Cloudflare Worker الخاص بك) أو استخدم OpenRouter كبديل.`,
+      relayUrlInvalid: `يجب أن يبدأ رابط Custom Relay بـ https:// ويكون عنواناً صالحاً.`,
+      editRelay: `رابط Relay`,
+      editRelayPh: `https://my-relay.workers.dev (اتركه فارغاً للإزالة)`,
+      corsBadge: `محجوب بـ CORS`,
+      corsPanelTitle: `هذا المزود يحظر الاتصال المباشر من المتصفح (CORS)`,
+      corsPanelBody: `تعمل طلبات YFactory مباشرةً من المتصفح دون خادم وسيط. لاستخدام هذا المزود مباشرةً، أضف رابط Custom Relay شخصي تملكه (HTTPS) على المفتاح أدناه، ولا تستخدم أبداً خدمات Proxy عامة.`,
+      corsPanelOrHint: `كما يدعم هذا المزود التحويل التلقائي عبر مفتاح OpenRouter الخاص بك إذا كان مضافاً في مركز المزودين.`,
+      workerSummary: `قالب Cloudflare Worker شخصي (مقيّد بـ ALLOWED_ORIGIN)`,
+      workerNote: `اضبط متغير البيئة ALLOWED_ORIGIN على نطاق YFactory الخاص بك. القالب يمرر الطلبات لنطاق المزود الرسمي فقط ولا يسجّل ترويسات المصادقة.`,
+      copyTemplate: `نسخ القالب`,
+      copiedTemplate: `تم النسخ`,
       makeDef: `تعيين كمفتاح افتراضي`,
       saveKey: `حفظ المفتاح`,
       cancel: `إلغاء`,
@@ -164,7 +279,7 @@ function getCopy(lang: string) {
       lblAuth: `طريقة المصادقة`,
       lblVerStatus: `حالة التحقق`,
       lblRoute: `مسار الطلبات`,
-      routeDesc: `تمر الطلبات عبر خادم YFactory Backend باستخدام مفتاحك المشفر فقط، بدون أي Proxy خارجي.`,
+      routeDesc: `تُرسل الطلبات مباشرةً من المتصفح باستخدام مفتاحك المُفكَّك محلياً (أو عبر رابط Custom Relay خاص بك للمزودين المحجوبين بـ CORS)، دون المرور بخادم YFactory أو أي Proxy خارجي.`,
       lblPricing: `التسعير`,
       lblLimits: `حدود الاستخدام`,
       verOfficial: `نطاق رسمي متحقق منه`,
@@ -220,7 +335,7 @@ function getCopy(lang: string) {
         : `${c} of ${m} keys saved (AES-256-GCM encrypted & hidden)`,
     clCloudNamePh: `Cloud Name (e.g. dxyz123)`,
     clApiKeyPh: `API Key (e.g. 123456789012345)`,
-    clApiSecretPh: `API Secret (stays encrypted on backend only)`,
+    clApiSecretPh: `API Secret (AES-256-GCM encrypted in browser)`,
     clOrUrlHint: `Or paste full cloudinary://api_key:api_secret@cloud_name URL:`,
     cfAccountIdPh: `Cloudflare Account ID`,
     cfApiTokenPh: `Cloudflare API Token (Workers AI)`,
@@ -228,6 +343,22 @@ function getCopy(lang: string) {
     addKeyBtn: `Add API Key`,
     keyLabelPh: `Optional key label (e.g. Primary key)`,
     keyValPh: `Paste your API key...`,
+    relayUrlLabel: `Custom Relay URL (Optional — HTTPS)`,
+    relayUrlLabelCors: `Personal Custom Relay URL (Recommended for CORS-blocked provider)`,
+    relayUrlPh: `https://my-relay.your-subdomain.workers.dev`,
+    relayUrlHint: `Leave blank for direct browser requests, or enter your own HTTPS relay URL.`,
+    relayUrlHintCors: `This provider blocks direct browser requests (CORS). Enter an HTTPS URL for your own personal relay (e.g., your Cloudflare Worker) or use OpenRouter fallback.`,
+    relayUrlInvalid: `Custom Relay URL must be a valid https:// URL.`,
+    editRelay: `Relay URL`,
+    editRelayPh: `https://my-relay.workers.dev (leave blank to clear)`,
+    corsBadge: `CORS-blocked`,
+    corsPanelTitle: `Browser-direct requests are blocked by CORS`,
+    corsPanelBody: `YFactory sends requests directly from your browser and never routes keys through a backend server. To connect directly, attach your own personal HTTPS Custom Relay URL to a key below. Never use public CORS proxies.`,
+    corsPanelOrHint: `This provider also supports automatic OpenRouter fallback if you add your own OpenRouter key in Provider Center.`,
+    workerSummary: `Personal Cloudflare Worker Relay Template (locked to ALLOWED_ORIGIN)`,
+    workerNote: `Set the ALLOWED_ORIGIN environment variable to your YFactory origin. This template forwards only to the official provider host and never logs auth headers.`,
+    copyTemplate: `Copy template`,
+    copiedTemplate: `Copied`,
     makeDef: `Set as default key`,
     saveKey: `Save Key`,
     cancel: `Cancel`,
@@ -270,7 +401,7 @@ function getCopy(lang: string) {
     lblAuth: `Authentication Method`,
     lblVerStatus: `Verification Status`,
     lblRoute: `Request Routing`,
-    routeDesc: `Requests pass through YFactory Backend using your encrypted key only. No third-party proxy is used.`,
+    routeDesc: `Requests run directly from your browser using locally decrypted keys (or your own Custom Relay URL for CORS-blocked providers) — never through YFactory Backend or any third-party proxy.`,
     lblPricing: `Pricing`,
     lblLimits: `Usage Limits`,
     verOfficial: `Verified Official Endpoint`,
@@ -338,6 +469,7 @@ export default function ProviderCenter({
   const [addFormOpen, setAddFormOpen] = useState(false);
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyValue, setNewKeyValue] = useState('');
+  const [newKeyRelayUrl, setNewKeyRelayUrl] = useState('');
   const [clCloudName, setClCloudName] = useState('');
   const [clApiKey, setClApiKey] = useState('');
   const [clApiSecret, setClApiSecret] = useState('');
@@ -346,12 +478,13 @@ export default function ProviderCenter({
   const [newKeyDefault, setNewKeyDefault] = useState(true);
   const [keyBusy, setKeyBusy] = useState(false);
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
+  const [copiedWorkerFor, setCopiedWorkerFor] = useState<string | null>(null);
   const [keyTestResults, setKeyTestResults] = useState<
     Record<string, ProviderConnectionTestRecord>
   >({});
   const [editKeyState, setEditKeyState] = useState<{
     keyId: string;
-    kind: 'rename' | 'replace';
+    kind: 'rename' | 'replace' | 'relay';
     value: string;
   } | null>(null);
 
@@ -427,6 +560,8 @@ export default function ProviderCenter({
       setCfApiToken('');
       setNewKeyValue('');
       setNewKeyLabel('');
+      setNewKeyRelayUrl('');
+      setCopiedWorkerFor(null);
       try {
         const token = await getIdToken();
         const data = await fetchProviderDetails(token, providerId);
@@ -619,6 +754,11 @@ export default function ProviderCenter({
     e.preventDefault();
     const resolvedVal = resolveNewKeyValue();
     if (!detail || !getIdToken || !resolvedVal || keyBusy) return;
+    const relayCheck = validateHttpsRelayUrl(newKeyRelayUrl);
+    if (!relayCheck.valid) {
+      setDetailError(ui.relayUrlInvalid);
+      return;
+    }
     setKeyBusy(true);
     setDetailError('');
     setDetailNotice('');
@@ -628,9 +768,11 @@ export default function ProviderCenter({
         label: newKeyLabel.trim() || undefined,
         value: resolvedVal,
         makeDefault: newKeyDefault,
+        customBaseUrl: relayCheck.normalized,
       });
       setNewKeyLabel('');
       setNewKeyValue('');
+      setNewKeyRelayUrl('');
       setClCloudName('');
       setClApiKey('');
       setClApiSecret('');
@@ -696,8 +838,24 @@ export default function ProviderCenter({
 
   const handleEditKeySubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!detail || !editKeyState || !getIdToken || !editKeyState.value.trim() || keyBusy) {
+    if (!detail || !editKeyState || !getIdToken || keyBusy) {
       return;
+    }
+    if (editKeyState.kind !== 'relay' && !editKeyState.value.trim()) {
+      return;
+    }
+    let payload: { label?: string; value?: string; customBaseUrl?: string | null };
+    if (editKeyState.kind === 'relay') {
+      const relayCheck = validateHttpsRelayUrl(editKeyState.value);
+      if (!relayCheck.valid) {
+        setDetailError(ui.relayUrlInvalid);
+        return;
+      }
+      payload = { customBaseUrl: relayCheck.normalized };
+    } else if (editKeyState.kind === 'rename') {
+      payload = { label: editKeyState.value.trim() };
+    } else {
+      payload = { value: editKeyState.value.trim() };
     }
     setKeyBusy(true);
     setDetailError('');
@@ -707,9 +865,7 @@ export default function ProviderCenter({
         token,
         detail.provider.id,
         editKeyState.keyId,
-        editKeyState.kind === 'rename'
-          ? { label: editKeyState.value.trim() }
-          : { value: editKeyState.value.trim() },
+        payload,
       );
       setEditKeyState(null);
       const refreshed = await fetchProviderDetails(token, detail.provider.id);
@@ -852,7 +1008,34 @@ export default function ProviderCenter({
             <AlertCircle size={16} />
             <span>{detailError || 'Provider not found.'}</span>
           </div>
-        ) : (
+        ) : (() => {
+          const corsBlocked = isProviderCorsBlocked(p.id);
+          const routeInfo = DIRECT_PROVIDER_ROUTES[p.id.trim().toLowerCase()];
+          const workerTemplate = corsBlocked
+            ? buildCloudflareWorkerRelayTemplate(
+                p.id,
+                p.name,
+                p.connectionDetails.apiBaseUrl,
+              )
+            : '';
+          const newKeyRelayValid = validateHttpsRelayUrl(newKeyRelayUrl).valid;
+          const editRelayInvalid =
+            editKeyState?.kind === 'relay' &&
+            !validateHttpsRelayUrl(editKeyState.value).valid;
+
+          const handleCopyWorkerTemplate = async () => {
+            try {
+              await navigator.clipboard.writeText(workerTemplate);
+              setCopiedWorkerFor(p.id);
+              window.setTimeout(() => {
+                setCopiedWorkerFor((cur) => (cur === p.id ? null : cur));
+              }, 2000);
+            } catch {
+              // Ignore clipboard permission errors silently
+            }
+          };
+
+          return (
           <>
             <div className="pc-panel">
               <div className="pc-card-head">
@@ -879,6 +1062,12 @@ export default function ProviderCenter({
                   </span>
                 ))}
                 <span className="pc-cap-badge">{p.pricingSummary}</span>
+                {corsBlocked && (
+                  <span className="pc-cap-badge is-warn">
+                    <ShieldAlert size={11} aria-hidden="true" />
+                    {ui.corsBadge}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -920,6 +1109,62 @@ export default function ProviderCenter({
                 <div className="pc-banner-err">
                   <AlertCircle size={16} />
                   <span>{ui.noPublicApiMsg}</span>
+                </div>
+              )}
+
+              {corsBlocked && (
+                <div className="pc-cors-panel" data-testid="cors-blocked-help-panel">
+                  <div className="pc-cors-head">
+                    <ShieldAlert size={16} aria-hidden="true" />
+                    <strong>{ui.corsPanelTitle}</strong>
+                  </div>
+                  <p className="pc-cors-body">{ui.corsPanelBody}</p>
+                  {routeInfo?.openRouterModelPrefix && (
+                    <p className="pc-cors-body is-muted">{ui.corsPanelOrHint}</p>
+                  )}
+                  <details
+                    className="pc-worker-details"
+                    data-testid="cors-worker-template-details"
+                  >
+                    <summary className="pc-worker-summary">
+                      <span>{ui.workerSummary}</span>
+                      <ChevronDown
+                        size={15}
+                        className="pc-worker-chevron"
+                        aria-hidden="true"
+                      />
+                    </summary>
+                    <div className="pc-worker-body">
+                      <p className="pc-worker-note">{ui.workerNote}</p>
+                      <div className="pc-worker-toolbar">
+                        <code dir="ltr" className="pc-worker-host">
+                          {routeInfo?.baseUrl ?? p.connectionDetails.apiBaseUrl ?? ''}
+                        </code>
+                        <button
+                          type="button"
+                          className="pc-btn"
+                          onClick={() => void handleCopyWorkerTemplate()}
+                          data-testid="button-copy-worker-template"
+                        >
+                          {copiedWorkerFor === p.id ? (
+                            <Check size={14} aria-hidden="true" />
+                          ) : (
+                            <Copy size={14} aria-hidden="true" />
+                          )}
+                          <span>
+                            {copiedWorkerFor === p.id
+                              ? ui.copiedTemplate
+                              : ui.copyTemplate}
+                          </span>
+                        </button>
+                      </div>
+                      <div className="pc-worker-code-wrap">
+                        <pre className="pc-worker-pre" dir="ltr">
+                          <code>{workerTemplate}</code>
+                        </pre>
+                      </div>
+                    </div>
+                  </details>
                 </div>
               )}
 
@@ -1019,6 +1264,32 @@ export default function ProviderCenter({
                       data-testid="input-pc-key-value"
                     />
                   )}
+                  <div className={`pc-relay-field ${corsBlocked ? 'is-highlighted' : ''}`}>
+                    <label className="pc-field-label" htmlFor="pc-add-relay-url">
+                      <Globe size={13} aria-hidden="true" />
+                      <span>{corsBlocked ? ui.relayUrlLabelCors : ui.relayUrlLabel}</span>
+                    </label>
+                    <input
+                      id="pc-add-relay-url"
+                      className={`pc-input ${!newKeyRelayValid ? 'is-invalid' : ''}`}
+                      type="url"
+                      inputMode="url"
+                      dir="ltr"
+                      maxLength={512}
+                      placeholder={ui.relayUrlPh}
+                      value={newKeyRelayUrl}
+                      onChange={(e) => setNewKeyRelayUrl(e.currentTarget.value)}
+                      data-testid="input-pc-custom-relay-url"
+                    />
+                    <small className="pc-field-hint">
+                      {corsBlocked ? ui.relayUrlHintCors : ui.relayUrlHint}
+                    </small>
+                    {!newKeyRelayValid && (
+                      <small className="pc-field-err" role="alert">
+                        {ui.relayUrlInvalid}
+                      </small>
+                    )}
+                  </div>
                   <label className="pc-checkbox-row">
                     <input
                       type="checkbox"
@@ -1031,7 +1302,7 @@ export default function ProviderCenter({
                     <button
                       type="submit"
                       className="pc-btn is-primary"
-                      disabled={keyBusy || !resolveNewKeyValue()}
+                      disabled={keyBusy || !resolveNewKeyValue() || !newKeyRelayValid}
                       data-testid="button-pc-save-key"
                     >
                       {keyBusy && <LoaderCircle className="loading-spinner" size={14} />}
@@ -1083,6 +1354,12 @@ export default function ProviderCenter({
                             </span>
                           </div>
                           <code dir="ltr">{k.maskedValue}</code>
+                          {k.customBaseUrl && (
+                            <div className="pc-key-relay" dir="ltr">
+                              <Globe size={12} aria-hidden="true" />
+                              <span>{k.customBaseUrl}</span>
+                            </div>
+                          )}
                           {keyTestResults[k.id] && (
                             <small
                               style={{
@@ -1130,6 +1407,22 @@ export default function ProviderCenter({
                           )}
                           <button
                             type="button"
+                            className={`pc-btn ${corsBlocked && !k.customBaseUrl ? 'is-accent-outline' : ''}`}
+                            disabled={keyBusy}
+                            onClick={() =>
+                              setEditKeyState({
+                                keyId: k.id,
+                                kind: 'relay',
+                                value: k.customBaseUrl ?? '',
+                              })
+                            }
+                            data-testid={`button-pc-edit-relay-${k.id}`}
+                          >
+                            <Globe size={13} />
+                            <span>{ui.editRelay}</span>
+                          </button>
+                          <button
+                            type="button"
                             className="pc-btn"
                             disabled={keyBusy}
                             onClick={() =>
@@ -1172,44 +1465,75 @@ export default function ProviderCenter({
 
                       {editKeyState?.keyId === k.id && (
                         <form
-                          className="pc-inline-add-model"
+                          className="pc-edit-key-form"
                           onSubmit={(e) => void handleEditKeySubmit(e)}
                         >
-                          <input
-                            className="pc-input"
-                            type={editKeyState.kind === 'replace' ? 'password' : 'text'}
-                            dir={editKeyState.kind === 'replace' ? 'ltr' : 'auto'}
-                            placeholder={
-                              editKeyState.kind === 'replace'
-                                ? p.id === 'cloudinary'
-                                  ? 'cloudinary://api_key:api_secret@cloud_name'
-                                  : p.id === 'cloudflare'
-                                    ? 'account_id:api_token'
-                                    : ui.replacePh
-                                : ui.renamePh
-                            }
-                            value={editKeyState.value}
-                            onChange={(e) =>
-                              setEditKeyState({
-                                ...editKeyState,
-                                value: e.currentTarget.value,
-                              })
-                            }
-                          />
-                          <button
-                            type="submit"
-                            className="pc-btn is-primary"
-                            disabled={keyBusy || !editKeyState.value.trim()}
-                          >
-                            {ui.save}
-                          </button>
-                          <button
-                            type="button"
-                            className="pc-btn"
-                            onClick={() => setEditKeyState(null)}
-                          >
-                            {ui.cancel}
-                          </button>
+                          <div className="pc-inline-add-model">
+                            <input
+                              className={`pc-input ${editRelayInvalid ? 'is-invalid' : ''}`}
+                              type={
+                                editKeyState.kind === 'replace'
+                                  ? 'password'
+                                  : editKeyState.kind === 'relay'
+                                    ? 'url'
+                                    : 'text'
+                              }
+                              inputMode={editKeyState.kind === 'relay' ? 'url' : undefined}
+                              dir={
+                                editKeyState.kind === 'replace' ||
+                                editKeyState.kind === 'relay'
+                                  ? 'ltr'
+                                  : 'auto'
+                              }
+                              placeholder={
+                                editKeyState.kind === 'relay'
+                                  ? ui.editRelayPh
+                                  : editKeyState.kind === 'replace'
+                                    ? p.id === 'cloudinary'
+                                      ? 'cloudinary://api_key:api_secret@cloud_name'
+                                      : p.id === 'cloudflare'
+                                        ? 'account_id:api_token'
+                                        : ui.replacePh
+                                    : ui.renamePh
+                              }
+                              value={editKeyState.value}
+                              onChange={(e) =>
+                                setEditKeyState({
+                                  ...editKeyState,
+                                  value: e.currentTarget.value,
+                                })
+                              }
+                              data-testid={
+                                editKeyState.kind === 'relay'
+                                  ? 'input-pc-edit-relay-url'
+                                  : undefined
+                              }
+                            />
+                            <button
+                              type="submit"
+                              className="pc-btn is-primary"
+                              disabled={
+                                keyBusy ||
+                                (editKeyState.kind === 'relay'
+                                  ? editRelayInvalid
+                                  : !editKeyState.value.trim())
+                              }
+                            >
+                              {ui.save}
+                            </button>
+                            <button
+                              type="button"
+                              className="pc-btn"
+                              onClick={() => setEditKeyState(null)}
+                            >
+                              {ui.cancel}
+                            </button>
+                          </div>
+                          {editRelayInvalid && (
+                            <small className="pc-field-err" role="alert">
+                              {ui.relayUrlInvalid}
+                            </small>
+                          )}
                         </form>
                       )}
                     </div>
@@ -1505,7 +1829,8 @@ export default function ProviderCenter({
               </>
             )}
           </>
-        )}
+          );
+        })()}
       </section>
     );
   }
@@ -1663,6 +1988,12 @@ export default function ProviderCenter({
                 {(provider.accessTypes.includes('free_tier') ||
                   provider.accessTypes.includes('free')) && (
                   <span className="pc-cap-badge is-free">{ui.fFree}</span>
+                )}
+                {isProviderCorsBlocked(provider.id) && (
+                  <span className="pc-cap-badge is-warn">
+                    <ShieldAlert size={10} aria-hidden="true" />
+                    {ui.corsBadge}
+                  </span>
                 )}
               </div>
 
