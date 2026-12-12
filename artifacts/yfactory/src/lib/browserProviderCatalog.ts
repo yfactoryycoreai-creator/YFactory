@@ -393,14 +393,14 @@ const EXTRA_MIGRATED_PROVIDERS: ReadonlyArray<ProviderCatalogEntry> = [
     id: "cloudflare",
     name: "Cloudflare Workers AI",
     shortDescription:
-      "Cloudflare Workers AI image generation (FLUX.1 Schnell) powered by your own Account ID and API Token.",
+      "Cloudflare Workers AI text chat (Llama 3.3 70B) and image generation (FLUX.1 Schnell) powered by your own Account ID and API Token.",
     role: "first_party_api",
     inOriginalProject: true,
     inCsvCatalog: false,
-    capabilities: ["image_generation"],
+    capabilities: ["chat", "code", "image_generation"],
     accessTypes: ["free_tier", "paid"],
     maxKeys: null,
-    chatAdapterReady: false,
+    chatAdapterReady: true,
     officialLinks: {
       website: "https://www.cloudflare.com/",
       apiPlatform: "https://dash.cloudflare.com/",
@@ -412,15 +412,16 @@ const EXTRA_MIGRATED_PROVIDERS: ReadonlyArray<ProviderCatalogEntry> = [
     },
     connectionDetails: {
       apiBaseUrl: "https://api.cloudflare.com/client/v4",
-      chatEndpoint: null,
-      authMethod: "Account ID + API Token (account_id:api_token)",
+      chatEndpoint:
+        "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions",
+      authMethod: "Account ID + API Token (accountId:apiToken)",
       passesThroughBackend: false,
       externalProxy: null,
       verificationStatus: "verified_official",
     },
     pricingSummary: "Daily free Neurons allowance on Cloudflare Workers AI, then pay-per-use.",
     usageLimitsNote:
-      "Unlimited Account ID + API Token pairs supported with automatic failover across keys. Tokens stay encrypted on backend.",
+      "Unlimited Account ID + API Token pairs (accountId:apiToken) supported with automatic failover across keys. Credentials stay AES-256-GCM encrypted in your browser Vault.",
   },
   {
     id: "agnes",

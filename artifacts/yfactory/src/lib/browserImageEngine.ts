@@ -4,6 +4,12 @@ import {
   recordBrowserKeyFailure,
 } from "@/lib/e2eeBrowserVault";
 import { loadChatModels, sendChatCompletion } from "@/lib/chatApi";
+import {
+  buildCloudflareEndpoints,
+  parseCloudflareCredential,
+  stripTrailingClientV4ForRelay,
+  type ParsedCloudflareCredential,
+} from "@/lib/directAiTransport";
 
 export type BrowserImageAspectRatio = "16:9" | "9:16" | "1:1";
 
@@ -21,10 +27,7 @@ export type ParsedCloudinaryCred = {
   apiSecret: string;
 };
 
-export type ParsedCloudflareCred = {
-  accountId: string;
-  apiToken: string;
-};
+export type ParsedCloudflareCred = ParsedCloudflareCredential;
 
 export type BrowserCloudinaryUploadResult = {
   secureUrl: string;
@@ -110,30 +113,7 @@ export function parseCloudinaryCredentialBrowser(
 export function parseCloudflareCredentialBrowser(
   raw: string | undefined | null,
 ): ParsedCloudflareCred | null {
-  const clean = String(raw ?? "").trim();
-  if (!clean) return null;
-  if (clean.startsWith("{")) {
-    try {
-      const obj = JSON.parse(clean) as Record<string, unknown>;
-      const accountId = String(obj.accountId ?? obj.account_id ?? "").trim();
-      const apiToken = String(obj.apiToken ?? obj.api_token ?? obj.token ?? "").trim();
-      if (accountId && apiToken) return { accountId, apiToken };
-    } catch {
-      return null;
-    }
-  }
-  const sep = clean.includes(":") ? ":" : clean.includes("|") ? "|" : null;
-  if (sep) {
-    const idx = clean.indexOf(sep);
-    const accountId = clean.slice(0, idx).trim();
-    const apiToken = clean.slice(idx + 1).trim();
-    if (accountId && apiToken) return { accountId, apiToken };
-  }
-  const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (lines.length >= 2 && lines[0] && lines[1]) {
-    return { accountId: lines[0], apiToken: lines[1] };
-  }
-  return null;
+  return parseCloudflareCredential(raw);
 }
 
 export function cloudinaryThumbnailUrl(url: string): string {
@@ -511,21 +491,28 @@ async function requestCloudflareRelayDirect(
   customBaseUrl: string,
   signal?: AbortSignal,
 ): Promise<BrowserGeneratedImageAsset> {
-  const base = customBaseUrl.trim().replace(/\/+$/, "");
+  const cfEndpoints = buildCloudflareEndpoints(customBaseUrl, cred.accountId);
   const { controller, cleanup } = createTimedSignal(35_000, signal);
+  const init: RequestInit = {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cred.apiToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ prompt }),
+    signal: controller.signal,
+  };
   try {
-    const resp = await fetch(
-      `${base}/accounts/${encodeURIComponent(cred.accountId)}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${cred.apiToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ prompt }),
-        signal: controller.signal,
-      },
-    );
+    let resp = await fetch(cfEndpoints.imageUrl(), init);
+    if (resp.status === 404) {
+      const strippedBase = stripTrailingClientV4ForRelay(cfEndpoints.rootBase);
+      if (strippedBase) {
+        resp = await fetch(
+          buildCloudflareEndpoints(strippedBase, cred.accountId).imageUrl(),
+          init,
+        );
+      }
+    }
     if (!resp.ok) {
       const code: BrowserImageFailureCode =
         resp.status === 401 || resp.status === 403
@@ -652,9 +639,24 @@ export async function generateImageDirectBrowser(
     if (!key.customBaseUrl) continue;
     const parsed = parseCloudflareCredentialBrowser(key.value);
     if (!parsed) continue;
-    attempts.push(() =>
-      requestCloudflareRelayDirect(parsed, fullPrompt, key.customBaseUrl!, options.signal),
-    );
+    attempts.push(async () => {
+      try {
+        const res = await requestCloudflareRelayDirect(
+          parsed,
+          fullPrompt,
+          key.customBaseUrl!,
+          options.signal,
+        );
+        void clearBrowserKeyFailure(key.id);
+        return res;
+      } catch (err) {
+        if (err instanceof BrowserImageEngineError) {
+          if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
+          else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
+        }
+        throw err;
+      }
+    });
   }
 
   for (const key of glmKeys) {

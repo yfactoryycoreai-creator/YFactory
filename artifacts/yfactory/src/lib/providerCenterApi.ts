@@ -46,6 +46,7 @@ import {
 import {
   fetchLiveModelsDirect,
   isProviderCorsBlocked,
+  parseCloudflareCredential,
   testProviderConnectionDirect,
   type LiveDiscoveredModelDirect,
 } from "@/lib/directAiTransport";
@@ -463,6 +464,13 @@ export async function addProviderKey(
       400,
     );
   }
+  if (provider.id === "cloudflare" && !parseCloudflareCredential(rawValue)) {
+    throw new ProviderCenterApiError(
+      "Invalid Cloudflare key format. Save your credential as accountId:apiToken.",
+      "invalid_key_value",
+      400,
+    );
+  }
 
   const defaultModels = getModelsForProvider(provider.id, false)
     .filter((m) => m.category === "text_chat" && m.availability === "active")
@@ -489,6 +497,17 @@ export async function updateProviderKey(
     customBaseUrl?: string | null;
   },
 ): Promise<ProviderKeyItem> {
+  if (
+    providerId.trim().toLowerCase() === "cloudflare" &&
+    input.value !== undefined &&
+    !parseCloudflareCredential(input.value)
+  ) {
+    throw new ProviderCenterApiError(
+      "Invalid Cloudflare key format. Save your credential as accountId:apiToken.",
+      "invalid_key_value",
+      400,
+    );
+  }
   const updated = await updateBrowserVaultKey(providerId, keyId, input);
   if (!updated) {
     throw new ProviderCenterApiError("API key not found.", "key_not_found", 404);

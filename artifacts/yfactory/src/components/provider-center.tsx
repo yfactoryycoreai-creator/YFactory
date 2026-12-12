@@ -44,6 +44,7 @@ import {
 import {
   DIRECT_PROVIDER_ROUTES,
   isProviderCorsBlocked,
+  parseCloudflareCredential,
 } from '@/lib/directAiTransport';
 import { isRtlLanguage } from '@/lib/languages';
 import {
@@ -94,7 +95,7 @@ function validateHttpsRelayUrl(raw: string): {
   }
 }
 
-function buildCloudflareWorkerRelayTemplate(
+export function buildCloudflareWorkerRelayTemplate(
   providerId: string,
   providerName: string,
   fallbackBaseUrl?: string | null,
@@ -115,6 +116,7 @@ function buildCloudflareWorkerRelayTemplate(
 // Forwards ONLY to ${upstreamHost} and never logs auth headers.
 const UPSTREAM_BASE = "${upstreamBase}";
 const ALLOWED_UPSTREAM_HOST = "${upstreamHost}";
+const UPSTREAM_PREFIX = new URL(UPSTREAM_BASE).pathname.replace(/\\/+$/, "");
 
 export default {
   async fetch(request, env) {
@@ -127,7 +129,7 @@ export default {
     const corsHeaders = {
       "Access-Control-Allow-Origin": allowedOrigin,
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept",
       "Vary": "Origin",
     };
 
@@ -139,7 +141,14 @@ export default {
     }
 
     const reqUrl = new URL(request.url);
-    const targetUrl = new URL(\`\${UPSTREAM_BASE}\${reqUrl.pathname}\${reqUrl.search}\`);
+    let forwardPath = reqUrl.pathname;
+    while (
+      UPSTREAM_PREFIX &&
+      (forwardPath === UPSTREAM_PREFIX || forwardPath.startsWith(\`\${UPSTREAM_PREFIX}/\`))
+    ) {
+      forwardPath = forwardPath.slice(UPSTREAM_PREFIX.length) || "/";
+    }
+    const targetUrl = new URL(\`\${UPSTREAM_BASE}\${forwardPath}\${reqUrl.search}\`);
     if (targetUrl.hostname !== ALLOWED_UPSTREAM_HOST || targetUrl.protocol !== "https:") {
       return new Response("Invalid upstream host", { status: 400, headers: corsHeaders });
     }
@@ -147,6 +156,8 @@ export default {
     const forwardHeaders = new Headers();
     const contentType = request.headers.get("Content-Type");
     if (contentType) forwardHeaders.set("Content-Type", contentType);
+    const accept = request.headers.get("Accept");
+    if (accept) forwardHeaders.set("Accept", accept);
     const auth = request.headers.get("Authorization");
     if (auth) forwardHeaders.set("Authorization", auth);
 
@@ -169,6 +180,7 @@ export default {
 }
 
 function getCopy(lang: string) {
+  const isFr = lang.toLowerCase().startsWith('fr');
   if (lang.startsWith('ar')) {
     return {
       title: `مركز المزودين والنماذج`,
@@ -215,8 +227,15 @@ function getCopy(lang: string) {
       clApiKeyPh: `API Key (مثال: 123456789012345)`,
       clApiSecretPh: `API Secret (يبقى مشفراً محلياً بـ AES-256-GCM)`,
       clOrUrlHint: `أو الصق رابط cloudinary://api_key:api_secret@cloud_name مباشرةً:`,
-      cfAccountIdPh: `Cloudflare Account ID`,
-      cfApiTokenPh: `Cloudflare API Token (Workers AI)`,
+      cfFormatLabel: `صيغة مفتاح Cloudflare المطلوبة:`,
+      cfAccountIdLabel: `معرّف حساب Cloudflare (Account ID)`,
+      cfApiTokenLabel: `توكن Cloudflare API (Workers AI)`,
+      cfAccountIdPh: `مثال: 0123456789abcdef0123456789abcdef`,
+      cfApiTokenPh: `الصق Cloudflare API Token هنا...`,
+      cfFormatHint: `يُحفظ المفتاح مشفراً بصيغة accountId:apiToken. انسخ Account ID من لوحة Cloudflare Workers AI وأنشئ API Token بصلاحية Workers AI (Read/Edit).`,
+      cfReplaceHint: `أدخل القيمة بالصيغة المطلوبة: accountId:apiToken`,
+      cfKeyInvalid: `صيغة مفتاح Cloudflare غير صالحة. يجب إدخال Account ID و API Token بصيغة accountId:apiToken (دون مسافات أو روابط في Account ID).`,
+      cfRelayHint: `أدخل رابط الـ Worker الأساسي فقط (مثال: https://cf-relay.your-subdomain.workers.dev) دون إضافة /client/v4. سيرسل YFactory مسارات /accounts/{accountId}/ai/... تلقائياً.`,
       agnesKeyPh: `الصق مفتاح Agnes AI API هنا...`,
       addKeyBtn: `إضافة مفتاح API`,
       keyLabelPh: `اسم اختياري للمفتاح (مثلاً: المفتاح الرئيسي)`,
@@ -234,7 +253,7 @@ function getCopy(lang: string) {
       corsPanelBody: `تعمل طلبات YFactory مباشرةً من المتصفح دون خادم وسيط. لاستخدام هذا المزود مباشرةً، أضف رابط Custom Relay شخصي تملكه (HTTPS) على المفتاح أدناه، ولا تستخدم أبداً خدمات Proxy عامة.`,
       corsPanelOrHint: `كما يدعم هذا المزود التحويل التلقائي عبر مفتاح OpenRouter الخاص بك إذا كان مضافاً في مركز المزودين.`,
       workerSummary: `قالب Cloudflare Worker شخصي (مقيّد بـ ALLOWED_ORIGIN)`,
-      workerNote: `اضبط متغير البيئة ALLOWED_ORIGIN على نطاق YFactory الخاص بك. القالب يمرر الطلبات لنطاق المزود الرسمي فقط ولا يسجّل ترويسات المصادقة.`,
+      workerNote: `اضبط متغير البيئة ALLOWED_ORIGIN على نطاق YFactory الخاص بك. القالب يمرر الطلبات لنطاق المزود الرسمي فقط، ويزيل تلقائياً أي تكرار لبادئة المسار (مثل /client/v4)، ولا يسجّل ترويسات المصادقة.`,
       copyTemplate: `نسخ القالب`,
       copiedTemplate: `تم النسخ`,
       makeDef: `تعيين كمفتاح افتراضي`,
@@ -337,8 +356,33 @@ function getCopy(lang: string) {
     clApiKeyPh: `API Key (e.g. 123456789012345)`,
     clApiSecretPh: `API Secret (AES-256-GCM encrypted in browser)`,
     clOrUrlHint: `Or paste full cloudinary://api_key:api_secret@cloud_name URL:`,
-    cfAccountIdPh: `Cloudflare Account ID`,
-    cfApiTokenPh: `Cloudflare API Token (Workers AI)`,
+    cfFormatLabel: isFr
+      ? `Format de clé Cloudflare requis :`
+      : `Required Cloudflare key format:`,
+    cfAccountIdLabel: isFr
+      ? `Identifiant de compte Cloudflare (Account ID)`
+      : `Cloudflare Account ID`,
+    cfApiTokenLabel: isFr
+      ? `Jeton API Cloudflare (Workers AI)`
+      : `Cloudflare API Token (Workers AI)`,
+    cfAccountIdPh: isFr
+      ? `ex. 0123456789abcdef0123456789abcdef`
+      : `e.g. 0123456789abcdef0123456789abcdef`,
+    cfApiTokenPh: isFr
+      ? `Collez votre Cloudflare API Token...`
+      : `Paste your Cloudflare API Token...`,
+    cfFormatHint: isFr
+      ? `Enregistré chiffré au format accountId:apiToken. Copiez votre Account ID depuis Cloudflare Dashboard → Workers AI et créez un API Token avec les permissions Workers AI (Read/Edit).`
+      : `Saved encrypted as accountId:apiToken. Copy your Account ID from Cloudflare Dashboard → Workers AI and create an API Token with Workers AI Read/Edit permissions.`,
+    cfReplaceHint: isFr
+      ? `Format requis : accountId:apiToken (séparés par « : »).`
+      : `Required format: accountId:apiToken (Account ID and API Token separated by ":").`,
+    cfKeyInvalid: isFr
+      ? `Format Cloudflare invalide. Utilisez accountId:apiToken (sans espaces ni URL dans Account ID).`
+      : `Invalid Cloudflare key format. Use accountId:apiToken (no spaces or URLs in Account ID).`,
+    cfRelayHint: isFr
+      ? `Saisissez uniquement l’URL de base de votre Worker (ex. https://cf-relay.your-subdomain.workers.dev) sans ajouter /client/v4. YFactory envoie automatiquement les chemins /accounts/{accountId}/ai/....`
+      : `Enter your personal Worker base URL (e.g. https://cf-relay.your-subdomain.workers.dev) without appending /client/v4. YFactory automatically sends /accounts/{accountId}/ai/... paths.`,
     agnesKeyPh: `Paste your Agnes AI API key...`,
     addKeyBtn: `Add API Key`,
     keyLabelPh: `Optional key label (e.g. Primary key)`,
@@ -356,7 +400,9 @@ function getCopy(lang: string) {
     corsPanelBody: `YFactory sends requests directly from your browser and never routes keys through a backend server. To connect directly, attach your own personal HTTPS Custom Relay URL to a key below. Never use public CORS proxies.`,
     corsPanelOrHint: `This provider also supports automatic OpenRouter fallback if you add your own OpenRouter key in Provider Center.`,
     workerSummary: `Personal Cloudflare Worker Relay Template (locked to ALLOWED_ORIGIN)`,
-    workerNote: `Set the ALLOWED_ORIGIN environment variable to your YFactory origin. This template forwards only to the official provider host and never logs auth headers.`,
+    workerNote: isFr
+      ? `Définissez ALLOWED_ORIGIN sur votre origine YFactory. Ce modèle transmet uniquement vers l’hôte officiel, supprime les préfixes dupliqués (ex. /client/v4) et ne journalise jamais les en-têtes d’authentification.`
+      : `Set the ALLOWED_ORIGIN environment variable to your YFactory origin. This template forwards only to the official provider host, safely strips duplicate path prefixes (e.g. /client/v4), and never logs auth headers.`,
     copyTemplate: `Copy template`,
     copiedTemplate: `Copied`,
     makeDef: `Set as default key`,
@@ -474,6 +520,7 @@ export default function ProviderCenter({
   const [clApiKey, setClApiKey] = useState('');
   const [clApiSecret, setClApiSecret] = useState('');
   const [cfAccountId, setCfAccountId] = useState('');
+  const [cfAccountTouched, setCfAccountTouched] = useState(false);
   const [cfApiToken, setCfApiToken] = useState('');
   const [newKeyDefault, setNewKeyDefault] = useState(true);
   const [keyBusy, setKeyBusy] = useState(false);
@@ -486,6 +533,7 @@ export default function ProviderCenter({
     keyId: string;
     kind: 'rename' | 'replace' | 'relay';
     value: string;
+    touched?: boolean;
   } | null>(null);
 
   const loadCatalog = useCallback(async () => {
@@ -557,6 +605,7 @@ export default function ProviderCenter({
       setClApiKey('');
       setClApiSecret('');
       setCfAccountId('');
+      setCfAccountTouched(false);
       setCfApiToken('');
       setNewKeyValue('');
       setNewKeyLabel('');
@@ -741,10 +790,15 @@ export default function ProviderCenter({
       return '';
     }
     if (pid === 'cloudflare') {
-      if (newKeyValue.trim().includes(':')) return newKeyValue.trim();
       const acc = cfAccountId.trim();
       const tok = cfApiToken.trim();
-      if (acc && tok) return `${acc}:${tok}`;
+      if (acc && tok) {
+        const candidate = `${acc}:${tok}`;
+        return parseCloudflareCredential(candidate) ? candidate : '';
+      }
+      if (newKeyValue.trim()) {
+        return parseCloudflareCredential(newKeyValue) ? newKeyValue.trim() : '';
+      }
       return '';
     }
     return newKeyValue.trim();
@@ -752,8 +806,15 @@ export default function ProviderCenter({
 
   const handleAddKey = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!detail || !getIdToken || keyBusy) return;
     const resolvedVal = resolveNewKeyValue();
-    if (!detail || !getIdToken || !resolvedVal || keyBusy) return;
+    if (!resolvedVal) {
+      if (detail.provider.id === 'cloudflare' && (cfAccountId.trim() || cfApiToken.trim())) {
+        setCfAccountTouched(true);
+        setDetailError(ui.cfKeyInvalid);
+      }
+      return;
+    }
     const relayCheck = validateHttpsRelayUrl(newKeyRelayUrl);
     if (!relayCheck.valid) {
       setDetailError(ui.relayUrlInvalid);
@@ -777,6 +838,7 @@ export default function ProviderCenter({
       setClApiKey('');
       setClApiSecret('');
       setCfAccountId('');
+      setCfAccountTouched(false);
       setCfApiToken('');
       setAddFormOpen(false);
       setDetailNotice(ui.keySavedOk);
@@ -848,6 +910,7 @@ export default function ProviderCenter({
     if (editKeyState.kind === 'relay') {
       const relayCheck = validateHttpsRelayUrl(editKeyState.value);
       if (!relayCheck.valid) {
+        setEditKeyState({ ...editKeyState, touched: true });
         setDetailError(ui.relayUrlInvalid);
         return;
       }
@@ -855,8 +918,16 @@ export default function ProviderCenter({
     } else if (editKeyState.kind === 'rename') {
       payload = { label: editKeyState.value.trim() };
     } else {
-      payload = { value: editKeyState.value.trim() };
+      const nextVal = editKeyState.value.trim();
+      if (detail.provider.id === 'cloudflare' && !parseCloudflareCredential(nextVal)) {
+        setEditKeyState({ ...editKeyState, touched: true });
+        setDetailError(ui.cfKeyInvalid);
+        return;
+      }
+      payload = { value: nextVal };
     }
+    const editedKeyId = editKeyState.keyId;
+    const editedKind = editKeyState.kind;
     setKeyBusy(true);
     setDetailError('');
     try {
@@ -864,14 +935,23 @@ export default function ProviderCenter({
       await updateProviderKey(
         token,
         detail.provider.id,
-        editKeyState.keyId,
+        editedKeyId,
         payload,
       );
       setEditKeyState(null);
+      setKeyTestResults((prev) => {
+        if (!(editedKeyId in prev)) return prev;
+        const next = { ...prev };
+        delete next[editedKeyId];
+        return next;
+      });
       const refreshed = await fetchProviderDetails(token, detail.provider.id);
       setDetail(refreshed);
       setDetailNotice(ui.savedOk);
       void loadCatalog();
+      if (editedKind === 'relay' || editedKind === 'replace') {
+        void loadLiveModels(detail.provider.id, editedKeyId);
+      }
     } catch (err) {
       setDetailError(
         err instanceof ProviderCenterApiError ? err.message : 'Could not update key.',
@@ -1019,9 +1099,21 @@ export default function ProviderCenter({
               )
             : '';
           const newKeyRelayValid = validateHttpsRelayUrl(newKeyRelayUrl).valid;
+          const cfAccountTrimmed = cfAccountId.trim();
+          const cfAccountInvalid =
+            p.id === 'cloudflare' &&
+            cfAccountTouched &&
+            cfAccountTrimmed.length > 0 &&
+            (/^https?$/i.test(cfAccountTrimmed) || /[\s:/?#]/.test(cfAccountTrimmed));
           const editRelayInvalid =
             editKeyState?.kind === 'relay' &&
             !validateHttpsRelayUrl(editKeyState.value).valid;
+          const editCfReplaceInvalid =
+            p.id === 'cloudflare' &&
+            editKeyState?.kind === 'replace' &&
+            Boolean(editKeyState.touched) &&
+            editKeyState.value.trim().length > 0 &&
+            !parseCloudflareCredential(editKeyState.value);
 
           const handleCopyWorkerTemplate = async () => {
             try {
@@ -1119,6 +1211,14 @@ export default function ProviderCenter({
                     <strong>{ui.corsPanelTitle}</strong>
                   </div>
                   <p className="pc-cors-body">{ui.corsPanelBody}</p>
+                  {p.id === 'cloudflare' && (
+                    <p className="pc-cors-body is-muted">
+                      {ui.cfFormatLabel}{' '}
+                      <code dir="ltr" className="pc-inline-code">
+                        accountId:apiToken
+                      </code>
+                    </p>
+                  )}
                   {routeInfo?.openRouterModelPrefix && (
                     <p className="pc-cors-body is-muted">{ui.corsPanelOrHint}</p>
                   )}
@@ -1227,29 +1327,72 @@ export default function ProviderCenter({
                       />
                     </>
                   ) : p.id === 'cloudflare' ? (
-                    <>
+                    <div className="pc-cf-key-group" data-testid="pc-cloudflare-key-fields">
+                      <div className="pc-field-label">
+                        <KeyRound size={13} aria-hidden="true" />
+                        <span>{ui.cfFormatLabel}</span>
+                        <code dir="ltr" className="pc-inline-code">
+                          accountId:apiToken
+                        </code>
+                      </div>
+                      <label className="pc-sub-label" htmlFor="pc-cf-account-id">
+                        {ui.cfAccountIdLabel}
+                      </label>
                       <input
-                        className="pc-input"
+                        id="pc-cf-account-id"
+                        className={`pc-input ${cfAccountInvalid ? 'is-invalid' : ''}`}
                         type="text"
                         dir="ltr"
                         maxLength={200}
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        aria-invalid={cfAccountInvalid}
+                        aria-describedby={
+                          cfAccountInvalid
+                            ? 'pc-cf-format-hint pc-cf-account-err'
+                            : 'pc-cf-format-hint'
+                        }
                         placeholder={ui.cfAccountIdPh}
                         value={cfAccountId}
-                        onChange={(e) => setCfAccountId(e.currentTarget.value)}
+                        onChange={(e) => {
+                          setCfAccountId(e.currentTarget.value);
+                          if (detailError) setDetailError('');
+                        }}
+                        onBlur={() => setCfAccountTouched(true)}
                         data-testid="input-pc-cloudflare-account"
                       />
+                      <label className="pc-sub-label" htmlFor="pc-cf-api-token">
+                        {ui.cfApiTokenLabel}
+                      </label>
                       <input
+                        id="pc-cf-api-token"
                         className="pc-input"
                         type="password"
                         dir="ltr"
                         maxLength={2048}
                         autoComplete="new-password"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        aria-describedby="pc-cf-format-hint"
                         placeholder={ui.cfApiTokenPh}
                         value={cfApiToken}
-                        onChange={(e) => setCfApiToken(e.currentTarget.value)}
+                        onChange={(e) => {
+                          setCfApiToken(e.currentTarget.value);
+                          if (detailError) setDetailError('');
+                        }}
                         data-testid="input-pc-cloudflare-token"
                       />
-                    </>
+                      <small id="pc-cf-format-hint" className="pc-field-hint">
+                        {ui.cfFormatHint}
+                      </small>
+                      {cfAccountInvalid && (
+                        <small id="pc-cf-account-err" className="pc-field-err" role="alert">
+                          {ui.cfKeyInvalid}
+                        </small>
+                      )}
+                    </div>
                   ) : (
                     <input
                       className="pc-input"
@@ -1276,16 +1419,29 @@ export default function ProviderCenter({
                       inputMode="url"
                       dir="ltr"
                       maxLength={512}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      aria-invalid={!newKeyRelayValid}
+                      aria-describedby={
+                        !newKeyRelayValid
+                          ? 'pc-add-relay-hint pc-add-relay-err'
+                          : 'pc-add-relay-hint'
+                      }
                       placeholder={ui.relayUrlPh}
                       value={newKeyRelayUrl}
                       onChange={(e) => setNewKeyRelayUrl(e.currentTarget.value)}
                       data-testid="input-pc-custom-relay-url"
                     />
-                    <small className="pc-field-hint">
-                      {corsBlocked ? ui.relayUrlHintCors : ui.relayUrlHint}
+                    <small id="pc-add-relay-hint" className="pc-field-hint">
+                      {p.id === 'cloudflare'
+                        ? ui.cfRelayHint
+                        : corsBlocked
+                          ? ui.relayUrlHintCors
+                          : ui.relayUrlHint}
                     </small>
                     {!newKeyRelayValid && (
-                      <small className="pc-field-err" role="alert">
+                      <small id="pc-add-relay-err" className="pc-field-err" role="alert">
                         {ui.relayUrlInvalid}
                       </small>
                     )}
@@ -1470,7 +1626,9 @@ export default function ProviderCenter({
                         >
                           <div className="pc-inline-add-model">
                             <input
-                              className={`pc-input ${editRelayInvalid ? 'is-invalid' : ''}`}
+                              className={`pc-input ${
+                                editRelayInvalid || editCfReplaceInvalid ? 'is-invalid' : ''
+                              }`}
                               type={
                                 editKeyState.kind === 'replace'
                                   ? 'password'
@@ -1485,6 +1643,23 @@ export default function ProviderCenter({
                                   ? 'ltr'
                                   : 'auto'
                               }
+                              autoCorrect="off"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                              aria-invalid={editRelayInvalid || editCfReplaceInvalid}
+                              aria-describedby={
+                                p.id === 'cloudflare' && editKeyState.kind === 'replace'
+                                  ? editCfReplaceInvalid
+                                    ? `pc-edit-hint-${k.id} pc-edit-err-${k.id}`
+                                    : `pc-edit-hint-${k.id}`
+                                  : p.id === 'cloudflare' && editKeyState.kind === 'relay'
+                                    ? editRelayInvalid
+                                      ? `pc-edit-hint-${k.id} pc-edit-err-${k.id}`
+                                      : `pc-edit-hint-${k.id}`
+                                    : editRelayInvalid
+                                      ? `pc-edit-err-${k.id}`
+                                      : undefined
+                              }
                               placeholder={
                                 editKeyState.kind === 'relay'
                                   ? ui.editRelayPh
@@ -1492,21 +1667,29 @@ export default function ProviderCenter({
                                     ? p.id === 'cloudinary'
                                       ? 'cloudinary://api_key:api_secret@cloud_name'
                                       : p.id === 'cloudflare'
-                                        ? 'account_id:api_token'
+                                        ? 'accountId:apiToken'
                                         : ui.replacePh
                                     : ui.renamePh
                               }
                               value={editKeyState.value}
-                              onChange={(e) =>
+                              onChange={(e) => {
                                 setEditKeyState({
                                   ...editKeyState,
                                   value: e.currentTarget.value,
-                                })
+                                });
+                                if (detailError) setDetailError('');
+                              }}
+                              onBlur={() =>
+                                setEditKeyState((cur) =>
+                                  cur ? { ...cur, touched: true } : cur,
+                                )
                               }
                               data-testid={
                                 editKeyState.kind === 'relay'
                                   ? 'input-pc-edit-relay-url'
-                                  : undefined
+                                  : editKeyState.kind === 'replace'
+                                    ? 'input-pc-edit-replace-key'
+                                    : undefined
                               }
                             />
                             <button
@@ -1529,9 +1712,32 @@ export default function ProviderCenter({
                               {ui.cancel}
                             </button>
                           </div>
+                          {p.id === 'cloudflare' && editKeyState.kind === 'replace' && (
+                            <small id={`pc-edit-hint-${k.id}`} className="pc-field-hint">
+                              {ui.cfReplaceHint}
+                            </small>
+                          )}
+                          {p.id === 'cloudflare' && editKeyState.kind === 'relay' && (
+                            <small id={`pc-edit-hint-${k.id}`} className="pc-field-hint">
+                              {ui.cfRelayHint}
+                            </small>
+                          )}
                           {editRelayInvalid && (
-                            <small className="pc-field-err" role="alert">
+                            <small
+                              id={`pc-edit-err-${k.id}`}
+                              className="pc-field-err"
+                              role="alert"
+                            >
                               {ui.relayUrlInvalid}
+                            </small>
+                          )}
+                          {editCfReplaceInvalid && (
+                            <small
+                              id={`pc-edit-err-${k.id}`}
+                              className="pc-field-err"
+                              role="alert"
+                            >
+                              {ui.cfKeyInvalid}
                             </small>
                           )}
                         </form>
