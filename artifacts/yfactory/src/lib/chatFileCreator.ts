@@ -513,6 +513,12 @@ async function buildCanvasPdfBytes(title: string, text: string): Promise<Uint8Ar
   return out;
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 export async function buildRealChatFile(input: {
   title: string;
   content: string;
@@ -568,7 +574,7 @@ export async function buildRealChatFile(input: {
   if (input.format === 'docx') {
     const bytes = buildDocxBytes(input.title, input.content);
     return {
-      file: new File([bytes], fileName, { type: spec.mimeType }),
+      file: new File([toArrayBuffer(bytes)], fileName, { type: spec.mimeType }),
       mimeType: spec.mimeType,
       textSnapshot: input.content,
     };
@@ -576,7 +582,7 @@ export async function buildRealChatFile(input: {
   if (input.format === 'xlsx') {
     const bytes = buildXlsxBytes(input.title, input.content);
     return {
-      file: new File([bytes], fileName, { type: spec.mimeType }),
+      file: new File([toArrayBuffer(bytes)], fileName, { type: spec.mimeType }),
       mimeType: spec.mimeType,
       textSnapshot: buildCsvText(input.content),
     };
@@ -585,7 +591,7 @@ export async function buildRealChatFile(input: {
   // PDF
   const pdfBytes = await buildCanvasPdfBytes(input.title, input.content);
   return {
-    file: new File([pdfBytes], fileName, { type: spec.mimeType }),
+    file: new File([toArrayBuffer(pdfBytes)], fileName, { type: spec.mimeType }),
     mimeType: spec.mimeType,
     textSnapshot: input.content,
   };

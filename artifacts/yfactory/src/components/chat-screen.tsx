@@ -237,6 +237,7 @@ type ChatMessage = {
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
   progressSteps?: ChatProgressStep[];
+  agentAction?: ChatAgentCardState;
   createdAt: number;
 };
 
