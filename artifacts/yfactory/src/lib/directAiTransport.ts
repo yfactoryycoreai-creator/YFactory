@@ -208,7 +208,9 @@ export const DIRECT_PROVIDER_ROUTES: Record<string, ProviderRouteConfig> = {
     providerId: "cloudflare",
     wireFormat: "openai",
     baseUrl: "https://api.cloudflare.com/client/v4",
+    chatPath: "/ai/v1/chat/completions",
     corsBlocked: true,
+    defaultTestModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
   },
   nvidia: {
     providerId: "nvidia",
@@ -232,12 +234,151 @@ export const DIRECT_PROVIDER_ROUTES: Record<string, ProviderRouteConfig> = {
   },
 };
 
+export type ParsedCloudflareCredential = {
+  accountId: string;
+  apiToken: string;
+};
+
+export function parseCloudflareCredential(
+  raw: string | undefined | null,
+): ParsedCloudflareCredential | null {
+  const clean = String(raw ?? "").trim();
+  if (!clean) return null;
+
+  const finalize = (
+    accountIdRaw: string,
+    apiTokenRaw: string,
+  ): ParsedCloudflareCredential | null => {
+    const accountId = accountIdRaw.trim();
+    const apiToken = apiTokenRaw.trim().replace(/^Bearer\s+/i, "").trim();
+    if (!accountId || !apiToken) return null;
+    if (/^https?$/i.test(accountId) || /[\s/?#]/.test(accountId)) return null;
+    return { accountId, apiToken };
+  };
+
+  if (clean.startsWith("{")) {
+    try {
+      const obj = JSON.parse(clean) as Record<string, unknown>;
+      return finalize(
+        String(obj.accountId ?? obj.account_id ?? ""),
+        String(obj.apiToken ?? obj.api_token ?? obj.token ?? ""),
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  const sep = clean.includes(":") ? ":" : clean.includes("|") ? "|" : null;
+  if (sep) {
+    const idx = clean.indexOf(sep);
+    return finalize(clean.slice(0, idx), clean.slice(idx + 1));
+  }
+
+  const lines = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length >= 2 && lines[0] && lines[1]) {
+    return finalize(lines[0], lines[1]);
+  }
+
+  return null;
+}
+
 export function isProviderCorsBlocked(providerId: string): boolean {
   return DIRECT_PROVIDER_ROUTES[providerId.trim().toLowerCase()]?.corsBlocked === true;
 }
 
 function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
+}
+
+export function isCloudflareAiGatewayUrl(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase() === "gateway.ai.cloudflare.com";
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeCloudflareBaseUrl(rawBaseUrl: string): string {
+  const cleaned = cleanBaseUrl(rawBaseUrl);
+  if (!cleaned) return DIRECT_PROVIDER_ROUTES.cloudflare!.baseUrl;
+  try {
+    const parsed = new URL(cleaned);
+    let pathname = parsed.pathname.replace(/\/+$/, "");
+    // Collapse any duplicate /client/v4 segments
+    pathname = pathname.replace(/(?:\/client\/v4){2,}/gi, "/client/v4");
+    const host = parsed.hostname.toLowerCase();
+    if (host === "api.cloudflare.com" && (!pathname || pathname === "/")) {
+      pathname = "/client/v4";
+    }
+    // Strip account-scoped Workers AI suffixes on direct/relay roots (never AI Gateway)
+    // so /accounts/{accountId}/ai/... paths are never duplicated.
+    if (host !== "gateway.ai.cloudflare.com") {
+      pathname = pathname.replace(/\/accounts\/[^/]+\/ai(?:\/v1)?$/i, "");
+      pathname = pathname.replace(/\/accounts\/[^/]+$/i, "");
+    }
+    parsed.pathname = pathname || "/";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return cleaned.replace(/(?:\/client\/v4){2,}/gi, "/client/v4");
+  }
+}
+
+export function stripTrailingClientV4ForRelay(baseUrl: string): string | null {
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.hostname.toLowerCase() === "api.cloudflare.com") return null;
+    const pathname = parsed.pathname.replace(/\/+$/, "");
+    if (!/\/client\/v4$/i.test(pathname)) return null;
+    const stripped = pathname.replace(/\/client\/v4$/i, "");
+    parsed.pathname = stripped || "/";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+export function buildCloudflareEndpoints(
+  rawBaseUrl: string,
+  accountId: string,
+): {
+  rootBase: string;
+  pingUrl: string;
+  redactedPingUrl: string;
+  modelsUrl: string;
+  chatUrl: string;
+  imageUrl: (modelId?: string) => string;
+} {
+  const rootBase = normalizeCloudflareBaseUrl(rawBaseUrl);
+  const encodedAccountId = encodeURIComponent(accountId.trim());
+
+  if (isCloudflareAiGatewayUrl(rootBase)) {
+    const gatewayRoot = rootBase.replace(/\/v1$/i, "");
+    const chatBase = /\/v1$/i.test(rootBase) ? rootBase : `${rootBase}/v1`;
+    return {
+      rootBase,
+      pingUrl: `${gatewayRoot}/models`,
+      redactedPingUrl: `${gatewayRoot}/models`,
+      modelsUrl: `${gatewayRoot}/models`,
+      chatUrl: `${chatBase}/chat/completions`,
+      imageUrl: (modelId = "@cf/black-forest-labs/flux-1-schnell") =>
+        `${gatewayRoot}/${modelId.replace(/^\/+/, "")}`,
+    };
+  }
+
+  return {
+    rootBase,
+    pingUrl: `${rootBase}/accounts/${encodedAccountId}/ai/models/search?per_page=1`,
+    redactedPingUrl: `${rootBase}/accounts/{accountId}/ai/models/search?per_page=1`,
+    modelsUrl: `${rootBase}/accounts/${encodedAccountId}/ai/models/search?per_page=100&task=Text%20Generation`,
+    chatUrl: `${rootBase}/accounts/${encodedAccountId}/ai/v1/chat/completions`,
+    imageUrl: (modelId = "@cf/black-forest-labs/flux-1-schnell") =>
+      `${rootBase}/accounts/${encodedAccountId}/ai/run/${modelId.replace(/^\/+/, "")}`,
+  };
 }
 
 function stripProviderPrefix(model: string): string {
@@ -384,10 +525,14 @@ export function resolveDirectProviderRoute(params: {
 
   const relayKeys = params.keys.filter((k) => Boolean(k.customBaseUrl?.trim()));
   if (relayKeys.length > 0) {
+    const rawRelayBase = relayKeys[0]!.customBaseUrl!;
     return {
       effectiveProviderId: normalized,
       wireFormat: route?.wireFormat ?? "openai",
-      baseUrl: cleanBaseUrl(relayKeys[0]!.customBaseUrl!),
+      baseUrl:
+        normalized === "cloudflare"
+          ? normalizeCloudflareBaseUrl(rawRelayBase)
+          : cleanBaseUrl(rawRelayBase),
       chatPath: route?.chatPath ?? "/chat/completions",
       effectiveModel: cleanModel,
       keysToUse: relayKeys,
@@ -396,12 +541,14 @@ export function resolveDirectProviderRoute(params: {
   }
 
   if (route?.corsBlocked) {
-    if (params.openRouterKeys && params.openRouterKeys.length > 0) {
+    if (
+      route.openRouterModelPrefix &&
+      params.openRouterKeys &&
+      params.openRouterKeys.length > 0
+    ) {
       const mappedModel = cleanModel.includes("/")
         ? cleanModel
-        : route.openRouterModelPrefix
-          ? `${route.openRouterModelPrefix}${cleanModel}`
-          : cleanModel;
+        : `${route.openRouterModelPrefix}${cleanModel}`;
       return {
         effectiveProviderId: "openrouter",
         wireFormat: "openai",
@@ -415,7 +562,9 @@ export function resolveDirectProviderRoute(params: {
     throw new DirectTransportError(
       normalized,
       "cors_blocked_no_fallback",
-      `${params.providerId} blocks direct browser requests (CORS). Add an OpenRouter key as fallback or set a custom relay URL on this key.`,
+      route.openRouterModelPrefix
+        ? `${params.providerId} blocks direct browser requests (CORS). Add an OpenRouter key as fallback or set a custom relay URL on this key.`
+        : `${params.providerId} blocks direct browser requests (CORS). Configure your own personal Custom Relay URL on this key.`,
     );
   }
 
@@ -582,8 +731,32 @@ async function executeSingleAttempt(params: {
   try {
     let url: string;
     let bodyObj: Record<string, unknown>;
+    let effectiveApiKey = params.apiKey;
+    let cloudflareRetryUrl: string | null = null;
 
-    if (params.wireFormat === "gemini") {
+    if (params.providerId === "cloudflare") {
+      const cfCred = parseCloudflareCredential(params.apiKey);
+      if (!cfCred) {
+        throw new DirectTransportError(
+          "cloudflare",
+          "auth_failed",
+          "Invalid Cloudflare key format. Save your key as accountId:apiToken.",
+          400,
+        );
+      }
+      const cfEndpoints = buildCloudflareEndpoints(params.baseUrl, cfCred.accountId);
+      url = cfEndpoints.chatUrl;
+      effectiveApiKey = cfCred.apiToken;
+      const strippedBase = stripTrailingClientV4ForRelay(cfEndpoints.rootBase);
+      if (strippedBase) {
+        cloudflareRetryUrl = buildCloudflareEndpoints(strippedBase, cfCred.accountId).chatUrl;
+      }
+      bodyObj = {
+        model: params.model,
+        messages: toOpenAiMessages(params.messages),
+        ...(params.stream ? { stream: true } : {}),
+      };
+    } else if (params.wireFormat === "gemini") {
       const action = params.stream ? "streamGenerateContent?alt=sse" : "generateContent";
       url = `${params.baseUrl}/models/${encodeURIComponent(params.model)}:${action}`;
       bodyObj = toGeminiPayload(params.messages);
@@ -610,19 +783,30 @@ async function executeSingleAttempt(params: {
       };
     }
 
+    const requestHeaders = buildHeaders(
+      params.providerId,
+      params.wireFormat,
+      effectiveApiKey,
+      params.stream,
+    );
+    const requestBody = JSON.stringify(bodyObj);
+
     let response: Response;
     try {
       response = await fetch(url, {
         method: "POST",
-        headers: buildHeaders(
-          params.providerId,
-          params.wireFormat,
-          params.apiKey,
-          params.stream,
-        ),
-        body: JSON.stringify(bodyObj),
+        headers: requestHeaders,
+        body: requestBody,
         signal: controller.signal,
       });
+      if (response.status === 404 && cloudflareRetryUrl) {
+        response = await fetch(cloudflareRetryUrl, {
+          method: "POST",
+          headers: requestHeaders,
+          body: requestBody,
+          signal: controller.signal,
+        });
+      }
     } catch (err) {
       if (
         params.signal?.aborted ||
@@ -659,6 +843,12 @@ async function executeSingleAttempt(params: {
           .join("");
       } else {
         text = extractOpenAiChunkText(json);
+        if (!text && params.providerId === "cloudflare") {
+          const cfResult = json.result as { response?: unknown } | undefined;
+          if (typeof cfResult?.response === "string") {
+            text = cfResult.response;
+          }
+        }
       }
       if (!text.trim()) {
         throw new DirectTransportError(params.providerId, "timeout", "Provider returned empty text.");
@@ -760,7 +950,9 @@ export async function runDirectChatWithFailover(params: {
   for (const candidate of resolved.keysToUse) {
     try {
       const baseUrl = candidate.customBaseUrl?.trim()
-        ? cleanBaseUrl(candidate.customBaseUrl)
+        ? resolved.effectiveProviderId === "cloudflare"
+          ? normalizeCloudflareBaseUrl(candidate.customBaseUrl)
+          : cleanBaseUrl(candidate.customBaseUrl)
         : resolved.baseUrl;
       const reply = await executeSingleAttempt({
         providerId: resolved.effectiveProviderId,
@@ -824,13 +1016,127 @@ export async function fetchLiveModelsDirect(
     return {
       supported: true,
       models: [],
-      error: `${providerId} blocks direct browser requests (CORS). Add a custom relay URL or use OpenRouter.`,
+      error: route.openRouterModelPrefix
+        ? `${providerId} blocks direct browser requests (CORS). Add a custom relay URL or use OpenRouter.`
+        : `${providerId} blocks direct browser requests (CORS). Configure a personal Custom Relay URL on this key.`,
     };
   }
 
   const baseUrl = cleanBaseUrl(customBaseUrl?.trim() || route!.baseUrl);
   const { controller, cleanup } = createLinkedSignal(14_000);
   try {
+    if (normalized === "cloudflare") {
+      const cfCred = parseCloudflareCredential(apiKey);
+      if (!cfCred) {
+        return {
+          supported: true,
+          models: [],
+          httpStatus: 400,
+          error:
+            "Invalid Cloudflare key format. Save your key as accountId:apiToken (both Cloudflare Account ID and API Token are required).",
+        };
+      }
+      let cfEndpoints = buildCloudflareEndpoints(baseUrl, cfCred.accountId);
+      const cfHeaders = {
+        Authorization: `Bearer ${cfCred.apiToken}`,
+        Accept: "application/json",
+      };
+      let resp = await fetch(cfEndpoints.modelsUrl, {
+        headers: cfHeaders,
+        signal: controller.signal,
+      });
+      if (resp.status === 404) {
+        const strippedBase = stripTrailingClientV4ForRelay(cfEndpoints.rootBase);
+        if (strippedBase) {
+          cfEndpoints = buildCloudflareEndpoints(strippedBase, cfCred.accountId);
+          resp = await fetch(cfEndpoints.modelsUrl, {
+            headers: cfHeaders,
+            signal: controller.signal,
+          });
+        }
+      }
+      if (!resp.ok) {
+        return {
+          supported: true,
+          models: [],
+          httpStatus: resp.status,
+          error:
+            resp.status === 401 || resp.status === 403
+              ? "Cloudflare rejected the API token or it lacks Workers AI permissions for this Account ID."
+              : resp.status === 404
+                ? "Cloudflare endpoint not found (HTTP 404). Verify your Account ID and Custom Relay URL (avoid duplicate /client/v4 paths)."
+                : `Provider returned HTTP ${resp.status}.`,
+        };
+      }
+
+      const payload = (await resp.json().catch(() => null)) as
+        | {
+            success?: boolean;
+            result?: Array<Record<string, unknown>>;
+            data?: Array<Record<string, unknown>>;
+          }
+        | null;
+      if (payload?.success === false) {
+        return {
+          supported: true,
+          models: [],
+          httpStatus: resp.status,
+          error:
+            "Cloudflare API reported an unsuccessful response. Verify your Account ID and API Token.",
+        };
+      }
+
+      const rawList = Array.isArray(payload?.result)
+        ? payload.result
+        : Array.isArray(payload?.data)
+          ? payload.data
+          : [];
+      const items: LiveDiscoveredModelDirect[] = [];
+      const seen = new Set<string>();
+
+      for (const entry of rawList) {
+        const taskObj =
+          entry.task && typeof entry.task === "object"
+            ? (entry.task as { name?: unknown })
+            : undefined;
+        const taskName = typeof taskObj?.name === "string" ? taskObj.name.trim() : "";
+        if (taskName && !/text generation/i.test(taskName)) {
+          continue;
+        }
+        const modelId =
+          typeof entry.name === "string" && entry.name.trim()
+            ? entry.name.trim()
+            : typeof entry.id === "string"
+              ? entry.id.trim()
+              : "";
+        if (!modelId || seen.has(modelId)) continue;
+        seen.add(modelId);
+
+        let contextLength: number | undefined;
+        if (Array.isArray(entry.properties)) {
+          for (const prop of entry.properties as Array<Record<string, unknown>>) {
+            if (prop?.property_id === "context_window") {
+              const parsedCtx = Number(prop.value);
+              if (Number.isFinite(parsedCtx) && parsedCtx > 0) {
+                contextLength = parsedCtx;
+              }
+            }
+          }
+        }
+
+        items.push({
+          modelId,
+          modelName: modelId,
+          pricingTier: "free",
+          ...(contextLength ? { contextLength } : {}),
+          source: "live_api",
+        });
+      }
+
+      items.sort((a, b) => a.modelName.localeCompare(b.modelName));
+      return { supported: true, models: items.slice(0, 350), httpStatus: resp.status };
+    }
+
     if (route?.wireFormat === "gemini") {
       const resp = await fetch(`${baseUrl}/models?pageSize=200`, {
         headers: { "x-goog-api-key": apiKey },
@@ -1024,7 +1330,9 @@ export async function fetchLiveModelsDirect(
     return {
       supported: true,
       models: [],
-      error: "Could not reach provider API directly from browser (network or CORS restriction).",
+      error: customBaseUrl?.trim()
+        ? "Could not reach your Custom Relay URL from browser. Check that the relay is online and ALLOWED_ORIGIN matches this site's origin."
+        : "Could not reach provider API directly from browser (network or CORS restriction).",
     };
   } finally {
     cleanup();
@@ -1082,9 +1390,178 @@ export async function testProviderConnectionDirect(params: {
       modelGenerationTimeMs: null,
       generationTested: false,
       generationModel: null,
-      errorMessage:
-        "Blocked by provider CORS policy in browsers. Use OpenRouter fallback or configure your own custom relay URL.",
+      errorMessage: route.openRouterModelPrefix
+        ? "Blocked by provider CORS policy in browsers. Use OpenRouter fallback or configure your own custom relay URL."
+        : "Blocked by provider CORS policy in browsers. Configure your own personal Custom Relay URL on this key.",
     };
+  }
+
+  if (normalized === "cloudflare") {
+    const cfRoot = normalizeCloudflareBaseUrl(params.customBaseUrl?.trim() || route!.baseUrl);
+    if (!params.apiKey) {
+      const probeUrl = `${cfRoot}/user/tokens/verify`;
+      const started = performance.now();
+      const { controller, cleanup } = createLinkedSignal(14_000);
+      try {
+        const resp = await fetch(probeUrl, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        const elapsed = Math.max(1, Math.round(performance.now() - started));
+        return {
+          endpointUrl: probeUrl,
+          outcome: resp.status > 0 ? "connection_tested" : "connection_failed",
+          authenticated: false,
+          httpStatus: resp.status,
+          networkLatencyMs: elapsed,
+          apiResponseTimeMs: elapsed,
+          modelGenerationTimeMs: null,
+          generationTested: false,
+          generationModel: null,
+          errorMessage:
+            "Endpoint reachable from browser. Add a Cloudflare key (accountId:apiToken) to authenticate.",
+        };
+      } catch {
+        return {
+          endpointUrl: probeUrl,
+          outcome: "connection_failed",
+          authenticated: false,
+          httpStatus: null,
+          networkLatencyMs: null,
+          apiResponseTimeMs: null,
+          modelGenerationTimeMs: null,
+          generationTested: false,
+          generationModel: null,
+          errorMessage:
+            "Could not reach your Custom Relay URL from browser. Check that the relay is online and ALLOWED_ORIGIN matches this site's origin.",
+        };
+      } finally {
+        cleanup();
+      }
+    }
+
+    const cfCred = parseCloudflareCredential(params.apiKey);
+    if (!cfCred) {
+      return {
+        endpointUrl: `${cfRoot}/accounts/{accountId}/ai/models/search?per_page=1`,
+        outcome: "connection_failed",
+        authenticated: false,
+        httpStatus: 400,
+        networkLatencyMs: null,
+        apiResponseTimeMs: null,
+        modelGenerationTimeMs: null,
+        generationTested: false,
+        generationModel: null,
+        errorMessage:
+          "Invalid Cloudflare key format. Save your key as accountId:apiToken (both Cloudflare Account ID and API Token are required).",
+      };
+    }
+
+    let cfEndpoints = buildCloudflareEndpoints(cfRoot, cfCred.accountId);
+    const cfHeaders = {
+      Authorization: `Bearer ${cfCred.apiToken}`,
+      Accept: "application/json",
+    };
+
+    const started = performance.now();
+    const { controller, cleanup } = createLinkedSignal(14_000);
+    try {
+      let resp = await fetch(cfEndpoints.pingUrl, {
+        headers: cfHeaders,
+        signal: controller.signal,
+      });
+      if (resp.status === 404) {
+        const strippedBase = stripTrailingClientV4ForRelay(cfEndpoints.rootBase);
+        if (strippedBase) {
+          cfEndpoints = buildCloudflareEndpoints(strippedBase, cfCred.accountId);
+          resp = await fetch(cfEndpoints.pingUrl, {
+            headers: cfHeaders,
+            signal: controller.signal,
+          });
+        }
+      }
+      const elapsed = Math.max(1, Math.round(performance.now() - started));
+      const payload = (await resp.json().catch(() => null)) as { success?: boolean } | null;
+      const cfOk = resp.ok && payload?.success !== false;
+
+      if (cfOk) {
+        let genMs: number | null = null;
+        let genTested = false;
+        const targetModel = params.modelId?.trim() || route?.defaultTestModel || null;
+
+        if (params.includeGenerationTest && targetModel) {
+          const genStart = performance.now();
+          try {
+            await executeSingleAttempt({
+              providerId: "cloudflare",
+              wireFormat: "openai",
+              baseUrl: cfEndpoints.rootBase,
+              chatPath: route?.chatPath ?? "/ai/v1/chat/completions",
+              apiKey: params.apiKey,
+              model: targetModel,
+              messages: [{ role: "user", content: "Reply with OK" }],
+              stream: false,
+            });
+            genMs = Math.max(1, Math.round(performance.now() - genStart));
+            genTested = true;
+          } catch {
+            genMs = null;
+            genTested = false;
+          }
+        }
+
+        return {
+          endpointUrl: cfEndpoints.redactedPingUrl,
+          outcome: "auth_successful",
+          authenticated: true,
+          httpStatus: resp.status,
+          networkLatencyMs: elapsed,
+          apiResponseTimeMs: elapsed,
+          modelGenerationTimeMs: genMs,
+          generationTested: genTested,
+          generationModel: genTested ? targetModel : null,
+          errorMessage: null,
+        };
+      }
+
+      return {
+        endpointUrl: cfEndpoints.redactedPingUrl,
+        outcome: "connection_failed",
+        authenticated: false,
+        httpStatus: resp.status,
+        networkLatencyMs: elapsed,
+        apiResponseTimeMs: elapsed,
+        modelGenerationTimeMs: null,
+        generationTested: false,
+        generationModel: null,
+        errorMessage:
+          resp.status === 401 || resp.status === 403
+            ? "Cloudflare rejected the API token or it lacks Workers AI permissions for this Account ID."
+            : resp.status === 404
+              ? "Cloudflare endpoint not found (HTTP 404). Verify your Account ID and Custom Relay URL (avoid duplicate /client/v4 paths)."
+              : resp.status === 400
+                ? "Cloudflare rejected the request (HTTP 400). Verify your Account ID and API Token (accountId:apiToken)."
+                : resp.ok && payload?.success === false
+                  ? "Cloudflare API reported an unsuccessful response. Verify your Account ID and API Token."
+                  : `Provider returned HTTP ${resp.status}.`,
+      };
+    } catch {
+      return {
+        endpointUrl: cfEndpoints.redactedPingUrl,
+        outcome: "connection_failed",
+        authenticated: false,
+        httpStatus: null,
+        networkLatencyMs: null,
+        apiResponseTimeMs: null,
+        modelGenerationTimeMs: null,
+        generationTested: false,
+        generationModel: null,
+        errorMessage:
+          "Could not reach your Custom Relay URL from browser. Check that the relay is online and ALLOWED_ORIGIN matches this site's origin.",
+      };
+    } finally {
+      cleanup();
+    }
   }
 
   const baseUrl = cleanBaseUrl(params.customBaseUrl?.trim() || route!.baseUrl);
@@ -1197,7 +1674,9 @@ export async function testProviderConnectionDirect(params: {
       modelGenerationTimeMs: null,
       generationTested: false,
       generationModel: null,
-      errorMessage: "Could not reach endpoint directly from browser (network or CORS restriction).",
+      errorMessage: params.customBaseUrl?.trim()
+        ? "Could not reach your Custom Relay URL from browser. Check that the relay is online and ALLOWED_ORIGIN matches this site's origin."
+        : "Could not reach endpoint directly from browser (network or CORS restriction).",
     };
   } finally {
     cleanup();
