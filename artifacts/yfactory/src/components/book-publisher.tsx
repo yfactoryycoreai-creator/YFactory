@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -6,11 +6,14 @@ import {
   BookMarked,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   Eye,
   FileText,
   Globe,
   Layers,
+  Lightbulb,
   LoaderCircle,
   Palette,
   Plus,
@@ -18,8 +21,10 @@ import {
   Save,
   ShieldAlert,
   Sparkles,
+  Terminal,
   Trash2,
   Wand2,
+  XCircle,
 } from "lucide-react";
 import {
   BOOK_LANGUAGES,
@@ -43,6 +48,7 @@ import {
   PAGE_SIZE_SPECS,
   updateSavedBook,
   type BookChapter,
+  type BookComposeBatchProgress,
   type BookCoverStyle,
   type BookDirection,
   type BookFontSize,
@@ -61,8 +67,15 @@ import {
   resolveEditorialBookPages,
   type BookDraftInput,
 } from "@/lib/bookPdfEngine";
+import {
+  applyLiveStepEvent,
+  getStepStatusLabel,
+  summarizeExecutionSteps,
+  type ChatProgressStep,
+} from "@/lib/chatMessageUtils";
 import AppSelect from "@/components/app-select";
 import BookPageEditor from "@/components/book-page-editor";
+import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import { subscribeToStories, type StoryRecord } from "@/lib/stories";
 import "./book-publisher.css";
@@ -76,6 +89,13 @@ type BookPublisherProps = {
 };
 
 type EditorTab = "setup" | "chapters" | "design" | "studio" | "saved";
+
+function renderBookStepKindIcon(kind: ChatProgressStep["kind"], size = 15) {
+  if (kind === "file") return <FileText size={size} aria-hidden="true" />;
+  if (kind === "build") return <Terminal size={size} aria-hidden="true" />;
+  if (kind === "review") return <CheckCircle2 size={size} aria-hidden="true" />;
+  return <Lightbulb size={size} aria-hidden="true" />;
+}
 
 function formatStoryImageLabel(
   img: StoryAssetImage,
@@ -329,6 +349,11 @@ export default function BookPublisher({
 }: BookPublisherProps) {
   const isRtl = isRtlLanguage(locale);
   const isAr = locale.startsWith("ar");
+  const isFr = locale.toLowerCase().startsWith("fr");
+  const tr = useCallback(
+    (ar: string, fr: string, en: string) => (isAr ? ar : isFr ? fr : en),
+    [isAr, isFr],
+  );
   const ui = useMemo(() => getCopy(locale), [locale]);
 
   const [tab, setTab] = useState<EditorTab>("setup");
@@ -353,14 +378,26 @@ export default function BookPublisher({
   const [draft, setDraft] = useState<BookDraftInput>(() =>
     makeInitialDraft(locale, authorDefaultName),
   );
+  const draftRef = useRef<BookDraftInput>(draft);
+  draftRef.current = draft;
 
   const [saving, setSaving] = useState(false);
   const [exportProgress, setExportProgress] = useState<{
     cur: number;
     tot: number;
   } | null>(null);
+  const [bookSteps, setBookSteps] = useState<ChatProgressStep[]>([]);
+  const [bookSummaryOpen, setBookSummaryOpen] = useState(false);
+  const [expandedBookStep, setExpandedBookStep] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+
+  const emitBookStep = useCallback(
+    (event: Parameters<typeof applyLiveStepEvent>[1]) => {
+      setBookSteps((prev) => applyLiveStepEvent(prev, event));
+    },
+    [],
+  );
 
   useEffect(() => {
     const unsub = subscribeToStories(
@@ -427,6 +464,23 @@ export default function BookPublisher({
       setLoadingStory(true);
       setError("");
       setNotice("");
+      setBookSteps(
+        applyLiveStepEvent([], {
+          type: "start",
+          id: "analyze_story",
+          kind: "file",
+          label: tr(
+            "تحليل القصة والمشاهد المستوردة",
+            "Analyse de l'histoire et des scènes",
+            "Analyzing story & imported scenes",
+          ),
+          detail: tr(
+            "جارٍ تحميل نص القصة والصور الجاهزة من قصصي...",
+            "Chargement du script et des illustrations depuis Mes histoires...",
+            "Loading story script and existing images from My Stories...",
+          ),
+        }),
+      );
       try {
         const tok = await getIdToken();
         const assets = await fetchStoryBookAssets(tok, storyId);
@@ -438,7 +492,7 @@ export default function BookPublisher({
           `${assets.storyName} ${assets.script}`,
         );
         const langCode = detectedDir === "rtl" ? "ar" : "en";
-        const preset = getTemplatePreset(draft.design.template);
+        const preset = getTemplatePreset(draftRef.current.design.template);
         const chapters = buildChaptersFromStory(
           assets.storyName,
           assets.script,
@@ -447,47 +501,95 @@ export default function BookPublisher({
         );
         const firstImg = assets.images[0] ?? null;
 
+        emitBookStep({
+          type: "complete",
+          id: "analyze_story",
+          label: tr("تم تحليل القصة", "Histoire analysée", "Story analyzed"),
+          detail:
+            assets.images.length > 0
+              ? tr(
+                  `«${assets.storyName}» · ${chapters.length} فصول مبدئية · استيراد ${assets.images.length} صورة جاهزة من قصصي`,
+                  `« ${assets.storyName} » · ${chapters.length} chapitres initiaux · ${assets.images.length} illustrations existantes importées`,
+                  `"${assets.storyName}" · ${chapters.length} initial chapters · ${assets.images.length} existing images imported`,
+                )
+              : tr(
+                  `«${assets.storyName}» · ${chapters.length} فصول مبدئية`,
+                  `« ${assets.storyName} » · ${chapters.length} chapitres initiaux`,
+                  `"${assets.storyName}" · ${chapters.length} initial chapters`,
+                ),
+        });
+
+        emitBookStep({
+          type: "start",
+          id: "build_pages",
+          kind: "build",
+          label: tr("بناء صفحات الكتاب", "Mise en page du livre", "Building book pages"),
+          detail: tr(
+            "جارٍ توزيع الفصول والصور على الصفحات التحريرية...",
+            "Distribution des chapitres et illustrations sur les pages...",
+            "Laying out chapters and imported images into editorial pages...",
+          ),
+        });
+
+        const prevDraft = draftRef.current;
+        const nextBase: BookDraftInput = {
+          ...prevDraft,
+          storyId: assets.storyId,
+          storyName: assets.storyName,
+          bookLanguage: langCode,
+          title: assets.storyName,
+          coverImageUrl: firstImg?.url ?? null,
+          coverImageId: firstImg?.id ?? null,
+          copyrightText: defaultCopyrightFor(
+            detectedDir,
+            prevDraft.authorName || authorDefaultName,
+          ),
+          rightsNotice: defaultRightsNotice(detectedDir),
+          introTitle: detectedDir === "rtl" ? "مقدمة الكتاب" : "Introduction",
+          backCoverTitle:
+            detectedDir === "rtl" ? "عن هذا الكتاب" : "About This Book",
+          chapters,
+          design: {
+            ...prevDraft.design,
+            direction: detectedDir,
+            fontFamily:
+              detectedDir === "rtl" ? preset.fontRtl : preset.fontLtr,
+          },
+        };
+        const blueprint = buildEditorialBlueprint(nextBase);
+
         setActiveBookId(null);
-        setDraft((prev) => {
-          const nextBase: BookDraftInput = {
-            ...prev,
-            storyId: assets.storyId,
-            storyName: assets.storyName,
-            bookLanguage: langCode,
-            title: assets.storyName,
-            coverImageUrl: firstImg?.url ?? null,
-            coverImageId: firstImg?.id ?? null,
-            copyrightText: defaultCopyrightFor(
-              detectedDir,
-              prev.authorName || authorDefaultName,
-            ),
-            rightsNotice: defaultRightsNotice(detectedDir),
-            introTitle: detectedDir === "rtl" ? "مقدمة الكتاب" : "Introduction",
-            backCoverTitle:
-              detectedDir === "rtl" ? "عن هذا الكتاب" : "About This Book",
-            chapters,
-            design: {
-              ...prev.design,
-              direction: detectedDir,
-              fontFamily:
-                detectedDir === "rtl" ? preset.fontRtl : preset.fontLtr,
-            },
-          };
-          return {
-            ...nextBase,
-            editorialPages: buildEditorialBlueprint(nextBase),
-          };
+        setDraft({
+          ...nextBase,
+          editorialPages: blueprint,
+        });
+        emitBookStep({
+          type: "complete",
+          id: "build_pages",
+          label: tr("تم بناء صفحات الكتاب", "Pages du livre prêtes", "Book pages built"),
+          detail: tr(
+            `${blueprint.length} صفحة تحريرية جاهزة للمعاينة`,
+            `${blueprint.length} pages éditoriales prêtes`,
+            `${blueprint.length} editorial pages ready`,
+          ),
         });
         setNotice(ui.storyLoaded(assets.images.length));
       } catch (err) {
-        setError(
-          err instanceof Error && err.message ? err.message : "Could not load story assets.",
-        );
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not load story assets.";
+        emitBookStep({
+          type: "fail",
+          id: "analyze_story",
+          detail: msg,
+        });
+        setError(msg);
       } finally {
         setLoadingStory(false);
       }
     },
-    [getIdToken, draft.design.template, authorDefaultName, ui],
+    [getIdToken, authorDefaultName, ui, tr, emitBookStep],
   );
 
   useEffect(() => {
@@ -512,91 +614,192 @@ export default function BookPublisher({
     setError("");
     setNotice("");
 
+    const [provider, keyId, ...rest] = selectedModelKey.split("|");
+    const modelName = rest.join("|");
+    const modelSelection =
+      provider && keyId && modelName
+        ? { provider, keyId, modelName }
+        : undefined;
+
+    const scenesInput =
+      storyImages.length > 0
+        ? storyImages.map((img, i) => ({
+            imageId: img.id,
+            storyId: img.storyId,
+            url: img.url,
+            sceneNumber: img.sceneNumber || i + 1,
+            prompt: img.cleanSummary || img.prompt,
+            narration: img.narration,
+          }))
+        : draft.chapters.flatMap((ch, ci) =>
+            ch.images.map((im, ii) => ({
+              imageId: im.imageId,
+              storyId: im.storyId,
+              url: im.url,
+              sceneNumber: ci * 10 + ii + 1,
+              prompt: im.caption || ch.body.slice(0, 240),
+            })),
+          );
+
+    emitBookStep({
+      type: "start",
+      id: "compose_chapters",
+      kind: "think",
+      label: tr(
+        "تأليف الفصول بالذكاء الاصطناعي...",
+        "Rédaction des chapitres...",
+        "Composing chapters...",
+      ),
+      detail: modelName
+        ? tr(
+            `النموذج: ${modelName} · ${scenesInput.length} مشاهد (دفعات من 4 فصول)`,
+            `Modèle : ${modelName} · ${scenesInput.length} scènes (lots de 4 chapitres)`,
+            `Model: ${modelName} · ${scenesInput.length} scenes (batches of 4 chapters)`,
+          )
+        : tr(
+            `${scenesInput.length} مشاهد (دفعات من 4 فصول)`,
+            `${scenesInput.length} scènes (lots de 4 chapitres)`,
+            `${scenesInput.length} scenes (batches of 4 chapters)`,
+          ),
+    });
+
     try {
       const tok = await getIdToken();
-      const [provider, keyId, ...rest] = selectedModelKey.split("|");
-      const modelName = rest.join("|");
-      const modelSelection =
-        provider && keyId && modelName
-          ? { provider, keyId, modelName }
-          : undefined;
 
-      const scenesInput =
-        storyImages.length > 0
-          ? storyImages.map((img, i) => ({
-              imageId: img.id,
-              storyId: img.storyId,
-              url: img.url,
-              sceneNumber: img.sceneNumber || i + 1,
-              prompt: img.cleanSummary || img.prompt,
-              narration: img.narration,
-            }))
-          : draft.chapters.flatMap((ch, ci) =>
-              ch.images.map((im, ii) => ({
-                imageId: im.imageId,
-                storyId: im.storyId,
-                url: im.url,
-                sceneNumber: ci * 10 + ii + 1,
-                prompt: im.caption || ch.body.slice(0, 240),
-              })),
-            );
+      const onBatchProgress = (p: BookComposeBatchProgress) => {
+        if (p.phase === "batch_start") {
+          emitBookStep({
+            type: "update",
+            id: "compose_chapters",
+            status: "running",
+            label: tr(
+              `تأليف الفصول ${p.chapterStart}–${p.chapterEnd} من ${p.totalChapters} · الدفعة ${p.batchIndex}/${p.totalBatches}`,
+              `Chapitres ${p.chapterStart}–${p.chapterEnd}/${p.totalChapters} · Lot ${p.batchIndex}/${p.totalBatches}`,
+              `Composing chapters ${p.chapterStart}–${p.chapterEnd} of ${p.totalChapters} · Batch ${p.batchIndex}/${p.totalBatches}`,
+            ),
+            detail: tr(
+              `النموذج: ${p.modelName} · اكتمل ${p.completedChapters} من ${p.totalChapters} فصل حتى الآن`,
+              `Modèle : ${p.modelName} · ${p.completedChapters}/${p.totalChapters} chapitres reçus`,
+              `Model: ${p.modelName} · ${p.completedChapters} of ${p.totalChapters} chapters received so far`,
+            ),
+          });
+          return;
+        }
+        emitBookStep({
+          type: "update",
+          id: "compose_chapters",
+          status: "running",
+          label: tr(
+            `استُلمت الدفعة ${p.batchIndex}/${p.totalBatches} (${p.completedChapters}/${p.totalChapters} فصل)`,
+            `Lot ${p.batchIndex}/${p.totalBatches} reçu (${p.completedChapters}/${p.totalChapters} chapitres)`,
+            `Received batch ${p.batchIndex}/${p.totalBatches} (${p.completedChapters}/${p.totalChapters} chapters)`,
+          ),
+          detail: tr(
+            `النموذج: ${p.modelName} · اكتملت الفصول 1–${p.completedChapters} من ${p.totalChapters}`,
+            `Modèle : ${p.modelName} · Chapitres 1–${p.completedChapters}/${p.totalChapters} terminés`,
+            `Model: ${p.modelName} · Completed chapters 1–${p.completedChapters} of ${p.totalChapters}`,
+          ),
+        });
+      };
 
-      const composed = await composeBookNarrativeApi(tok, {
-        storyName: draft.storyName || draft.title,
-        script:
-          storyScript ||
-          draft.chapters
-            .map((c) => `${c.title}\n${c.body}`)
-            .join("\n\n")
-            .slice(0, 10_000),
-        characterTraits: storyTraits,
-        bookLanguage: draft.bookLanguage || (draft.design.direction === "rtl" ? "ar" : "en"),
-        narrativeTone: draft.narrativeTone || "literary",
-        authorName: draft.authorName || authorDefaultName,
-        preservePlot,
-        includeDialogue,
-        customInstructions: authorInstructions.trim() || undefined,
-        modelSelection,
-        scenes: scenesInput,
+      const composed = await composeBookNarrativeApi(
+        tok,
+        {
+          storyName: draft.storyName || draft.title,
+          script:
+            storyScript ||
+            draft.chapters
+              .map((c) => `${c.title}\n${c.body}`)
+              .join("\n\n")
+              .slice(0, 10_000),
+          characterTraits: storyTraits,
+          bookLanguage:
+            draft.bookLanguage || (draft.design.direction === "rtl" ? "ar" : "en"),
+          narrativeTone: draft.narrativeTone || "literary",
+          authorName: draft.authorName || authorDefaultName,
+          preservePlot,
+          includeDialogue,
+          customInstructions: authorInstructions.trim() || undefined,
+          modelSelection,
+          scenes: scenesInput,
+        },
+        onBatchProgress,
+      );
+
+      emitBookStep({
+        type: "complete",
+        id: "compose_chapters",
+        label: tr(
+          `تم تأليف ${composed.chapters.length} فصول`,
+          `${composed.chapters.length} chapitres rédigés`,
+          `Composed ${composed.chapters.length} chapters`,
+        ),
+        detail: tr(
+          `النموذج: ${composed.modelUsed.modelName} · اللغة: ${composed.bookLanguage.toUpperCase()}`,
+          `Modèle : ${composed.modelUsed.modelName} · Langue : ${composed.bookLanguage.toUpperCase()}`,
+          `Model: ${composed.modelUsed.modelName} · Language: ${composed.bookLanguage.toUpperCase()}`,
+        ),
       });
 
-      const preset = getTemplatePreset(draft.design.template);
+      emitBookStep({
+        type: "start",
+        id: "build_pages",
+        kind: "build",
+        label: tr("بناء صفحات الكتاب", "Mise en page du livre", "Building book pages"),
+        detail: tr(
+          "جارٍ توزيع الفصول المؤلفة والصور المستوردة على الصفحات...",
+          "Création de la mise en page éditoriale...",
+          "Generating editorial pages from composed chapters...",
+        ),
+      });
+
+      const prevDraft = draftRef.current;
+      const preset = getTemplatePreset(prevDraft.design.template);
       const nextDir = composed.direction;
 
-      let generatedPageCount = 0;
-      setDraft((prev) => {
-        const nextBase: BookDraftInput = {
-          ...prev,
-          bookLanguage: composed.bookLanguage,
-          title: composed.title || prev.title,
-          subtitle: composed.subtitle || prev.subtitle,
-          includeTitlePage: true,
-          includeIntro: Boolean(composed.introText.trim()),
-          introTitle: composed.introTitle || prev.introTitle,
-          introText: composed.introText || prev.introText,
-          includeToc: true,
-          includeBackCover: true,
-          backCoverTitle: composed.backCoverTitle || prev.backCoverTitle,
-          backCoverText: composed.backCoverText || prev.backCoverText,
-          copyrightText: defaultCopyrightFor(
-            nextDir,
-            prev.authorName || authorDefaultName,
-          ),
-          rightsNotice: defaultRightsNotice(nextDir),
-          chapters: composed.chapters,
-          design: {
-            ...prev.design,
-            direction: nextDir,
-            imageLayout: "editorial_auto",
-            fontFamily: nextDir === "rtl" ? preset.fontRtl : preset.fontLtr,
-          },
-        };
-        const blueprint = buildEditorialBlueprint(nextBase);
-        generatedPageCount = blueprint.length;
-        return {
-          ...nextBase,
-          editorialPages: blueprint,
-        };
+      const nextBase: BookDraftInput = {
+        ...prevDraft,
+        bookLanguage: composed.bookLanguage,
+        title: composed.title || prevDraft.title,
+        subtitle: composed.subtitle || prevDraft.subtitle,
+        includeTitlePage: true,
+        includeIntro: Boolean(composed.introText.trim()),
+        introTitle: composed.introTitle || prevDraft.introTitle,
+        introText: composed.introText || prevDraft.introText,
+        includeToc: true,
+        includeBackCover: true,
+        backCoverTitle: composed.backCoverTitle || prevDraft.backCoverTitle,
+        backCoverText: composed.backCoverText || prevDraft.backCoverText,
+        copyrightText: defaultCopyrightFor(
+          nextDir,
+          prevDraft.authorName || authorDefaultName,
+        ),
+        rightsNotice: defaultRightsNotice(nextDir),
+        chapters: composed.chapters,
+        design: {
+          ...prevDraft.design,
+          direction: nextDir,
+          imageLayout: "editorial_auto",
+          fontFamily: nextDir === "rtl" ? preset.fontRtl : preset.fontLtr,
+        },
+      };
+      const blueprint = buildEditorialBlueprint(nextBase);
+      const generatedPageCount = blueprint.length;
+
+      setDraft({
+        ...nextBase,
+        editorialPages: blueprint,
+      });
+
+      emitBookStep({
+        type: "complete",
+        id: "build_pages",
+        label: tr("تم بناء صفحات الكتاب", "Pages du livre prêtes", "Book pages built"),
+        detail: tr(
+          `${generatedPageCount} صفحة تحريرية جاهزة للمعاينة والتصدير`,
+          `${generatedPageCount} pages éditoriales prêtes`,
+          `${generatedPageCount} editorial pages ready for preview & export`,
+        ),
       });
 
       setNotice(
@@ -608,27 +811,46 @@ export default function BookPublisher({
       );
       setTab("studio");
     } catch (err) {
-      setError(
+      const msg =
         err instanceof BookApiError
           ? err.message
           : isAr
             ? "تعذّر تأليف السرد بالذكاء الاصطناعي. تحقق من نموذجك في مركز المزودين."
-            : "AI narrative composition failed. Check your active model in Provider Center.",
-      );
+            : "AI narrative composition failed. Check your active model in Provider Center.";
+      emitBookStep({
+        type: "fail",
+        id: "compose_chapters",
+        detail: msg,
+      });
+      setError(msg);
     } finally {
       setComposingAi(false);
     }
   };
 
   const handleRebuildEditorialPages = useCallback(() => {
-    let count = 0;
-    setDraft((prev) => {
-      const blueprint = buildEditorialBlueprint(prev);
-      count = blueprint.length;
-      return { ...prev, editorialPages: blueprint };
+    const prevDraft = draftRef.current;
+    emitBookStep({
+      type: "start",
+      id: "build_pages",
+      kind: "build",
+      label: tr("إعادة بناء صفحات الكتاب", "Reconstruction des pages", "Rebuilding book pages"),
+    });
+    const blueprint = buildEditorialBlueprint(prevDraft);
+    const count = blueprint.length;
+    setDraft((prev) => ({ ...prev, editorialPages: blueprint }));
+    emitBookStep({
+      type: "complete",
+      id: "build_pages",
+      label: tr("تم بناء صفحات الكتاب", "Pages du livre prêtes", "Book pages built"),
+      detail: tr(
+        `${count} صفحة تحريرية متزامنة`,
+        `${count} pages éditoriales synchronisées`,
+        `${count} editorial pages synced`,
+      ),
     });
     setNotice(ui.syncedPagesOk(count));
-  }, [ui]);
+  }, [ui, tr, emitBookStep]);
 
   const applyTemplate = (tplId: BookTemplateId) => {
     const p = getTemplatePreset(tplId);
@@ -651,6 +873,13 @@ export default function BookPublisher({
     setSaving(true);
     setError("");
     setNotice("");
+    emitBookStep({
+      type: "start",
+      id: "save_book",
+      kind: "file",
+      label: tr("حفظ الكتاب...", "Enregistrement du livre...", "Saving book..."),
+      detail: draft.title || tr("كتاب بدون عنوان", "Livre sans titre", "Untitled book"),
+    });
     try {
       const tok = await getIdToken();
       const payload: BookDraftInput = {
@@ -668,12 +897,28 @@ export default function BookPublisher({
         saved,
         ...prev.filter((b) => b.id !== saved.id),
       ]);
+      const savedPageCount = payload.editorialPages?.length ?? 0;
+      emitBookStep({
+        type: "complete",
+        id: "save_book",
+        label: tr("تم حفظ الكتاب", "Livre enregistré", "Book saved"),
+        detail: tr(
+          `«${saved.title}» · ${saved.chapters.length} فصول · ${savedPageCount} صفحة`,
+          `« ${saved.title} » · ${saved.chapters.length} chapitres · ${savedPageCount} pages`,
+          `"${saved.title}" · ${saved.chapters.length} chapters · ${savedPageCount} pages`,
+        ),
+      });
       setNotice(ui.savedOk);
       return saved.id;
     } catch (err) {
-      setError(
-        err instanceof BookApiError ? err.message : "Could not save book.",
-      );
+      const msg =
+        err instanceof BookApiError ? err.message : "Could not save book.";
+      emitBookStep({
+        type: "fail",
+        id: "save_book",
+        detail: msg,
+      });
+      setError(msg);
       return null;
     } finally {
       setSaving(false);
@@ -684,14 +929,46 @@ export default function BookPublisher({
     if (exportProgress) return;
     setError("");
     setNotice("");
+    const total = resolveEditorialBookPages(draft).length;
+    emitBookStep({
+      type: "start",
+      id: "export_pdf",
+      kind: "build",
+      label: ui.exportingPdf(1, total),
+      detail: tr(
+        `جارٍ تجهيز وتصدير ${total} صفحة بصيغة PDF...`,
+        `Préparation de l'export PDF (${total} pages)...`,
+        `Preparing PDF export (${total} pages)...`,
+      ),
+    });
     try {
       const tok = await getIdToken();
-      const total = resolveEditorialBookPages(draft).length;
       setExportProgress({ cur: 1, tot: total });
-      const res = await exportDirectBookPdf(draft, tok, (cur, tot) =>
-        setExportProgress({ cur, tot }),
-      );
+      const res = await exportDirectBookPdf(draft, tok, (cur, tot) => {
+        setExportProgress({ cur, tot });
+        emitBookStep({
+          type: "update",
+          id: "export_pdf",
+          status: "running",
+          label: ui.exportingPdf(cur, tot),
+          detail: tr(
+            `تصيير الصفحة ${cur} من ${tot}`,
+            `Rendu de la page ${cur} sur ${tot}`,
+            `Rendering page ${cur} of ${tot}`,
+          ),
+        });
+      });
       const mb = (res.sizeBytes / (1024 * 1024)).toFixed(2);
+      emitBookStep({
+        type: "complete",
+        id: "export_pdf",
+        label: tr("تم تصدير ملف PDF", "PDF exporté", "PDF exported"),
+        detail: tr(
+          `${res.fileName} · ${res.pageCount} صفحة · ${mb} MB`,
+          `${res.fileName} · ${res.pageCount} pages · ${mb} Mo`,
+          `${res.fileName} · ${res.pageCount} pages · ${mb} MB`,
+        ),
+      });
       setNotice(ui.exportedOk(res.pageCount, mb));
       if (activeBookId) {
         const updated = await markBookExported(tok, activeBookId, res.pageCount).catch(
@@ -704,9 +981,14 @@ export default function BookPublisher({
         }
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Direct PDF export failed.",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Direct PDF export failed.";
+      emitBookStep({
+        type: "fail",
+        id: "export_pdf",
+        detail: msg,
+      });
+      setError(msg);
     } finally {
       setExportProgress(null);
     }
@@ -728,6 +1010,9 @@ export default function BookPublisher({
   };
 
   const handleOpenSavedBook = async (book: SavedBookProject) => {
+    setBookSteps([]);
+    setBookSummaryOpen(false);
+    setExpandedBookStep({});
     setActiveBookId(book.id);
     setDraft({
       storyId: book.storyId,
@@ -811,6 +1096,16 @@ export default function BookPublisher({
     [draft],
   );
 
+  const isBookWorking =
+    loadingStory || composingAi || saving || Boolean(exportProgress);
+  const bookSummary = useMemo(
+    () =>
+      summarizeExecutionSteps(bookSteps, locale, {
+        isActive: isBookWorking,
+      }),
+    [bookSteps, locale, isBookWorking],
+  );
+
   return (
     <section
       className="bp-root"
@@ -837,6 +1132,9 @@ export default function BookPublisher({
               onClick={() => {
                 setActiveBookId(null);
                 setDraft(makeInitialDraft(locale, authorDefaultName));
+                setBookSteps([]);
+                setBookSummaryOpen(false);
+                setExpandedBookStep({});
                 setNotice("");
                 setError("");
                 setTab("setup");
@@ -917,6 +1215,61 @@ export default function BookPublisher({
           ))}
         </nav>
       </header>
+
+      {bookSummary && (
+        <div className="bp-live-steps-bar">
+          <button
+            type="button"
+            className={`yf-kimi-step-trigger is-${bookSummary.status}`}
+            onClick={() => {
+              setExpandedBookStep({});
+              setBookSummaryOpen(true);
+            }}
+            data-testid="book-progress-steps"
+          >
+            <span className="yf-kimi-step-left">
+              {bookSummary.status === "running" ? (
+                <>
+                  <span className="yf-kimi-step-kind" aria-hidden="true">
+                    {renderBookStepKindIcon(bookSummary.activeStep?.kind, 14)}
+                  </span>
+                  <span
+                    className="yf-kimi-step-text"
+                    key={`${bookSummary.activeStep?.id ?? "run"}:${bookSummary.headline}`}
+                  >
+                    {bookSummary.headline}
+                  </span>
+                  <LoaderCircle
+                    size={14}
+                    className="loading-spinner yf-kimi-step-spinner"
+                    aria-hidden="true"
+                  />
+                </>
+              ) : (
+                <>
+                  {bookSummary.status === "failed" ? (
+                    <XCircle size={15} className="is-fail" aria-hidden="true" />
+                  ) : bookSummary.status === "cancelled" ? (
+                    <AlertCircle
+                      size={15}
+                      className="is-cancel"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <CheckCircle2 size={15} className="is-ok" aria-hidden="true" />
+                  )}
+                  <span className="yf-kimi-step-text">{bookSummary.headline}</span>
+                </>
+              )}
+            </span>
+            <ChevronRight
+              size={15}
+              className="yf-kimi-step-arrow"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div className="bp-notice-ok" role="status">
@@ -1837,6 +2190,83 @@ export default function BookPublisher({
           )}
         </div>
       )}
+
+      <DraggableBottomSheet
+        open={bookSummaryOpen && bookSummary !== null}
+        title={tr("تفاصيل التنفيذ", "Étapes d'exécution", "Execution steps")}
+        subtitle={bookSummary?.headline}
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        initialHeight="tall"
+        testId="book-summary-sheet"
+        onClose={() => setBookSummaryOpen(false)}
+      >
+        {bookSummary && (
+          <div className="yf-kimi-summary-timeline">
+            {bookSummary.steps.map((step, index) => {
+              const isOpen = Boolean(expandedBookStep[step.id]);
+              const statusLabel = getStepStatusLabel(step.status, locale);
+              const stepDetail =
+                step.detail ??
+                tr(
+                  `الخطوة ${index + 1} · الحالة: ${statusLabel}`,
+                  `Étape ${index + 1} · Statut : ${statusLabel}`,
+                  `Step ${index + 1} · Status: ${statusLabel}`,
+                );
+              return (
+                <div
+                  key={step.id}
+                  className={`yf-kimi-timeline-row is-${step.status}`}
+                >
+                  <button
+                    type="button"
+                    className="yf-kimi-timeline-head"
+                    aria-expanded={isOpen}
+                    onClick={() =>
+                      setExpandedBookStep((prev) => ({
+                        ...prev,
+                        [step.id]: !prev[step.id],
+                      }))
+                    }
+                  >
+                    <span className="yf-kimi-timeline-icon" aria-hidden="true">
+                      {step.status === "running" ? (
+                        <LoaderCircle
+                          size={16}
+                          className="loading-spinner"
+                          aria-hidden="true"
+                        />
+                      ) : step.status === "failed" ? (
+                        <XCircle size={16} aria-hidden="true" />
+                      ) : step.status === "cancelled" ? (
+                        <AlertCircle size={16} aria-hidden="true" />
+                      ) : (
+                        renderBookStepKindIcon(step.kind, 16)
+                      )}
+                    </span>
+                    <span className="yf-kimi-timeline-label" dir="auto">
+                      {step.label}
+                    </span>
+                    <span className={`yf-kimi-timeline-badge is-${step.status}`}>
+                      {statusLabel}
+                    </span>
+                    <ChevronDown
+                      size={15}
+                      className={`yf-kimi-timeline-chevron${isOpen ? " is-open" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {isOpen && (
+                    <div className="yf-kimi-timeline-detail" dir="auto">
+                      {stepDetail}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </DraggableBottomSheet>
     </section>
   );
 }
