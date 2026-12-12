@@ -268,3 +268,94 @@ test('formatCompletedStepsHeadline and getStepStatusLabel localize en, ar, and f
   assert.equal(getStepStatusLabel('cancelled', 'ar'), 'ملغى');
   assert.equal(getStepStatusLabel('pending', 'en'), 'Pending');
 });
+
+test('chat real execution timeline handles stream -> file creation -> save, save failure, and mid-stream cancel', () => {
+  // 1) Story with TXT file creation + successful save
+  let steps = applyLiveStepEvent([], {
+    type: 'start',
+    id: 'stream',
+    kind: 'think',
+    label: 'Connecting to model...',
+    detail: 'Model: gemini-2.5-pro',
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: 'update',
+    id: 'stream',
+    label: 'Generating response',
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: 'complete',
+    id: 'stream',
+    label: 'Generated response',
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: 'start',
+    id: 'create_files',
+    kind: 'build',
+    label: 'Creating & saving file',
+    detail: 'story (TXT)',
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: 'complete',
+    id: 'create_files',
+    label: 'File created',
+    detail: 'story.txt (1.2 KB) · Saved to cloud storage',
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: 'start',
+    id: 'save',
+    kind: 'file',
+    label: 'Saving conversation',
+  });
+  const savedSteps = applyLiveStepEvent(steps, {
+    type: 'complete',
+    id: 'save',
+    label: 'Conversation saved',
+  });
+
+  const okSummary = summarizeExecutionSteps(savedSteps, 'en', { isActive: false });
+  assert.equal(okSummary?.status, 'completed');
+  assert.equal(okSummary?.totalCount, 3);
+  assert.equal(okSummary?.headline, 'Completed 3 steps');
+
+  // 2) Failed cloud save marks only save step as failed
+  const failedSaveSteps = applyLiveStepEvent(steps, {
+    type: 'fail',
+    id: 'save',
+    label: 'Could not save conversation',
+    detail: 'Reply is visible locally, but cloud sync failed',
+  });
+  const failSaveSummary = summarizeExecutionSteps(failedSaveSteps, 'en', { isActive: false });
+  assert.equal(failSaveSummary?.status, 'failed');
+  assert.equal(failedSaveSteps.find((s) => s.id === 'save')?.status, 'failed');
+  assert.equal(failedSaveSteps.find((s) => s.id === 'create_files')?.status, 'completed');
+
+  // 3) Mid-stream cancel followed by saving partial text still surfaces cancelled status
+  let cancelled = applyLiveStepEvent([], {
+    type: 'start',
+    id: 'stream',
+    kind: 'think',
+    label: 'Generating response',
+  });
+  cancelled = applyLiveStepEvent(cancelled, {
+    type: 'cancel',
+    detail: 'Stopped by user',
+  });
+  cancelled = applyLiveStepEvent(cancelled, {
+    type: 'start',
+    id: 'save',
+    kind: 'file',
+    label: 'Saving conversation',
+  });
+  cancelled = applyLiveStepEvent(cancelled, {
+    type: 'complete',
+    id: 'save',
+    label: 'Conversation saved',
+  });
+  const cancelSummary = summarizeExecutionSteps(cancelled, 'ar', {
+    isActive: false,
+    stopped: true,
+  });
+  assert.equal(cancelSummary?.status, 'cancelled');
+  assert.equal(cancelSummary?.headline, 'تم إيقاف التنفيذ');
+});

@@ -127,7 +127,6 @@ import {
   extractAgentCommand,
   extractAiFileCreationRequests,
   readChatAutoNavigate,
-  userAskedForFileCreation,
   type ChatAgentCommand,
   type ChatAgentMode,
   type ChatAgentRunResult,
@@ -159,11 +158,12 @@ import {
   type StoredGeneratedImageRef,
 } from "@/lib/chatApi";
 import {
-  buildChatProgressSteps,
+  applyLiveStepEvent,
   extractRealSourcesFromText,
+  getStepStatusLabel,
   isSafeExternalUrl,
   stripStreamingActionBlocks,
-  type ChatProgressStage,
+  summarizeExecutionSteps,
   type ChatProgressStep,
 } from "@/lib/chatMessageUtils";
 import {
@@ -451,6 +451,15 @@ function attachmentErrLabel(code: string | undefined, ui: ChatUiStrings, isAr = 
   return ui.attReadErr;
 }
 
+function renderStepKindIcon(kind: ChatProgressStep["kind"], size = 15) {
+  if (kind === "file") return <FileText size={size} aria-hidden="true" />;
+  if (kind === "tool") return <Wrench size={size} aria-hidden="true" />;
+  if (kind === "search") return <Search size={size} aria-hidden="true" />;
+  if (kind === "build") return <Terminal size={size} aria-hidden="true" />;
+  if (kind === "review") return <CheckCircle2 size={size} aria-hidden="true" />;
+  return <Lightbulb size={size} aria-hidden="true" />;
+}
+
 export default function ChatScreen({
   onBack,
   getIdToken,
@@ -657,6 +666,8 @@ export default function ChatScreen({
   const toastRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeConvId;
+  const convSessionRef = useRef(0);
+  const activeRunIdRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -695,6 +706,8 @@ export default function ChatScreen({
   }, []);
 
   useEffect(() => () => {
+    convSessionRef.current += 1;
+    activeRunIdRef.current = null;
     abortRef.current?.abort();
     stopVoiceRef.current?.();
     attCtrlRef.current.forEach((ctrl) => ctrl.abort());
@@ -727,7 +740,14 @@ export default function ChatScreen({
       tokOverride?: string,
     ) => {
       if (!getIdToken && !tokOverride) return;
+      convSessionRef.current += 1;
+      const openSession = convSessionRef.current;
+      activeRunIdRef.current = null;
       abortRef.current?.abort();
+      setSending(false);
+      setStreamId(null);
+      setSummarySheet(null);
+      setExpandedSummaryStep({});
       setSwitching(true);
       setMenu(null);
       setEditId(null);
@@ -736,7 +756,9 @@ export default function ChatScreen({
       try {
         const auth = tokOverride ?? (await getIdToken!());
         const d = await getChatConversation(auth, convId);
+        if (convSessionRef.current !== openSession) return;
         setActiveConvId(d.id);
+        activeIdRef.current = d.id;
         setConvTitle(d.title);
         setConvPinned(d.pinned);
         setConvProject(d.projectName);
@@ -776,9 +798,13 @@ export default function ChatScreen({
           }
         });
       } catch {
-        showToast(ui.saveErr);
+        if (convSessionRef.current === openSession) {
+          showToast(ui.saveErr);
+        }
       } finally {
-        setSwitching(false);
+        if (convSessionRef.current === openSession) {
+          setSwitching(false);
+        }
       }
     },
     [getIdToken, showToast, ui.saveErr],
@@ -853,12 +879,20 @@ export default function ChatScreen({
     async (
       nextMsgs: ChatMessage[],
       modelOver?: ChatModelOption | null,
-    ): Promise<string | null> => {
-      if (!getIdToken) return activeIdRef.current;
+      opts?: {
+        targetConvId?: string | null;
+        adoptCreated?: boolean;
+      },
+    ): Promise<{ id: string | null; ok: boolean }> => {
+      const cid =
+        opts && "targetConvId" in opts
+          ? opts.targetConvId ?? null
+          : activeIdRef.current;
+      const adoptCreated = opts?.adoptCreated ?? true;
+      if (!getIdToken) return { id: cid, ok: false };
       const m = modelOver ?? selModel ?? null;
       try {
         const tok = await getIdToken();
-        const cid = activeIdRef.current;
         if (!cid) {
           const firstU = nextMsgs.find((x) => x.role === "user");
           const title = firstU
@@ -871,20 +905,22 @@ export default function ChatScreen({
             modelName: m?.modelName ?? null,
             messages: toStored(nextMsgs),
           });
-          setActiveConvId(created.id);
-          activeIdRef.current = created.id;
-          setConvTitle(created.title);
-          setConvPinned(created.pinned);
-          setConvProject(created.projectName);
-          try {
-            window.localStorage.setItem(CONV_STORE_KEY, created.id);
-          } catch {
-            // ignore
+          if (adoptCreated) {
+            setActiveConvId(created.id);
+            activeIdRef.current = created.id;
+            setConvTitle(created.title);
+            setConvPinned(created.pinned);
+            setConvProject(created.projectName);
+            try {
+              window.localStorage.setItem(CONV_STORE_KEY, created.id);
+            } catch {
+              // ignore
+            }
           }
           setConvs((prev) =>
             sortConvs([created, ...prev.filter((x) => x.id !== created.id)]),
           );
-          return created.id;
+          return { id: created.id, ok: true };
         }
         const upd = await updateChatConversation(tok, cid, {
           modelProvider: m?.provider ?? null,
@@ -895,9 +931,9 @@ export default function ChatScreen({
         setConvs((prev) =>
           sortConvs([upd, ...prev.filter((x) => x.id !== upd.id)]),
         );
-        return upd.id;
+        return { id: upd.id, ok: true };
       } catch {
-        return activeIdRef.current;
+        return { id: cid, ok: false };
       }
     },
     [getIdToken, selModel, ui.untitled],
@@ -1175,7 +1211,13 @@ export default function ChatScreen({
     }
   };
   const startNewChat = () => {
+    convSessionRef.current += 1;
+    activeRunIdRef.current = null;
     abortRef.current?.abort();
+    setSending(false);
+    setStreamId(null);
+    setSummarySheet(null);
+    setExpandedSummaryStep({});
     stopVoiceRef.current?.();
     setListening(false);
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -1672,54 +1714,59 @@ ${candidate}` : candidate));
       return;
     }
 
-    const lastUserText =
-      [...hist].reverse().find((m) => m.role === "user")?.text ?? "";
+    const lastUserMsg = [...hist].reverse().find((m) => m.role === "user");
+    const lastUserText = lastUserMsg?.text ?? "";
+    const attNames = (lastUserMsg?.attachments ?? []).map((a) => a.name);
 
     const aid = makeMsgId();
     const ats = Date.now();
     const ctrl = new AbortController();
+    const sessionAtStart = convSessionRef.current;
+    const pinnedConvId = activeIdRef.current;
+    const isStillActiveSession = () => convSessionRef.current === sessionAtStart;
     abortRef.current = ctrl;
+    activeRunIdRef.current = aid;
     autoScrollRef.current = true;
     setFailCode("");
     setCustomErr("");
     setSending(true);
     setStreamId(aid);
 
-    const lastUserMsg = [...hist].reverse().find((m) => m.role === "user");
-    const attNames = (lastUserMsg?.attachments ?? []).map((a) => a.name);
-    const hasTaskAttachments = Boolean(
-      (imgs && imgs.length > 0) || fileSuffix || attachedStory || attNames.length > 0,
-    );
-    const requestedFileByPrompt = userAskedForFileCreation(lastUserText);
-    const showSteps =
-      hasTaskAttachments || modeAtSend !== "chat" || requestedFileByPrompt;
-    let currentStage: ChatProgressStage = hasTaskAttachments
-      ? "analyzing"
-      : "understanding";
+    const isAr = locale.toLowerCase().startsWith("ar");
+    const isFr = locale.toLowerCase().startsWith("fr");
+    const tr = (ar: string, fr: string, en: string) => (isAr ? ar : isFr ? fr : en);
+    const modelLabel = selModel.modelName;
+    const modelDetailBase =
+      attNames.length > 0
+        ? tr(
+            `النموذج: ${modelLabel} · المرفقات: ${attNames.slice(0, 3).join("، ")}`,
+            `Modèle : ${modelLabel} · Pièces jointes : ${attNames.slice(0, 3).join(", ")}`,
+            `Model: ${modelLabel} · Attachments: ${attNames.slice(0, 3).join(", ")}`,
+          )
+        : tr(`النموذج: ${modelLabel}`, `Modèle : ${modelLabel}`, `Model: ${modelLabel}`);
 
-    const stepsFor = (
-      stage: ChatProgressStage,
-      opts?: {
-        failed?: boolean;
-        cancelled?: boolean;
-        willCreateFile?: boolean;
-        createdFileNames?: string[];
-      },
-    ) =>
-      showSteps || opts?.willCreateFile
-        ? buildChatProgressSteps({
-            locale,
-            hasAttachments: hasTaskAttachments,
-            isAgentTask: modeAtSend !== "chat",
-            willCreateFile: opts?.willCreateFile ?? requestedFileByPrompt,
-            stage,
-            failed: opts?.failed,
-            cancelled: opts?.cancelled,
-            attachmentNames: attNames,
-            createdFileNames: opts?.createdFileNames,
-            modelName: selModel.modelName,
-          })
-        : undefined;
+    let liveSteps: ChatProgressStep[] = applyLiveStepEvent([], {
+      type: "start",
+      id: "stream",
+      kind: "think",
+      label: tr("الاتصال بالنموذج...", "Connexion au modèle...", "Connecting to model..."),
+      detail: modelDetailBase,
+    });
+
+    const commitLiveSteps = (
+      event: Parameters<typeof applyLiveStepEvent>[1],
+      syncUi = true,
+    ) => {
+      const nextSteps = applyLiveStepEvent(liveSteps, event);
+      if (nextSteps === liveSteps) return;
+      liveSteps = nextSteps;
+      if (syncUi && isStillActiveSession()) {
+        const stepsSnap = liveSteps;
+        setMessages((cur) =>
+          cur.map((m) => (m.id === aid ? { ...m, progressSteps: stepsSnap } : m)),
+        );
+      }
+    };
 
     setMessages([
       ...hist,
@@ -1727,25 +1774,24 @@ ${candidate}` : candidate));
         id: aid,
         role: "assistant",
         text: "",
-        modelName: selModel.modelName,
+        modelName: modelLabel,
         feedback: null,
-        progressSteps: stepsFor(currentStage),
+        progressSteps: liveSteps,
         createdAt: ats,
       },
     ]);
 
     let acc = "";
+    let hasReceivedDelta = false;
+    let sawFileBlock = false;
     let finalMsgs: ChatMessage[] = hist;
+    let hasAssistantInFinal = false;
     let parsedCmd: ChatAgentCommand | null = null;
+
     try {
       const tok = await getIdToken();
-      if (showSteps) {
-        currentStage = modeAtSend !== "chat" ? "executing" : "generating";
-        const nextSteps = stepsFor(currentStage);
-        setMessages((cur) =>
-          cur.map((m) => (m.id === aid ? { ...m, progressSteps: nextSteps } : m)),
-        );
-      }
+      if (ctrl.signal.aborted) throw new ChatStreamAbortedError();
+
       await streamChatCompletion(
         tok,
         {
@@ -1758,32 +1804,64 @@ ${candidate}` : candidate));
           signal: ctrl.signal,
           onDelta: (chunk) => {
             acc += chunk;
-            const hasFileBlockNow = /```yfactory-file\b/i.test(acc);
             const visibleSnap = stripStreamingActionBlocks(acc);
-            if (hasFileBlockNow) {
-              currentStage = "building_files";
-            } else if (currentStage !== "generating") {
-              currentStage = "generating";
+
+            if (!hasReceivedDelta) {
+              hasReceivedDelta = true;
+              liveSteps = applyLiveStepEvent(liveSteps, {
+                type: "update",
+                id: "stream",
+                label: tr("توليد الرد", "Génération de la réponse", "Generating response"),
+                detail: tr(
+                  `${modelDetailBase} · استقبال البث المباشر`,
+                  `${modelDetailBase} · Diffusion en direct`,
+                  `${modelDetailBase} · Streaming response`,
+                ),
+              });
             }
-            const nextSteps = stepsFor(currentStage, {
-              willCreateFile: requestedFileByPrompt || hasFileBlockNow,
-            });
-            setMessages((cur) =>
-              cur.map((m) =>
-                m.id === aid
-                  ? {
-                      ...m,
-                      text: visibleSnap,
-                      ...(nextSteps ? { progressSteps: nextSteps } : {}),
-                    }
-                  : m,
-              ),
-            );
+
+            if (!sawFileBlock && /```yfactory-file\b/i.test(acc)) {
+              sawFileBlock = true;
+              liveSteps = applyLiveStepEvent(liveSteps, {
+                type: "complete",
+                id: "stream",
+                label: tr("تم توليد الرد", "Réponse générée", "Generated response"),
+                detail: modelDetailBase,
+              });
+              liveSteps = applyLiveStepEvent(liveSteps, {
+                type: "start",
+                id: "create_files",
+                kind: "build",
+                label: tr("تجهيز محتوى الملف", "Préparation du fichier", "Preparing file content"),
+                detail: tr(
+                  "جارٍ استقبال بيانات الملف من البث المباشر",
+                  "Réception des données du fichier depuis le flux",
+                  "Receiving file payload from stream",
+                ),
+              });
+            }
+
+            if (isStillActiveSession()) {
+              const stepsSnap = liveSteps;
+              setMessages((cur) =>
+                cur.map((m) =>
+                  m.id === aid ? { ...m, text: visibleSnap, progressSteps: stepsSnap } : m,
+                ),
+              );
+            }
           },
         },
       );
+
+      commitLiveSteps({
+        type: "complete",
+        id: "stream",
+        label: tr("تم توليد الرد", "Réponse générée", "Generated response"),
+        detail: modelDetailBase,
+      });
+
       const mcpParsed = extractMcpCallFromText(acc);
-      if (mcpParsed.call) {
+      if (mcpParsed.call && isStillActiveSession()) {
         setPendingChatMcp(mcpParsed.call);
       }
       const fileExtracted = extractAiFileCreationRequests(mcpParsed.cleanText);
@@ -1795,115 +1873,304 @@ ${candidate}` : candidate));
       );
       parsedCmd = extracted.command;
 
-      // Build REAL dedicated files requested by the AI (separate from chat conversation text)
+      // Build REAL dedicated files requested by the AI (single pass, no duplicates)
       const builtFileRefs: StoredGeneratedFileRef[] = [];
+      const failedFileTitles: string[] = [];
+      let fileCreationCancelled = false;
+
       if (fileExtracted.files.length > 0) {
-        currentStage = "building_files";
-        const buildingSteps = stepsFor("building_files", { willCreateFile: true });
-        setMessages((cur) =>
-          cur.map((m) =>
-            m.id === aid
-              ? {
-                  ...m,
-                  text: extracted.cleanText,
-                  ...(buildingSteps ? { progressSteps: buildingSteps } : {}),
-                }
-              : m,
-          ),
-        );
-        for (const spec of fileExtracted.files) {
+        const totalFiles = fileExtracted.files.length;
+        for (let i = 0; i < totalFiles; i += 1) {
+          if (ctrl.signal.aborted || !isStillActiveSession()) {
+            fileCreationCancelled = true;
+            break;
+          }
+          const spec = fileExtracted.files[i]!;
+          const buildingLabel =
+            totalFiles > 1
+              ? tr(
+                  `إنشاء وحفظ الملفات (${i + 1}/${totalFiles})`,
+                  `Création des fichiers (${i + 1}/${totalFiles})`,
+                  `Creating & saving files (${i + 1}/${totalFiles})`,
+                )
+              : tr(
+                  "إنشاء وحفظ الملف",
+                  "Création et enregistrement du fichier",
+                  "Creating & saving file",
+                );
+
+          liveSteps = applyLiveStepEvent(liveSteps, {
+            type: "start",
+            id: "create_files",
+            kind: "build",
+            label: buildingLabel,
+            detail: `${spec.title} (${spec.format.toUpperCase()})`,
+          });
+          if (isStillActiveSession()) {
+            const stepsSnap = liveSteps;
+            setMessages((cur) =>
+              cur.map((m) =>
+                m.id === aid ? { ...m, text: extracted.cleanText, progressSteps: stepsSnap } : m,
+              ),
+            );
+          }
+
           try {
             const built = await createAndPersistChatFile({
               title: spec.title,
               content: spec.content,
               format: spec.format,
-              conversationId: activeIdRef.current,
+              conversationId: pinnedConvId,
               getIdToken,
             });
-            setGenFileCache((prev) => ({
-              ...prev,
-              [built.meta.id]: { file: built.file, localUrl: built.localUrl },
-            }));
+            if (isStillActiveSession()) {
+              setGenFileCache((prev) => ({
+                ...prev,
+                [built.meta.id]: { file: built.file, localUrl: built.localUrl },
+              }));
+            }
             builtFileRefs.push(built.meta);
           } catch {
-            // Continue with any remaining files cleanly
+            failedFileTitles.push(`${spec.title}.${spec.format}`);
+          }
+
+          if (ctrl.signal.aborted || !isStillActiveSession()) {
+            if (i + 1 < totalFiles) fileCreationCancelled = true;
+            break;
           }
         }
+
+        if (fileCreationCancelled) {
+          commitLiveSteps({
+            type: "cancel",
+            id: "create_files",
+            detail: tr(
+              "تم إيقاف إنشاء الملفات قبل الاكتمال",
+              "Création de fichiers arrêtée avant la fin",
+              "File creation stopped before completion",
+            ),
+          });
+        } else if (builtFileRefs.length > 0 && failedFileTitles.length === 0) {
+          const namesSummary = builtFileRefs
+            .map((f) => `${f.name} (${formatFileSize(f.sizeBytes)})`)
+            .join(isAr ? "، " : ", ");
+          const storageNote = builtFileRefs.every((f) => Boolean(f.url))
+            ? tr("محفوظ في التخزين السحابي", "Enregistré dans le cloud", "Saved to cloud storage")
+            : tr(
+                "جاهز للتنزيل والمعاينة محلياً",
+                "Prêt localement pour téléchargement",
+                "Ready locally for download",
+              );
+          commitLiveSteps({
+            type: "complete",
+            id: "create_files",
+            label:
+              builtFileRefs.length === 1
+                ? tr("تم إنشاء الملف", "Fichier créé", "File created")
+                : tr(
+                    `تم إنشاء ${builtFileRefs.length} ملفات`,
+                    `${builtFileRefs.length} fichiers créés`,
+                    `Created ${builtFileRefs.length} files`,
+                  ),
+            detail: `${namesSummary} · ${storageNote}`,
+          });
+        } else if (builtFileRefs.length === 0 && failedFileTitles.length > 0) {
+          commitLiveSteps({
+            type: "fail",
+            id: "create_files",
+            detail: tr(
+              `تعذّر إنشاء الملف: ${failedFileTitles.join("، ")}`,
+              `Échec de création : ${failedFileTitles.join(", ")}`,
+              `Could not create: ${failedFileTitles.join(", ")}`,
+            ),
+          });
+        } else if (builtFileRefs.length > 0) {
+          commitLiveSteps({
+            type: "complete",
+            id: "create_files",
+            label: tr(
+              `تم إنشاء ${builtFileRefs.length} من ${totalFiles} ملفات`,
+              `${builtFileRefs.length}/${totalFiles} fichiers créés`,
+              `Created ${builtFileRefs.length} of ${totalFiles} files`,
+            ),
+            detail: tr(
+              `نجح: ${builtFileRefs.map((f) => f.name).join("، ")} · تعذّر: ${failedFileTitles.join("، ")}`,
+              `Créés : ${builtFileRefs.map((f) => f.name).join(", ")} · Échecs : ${failedFileTitles.join(", ")}`,
+              `Created: ${builtFileRefs.map((f) => f.name).join(", ")} · Failed: ${failedFileTitles.join(", ")}`,
+            ),
+          });
+        }
+      } else if (sawFileBlock) {
+        commitLiveSteps({
+          type: "fail",
+          id: "create_files",
+          detail: tr(
+            "تعذّر قراءة بيانات الملف من الرد",
+            "Impossible de lire les données du fichier",
+            "Could not parse file block from response",
+          ),
+        });
       }
 
       const finalVisibleText =
         extracted.cleanText.trim() ||
         (builtFileRefs.length > 0
-          ? locale.startsWith("ar")
-            ? `تم إنشاء ${builtFileRefs.length === 1 ? "الملف المطلوب" : `${builtFileRefs.length} ملفات`} بنجاح. يمكنك المعاينة أو التنزيل مباشرةً أدناه.`
-            : `Created ${builtFileRefs.length} file(s) as requested. You can preview or download below.`
+          ? tr(
+              `تم إنشاء ${builtFileRefs.length === 1 ? "الملف المطلوب" : `${builtFileRefs.length} ملفات`} بنجاح. يمكنك المعاينة أو التنزيل مباشرةً أدناه.`,
+              `${builtFileRefs.length} fichier(s) créé(s) avec succès. Vous pouvez prévisualiser ou télécharger ci-dessous.`,
+              `Created ${builtFileRefs.length} file(s) as requested. You can preview or download below.`,
+            )
           : "");
 
       const realSources = extractRealSourcesFromText(finalVisibleText);
-      const doneSteps = stepsFor(parsedCmd ? "executing" : "done", {
-        willCreateFile: requestedFileByPrompt || builtFileRefs.length > 0,
-        createdFileNames: builtFileRefs.map((f) => f.name),
-      });
+      if (fileCreationCancelled) parsedCmd = null;
       finalMsgs = [
         ...hist,
         {
           id: aid,
           role: "assistant",
           text: finalVisibleText,
-          modelName: selModel.modelName,
+          modelName: modelLabel,
           ...(realSources.length > 0 ? { sources: realSources } : {}),
           ...(builtFileRefs.length > 0 ? { generatedFiles: builtFileRefs } : {}),
-          ...(doneSteps ? { progressSteps: doneSteps } : {}),
+          progressSteps: liveSteps,
+          ...(fileCreationCancelled ? { stopped: true } : {}),
           ...(parsedCmd
-            ? {
-                agentAction: {
-                  command: parsedCmd,
-                  status: "running" as const,
-                },
-              }
+            ? { agentAction: { command: parsedCmd, status: "running" as const } }
             : {}),
           feedback: null,
           createdAt: ats,
         },
       ];
-      setMessages(finalMsgs);
+      hasAssistantInFinal = true;
+      if (isStillActiveSession()) setMessages(finalMsgs);
     } catch (err) {
       const aborted =
         err instanceof ChatStreamAbortedError || ctrl.signal.aborted;
-      const stoppedSteps = stepsFor(currentStage, {
-        cancelled: aborted,
-        failed: !aborted,
+      const code: ChatFailureCode =
+        err instanceof ChatApiError ? err.code : "timeout";
+      const failDetail = aborted
+        ? tr("أوقف المستخدم التوليد", "Génération arrêtée par l'utilisateur", "Stopped by user")
+        : t(`chat:${code}`);
+
+      liveSteps = applyLiveStepEvent(liveSteps, {
+        type: aborted ? "cancel" : "fail",
+        detail: failDetail,
       });
-      if (acc.trim()) {
-        const partialSources = extractRealSourcesFromText(acc);
+
+      const cleanPartial = stripStreamingActionBlocks(acc);
+      const partialText = cleanPartial || acc.trim();
+
+      if (partialText) {
+        const partialSources = extractRealSourcesFromText(partialText);
         finalMsgs = [
           ...hist,
           {
             id: aid,
             role: "assistant",
-            text: acc,
-            modelName: selModel.modelName,
+            text: partialText,
+            modelName: modelLabel,
             feedback: null,
             ...(partialSources.length > 0 ? { sources: partialSources } : {}),
-            ...(stoppedSteps ? { progressSteps: stoppedSteps } : {}),
+            progressSteps: liveSteps,
             ...(aborted ? { stopped: true } : {}),
             createdAt: ats,
           },
         ];
-        setMessages(finalMsgs);
+        hasAssistantInFinal = true;
+        if (isStillActiveSession()) setMessages(finalMsgs);
       } else {
         finalMsgs = hist;
-        setMessages(hist);
+        hasAssistantInFinal = false;
+        if (isStillActiveSession()) {
+          setMessages([
+            ...hist,
+            {
+              id: aid,
+              role: "assistant",
+              text: "",
+              modelName: modelLabel,
+              feedback: null,
+              progressSteps: liveSteps,
+              ...(aborted ? { stopped: true } : {}),
+              createdAt: ats,
+            },
+          ]);
+        }
       }
-      if (!aborted) {
-        setFailCode(err instanceof ChatApiError ? err.code : "timeout");
-      }
+
+      if (!aborted && isStillActiveSession()) setFailCode(code);
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
-      setSending(false);
-      setStreamId(null);
-      await persistMsgs(finalMsgs, selModel);
-      if (parsedCmd) {
+
+      if (hasAssistantInFinal) {
+        const savingSteps = applyLiveStepEvent(liveSteps, {
+          type: "start",
+          id: "save",
+          kind: "file",
+          label: tr("حفظ المحادثة", "Enregistrement de la conversation", "Saving conversation"),
+          detail: tr(
+            "جارٍ حفظ الرد في سجل المحادثات",
+            "Synchronisation de la réponse dans l'historique",
+            "Syncing response to conversation history",
+          ),
+        });
+        if (isStillActiveSession()) {
+          setMessages((cur) =>
+            cur.map((m) => (m.id === aid ? { ...m, progressSteps: savingSteps } : m)),
+          );
+        }
+
+        const persistedSteps = applyLiveStepEvent(savingSteps, {
+          type: "complete",
+          id: "save",
+          label: tr("تم حفظ المحادثة", "Conversation enregistrée", "Conversation saved"),
+          detail: tr(
+            "تمت المزامنة مع سجل المحادثات",
+            "Synchronisée avec l'historique",
+            "Synced to conversation history",
+          ),
+        });
+        const msgsToPersist = finalMsgs.map((m) =>
+          m.id === aid ? { ...m, progressSteps: persistedSteps } : m,
+        );
+        const saveRes = await persistMsgs(msgsToPersist, selModel, {
+          targetConvId: pinnedConvId,
+          adoptCreated: isStillActiveSession(),
+        });
+        const settledSteps = saveRes.ok
+          ? persistedSteps
+          : applyLiveStepEvent(savingSteps, {
+              type: "fail",
+              id: "save",
+              label: tr(
+                "تعذّر حفظ المحادثة",
+                "Échec de l'enregistrement",
+                "Could not save conversation",
+              ),
+              detail: tr(
+                "الرد متاح محلياً لكن تعذّرت المزامنة السحابية",
+                "Réponse visible localement, mais synchronisation échouée",
+                "Reply is visible locally, but cloud sync failed",
+              ),
+            });
+        finalMsgs = finalMsgs.map((m) =>
+          m.id === aid ? { ...m, progressSteps: settledSteps } : m,
+        );
+        if (isStillActiveSession()) setMessages(finalMsgs);
+      } else if (finalMsgs.length > 0 && (pinnedConvId || isStillActiveSession())) {
+        await persistMsgs(finalMsgs, selModel, {
+          targetConvId: pinnedConvId,
+          adoptCreated: isStillActiveSession(),
+        });
+      }
+
+      if (activeRunIdRef.current === aid) {
+        activeRunIdRef.current = null;
+        setSending(false);
+        setStreamId(null);
+      }
+      if (parsedCmd && isStillActiveSession()) {
         await executeAgentCommand(aid, parsedCmd, finalMsgs);
       }
     }
@@ -3060,59 +3327,90 @@ ${res.contentText.slice(0, 4500)}`,
                         </span>
                       </div>
                       <div className="chat-assistant-body chat-msg-bubble">
-                        {msg.progressSteps && msg.progressSteps.length > 0 && (() => {
-                          const steps = msg.progressSteps;
-                          const runningStep = steps.find((s) => s.status === "running");
-                          const hasFail = steps.some((s) => s.status === "failed");
-                          const hasCancel = steps.some((s) => s.status === "cancelled");
-                          const summaryLine = runningStep
-                            ? runningStep.label
-                            : hasFail
-                              ? isArChat
-                                ? "تعذّر إكمال إحدى الخطوات"
-                                : "A step encountered an issue"
-                              : hasCancel
-                                ? isArChat
-                                  ? "تم إيقاف التنفيذ"
-                                  : "Task stopped"
-                                : isArChat
-                                  ? `اكتمل التنفيذ (${steps.length} خطوات) · عرض الملخص`
-                                  : isFrChat
-                                    ? `Terminé (${steps.length} étapes) · Voir le résumé`
-                                    : `Completed (${steps.length} steps) · View summary`;
+                        {(() => {
+                          const summary = summarizeExecutionSteps(
+                            msg.progressSteps,
+                            locale,
+                            {
+                              isActive: isStr,
+                              stopped: msg.stopped,
+                            },
+                          );
+                          if (!summary) return null;
                           return (
                             <button
                               type="button"
-                              className="yf-kimi-step-trigger"
+                              className={`yf-kimi-step-trigger is-${summary.status}`}
                               onClick={() => {
                                 setExpandedSummaryStep({});
                                 setSummarySheet({
                                   messageId: msg.id,
                                   title: isArChat
-                                    ? "ملخص الخطوات"
+                                    ? "تفاصيل التنفيذ"
                                     : isFrChat
-                                      ? "Résumé"
-                                      : "Summary",
-                                  steps,
+                                      ? "Étapes d'exécution"
+                                      : "Execution steps",
+                                  steps: summary.steps,
                                 });
                               }}
                               data-testid="chat-progress-steps"
                             >
                               <span className="yf-kimi-step-left">
-                                {runningStep ? (
-                                  <span className="yf-thinking-dots" aria-hidden="true">
-                                    <span />
-                                    <span />
-                                    <span />
-                                  </span>
-                                ) : hasFail ? (
-                                  <XCircle size={15} className="is-fail" aria-hidden="true" />
+                                {summary.status === "running" ? (
+                                  <>
+                                    <span
+                                      className="yf-kimi-step-kind"
+                                      aria-hidden="true"
+                                    >
+                                      {renderStepKindIcon(
+                                        summary.activeStep?.kind,
+                                        14,
+                                      )}
+                                    </span>
+                                    <span
+                                      className="yf-kimi-step-text"
+                                      key={`${summary.activeStep?.id ?? "run"}:${summary.headline}`}
+                                    >
+                                      {summary.headline}
+                                    </span>
+                                    <LoaderCircle
+                                      size={14}
+                                      className="loading-spinner yf-kimi-step-spinner"
+                                      aria-hidden="true"
+                                    />
+                                  </>
                                 ) : (
-                                  <CheckCircle2 size={15} className="is-ok" aria-hidden="true" />
+                                  <>
+                                    {summary.status === "failed" ? (
+                                      <XCircle
+                                        size={15}
+                                        className="is-fail"
+                                        aria-hidden="true"
+                                      />
+                                    ) : summary.status === "cancelled" ? (
+                                      <AlertCircle
+                                        size={15}
+                                        className="is-cancel"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <CheckCircle2
+                                        size={15}
+                                        className="is-ok"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="yf-kimi-step-text">
+                                      {summary.headline}
+                                    </span>
+                                  </>
                                 )}
-                                <span className="yf-kimi-step-text">{summaryLine}</span>
                               </span>
-                              <ChevronRight size={15} className="yf-kimi-step-arrow" aria-hidden="true" />
+                              <ChevronRight
+                                size={15}
+                                className="yf-kimi-step-arrow"
+                                aria-hidden="true"
+                              />
                             </button>
                           );
                         })()}
@@ -3189,7 +3487,12 @@ ${res.contentText.slice(0, 4500)}`,
                                 onCopyLink={() => showToast(ui.copied)}
                               />
                             )}
-                            {isStr && msg.text.trim().length > 0 && (
+                            {isStr &&
+                              msg.text.trim().length > 0 &&
+                              !msg.progressSteps?.some(
+                                (s) =>
+                                  s.id === "stream" && s.status !== "running",
+                              ) && (
                               <div className="yf-writing-status" role="status">
                                 <span className="yf-thinking-dots" aria-hidden="true">
                                   <span />
@@ -4600,93 +4903,110 @@ ${res.contentText.slice(0, 4500)}`,
       )}
 
       {/* Kimi/Claude-Style Execution Summary Draggable Bottom Sheet */}
-      <DraggableBottomSheet
-        open={summarySheet !== null}
-        title={summarySheet?.title ?? (isArChat ? "ملخص الخطوات" : "Summary")}
-        dir={isRtl ? "rtl" : "ltr"}
-        locale={locale}
-        initialHeight="tall"
-        testId="chat-summary-sheet"
-        onClose={() => setSummarySheet(null)}
-      >
-        {summarySheet && (
-          <div className="yf-kimi-summary-timeline">
-            {summarySheet.steps.map((step) => {
-              const isOpen = Boolean(expandedSummaryStep[step.id]);
-              const stepIcon =
-                step.kind === "file" ? (
-                  <FileText size={16} aria-hidden="true" />
-                ) : step.kind === "tool" ? (
-                  <Wrench size={16} aria-hidden="true" />
-                ) : step.kind === "search" ? (
-                  <Search size={16} aria-hidden="true" />
-                ) : step.kind === "build" ? (
-                  <Terminal size={16} aria-hidden="true" />
-                ) : step.kind === "review" ? (
-                  <CheckCircle2 size={16} aria-hidden="true" />
-                ) : (
-                  <Lightbulb size={16} aria-hidden="true" />
-                );
-              const statusLabel =
-                step.status === "running"
-                  ? isArChat
-                    ? "قيد التنفيذ"
-                    : "Running"
-                  : step.status === "completed"
-                    ? isArChat
-                      ? "اكتمل"
-                      : "Done"
-                    : step.status === "failed"
-                      ? isArChat
-                        ? "تعذّر"
-                        : "Failed"
-                      : step.status === "cancelled"
-                        ? isArChat
-                          ? "ملغى"
-                          : "Cancelled"
-                        : isArChat
-                          ? "بانتظار"
-                          : "Pending";
-              return (
-                <div
-                  key={step.id}
-                  className={`yf-kimi-timeline-row is-${step.status}`}
-                >
-                  <button
-                    type="button"
-                    className="yf-kimi-timeline-head"
-                    aria-expanded={isOpen}
-                    onClick={() =>
-                      setExpandedSummaryStep((prev) => ({
-                        ...prev,
-                        [step.id]: !prev[step.id],
-                      }))
-                    }
-                  >
-                    <span className="yf-kimi-timeline-icon">{stepIcon}</span>
-                    <span className="yf-kimi-timeline-label">{step.label}</span>
-                    <span className={`yf-kimi-timeline-badge is-${step.status}`}>
-                      {statusLabel}
-                    </span>
-                    {step.detail && (
-                      <ChevronDown
-                        size={14}
-                        className={isOpen ? "is-open" : ""}
-                        aria-hidden="true"
-                      />
-                    )}
-                  </button>
-                  {isOpen && step.detail && (
-                    <div className="yf-kimi-timeline-detail" dir="auto">
-                      {step.detail}
+      {(() => {
+        const liveSummaryMsg = summarySheet
+          ? messages.find((m) => m.id === summarySheet.messageId)
+          : undefined;
+        const liveSummary = summarySheet
+          ? summarizeExecutionSteps(
+              liveSummaryMsg?.progressSteps ?? summarySheet.steps,
+              locale,
+              {
+                isActive: Boolean(
+                  liveSummaryMsg && sending && streamId === liveSummaryMsg.id,
+                ),
+                stopped: liveSummaryMsg?.stopped,
+              },
+            )
+          : null;
+        return (
+          <DraggableBottomSheet
+            open={summarySheet !== null}
+            title={
+              summarySheet?.title ??
+              (isArChat
+                ? "تفاصيل التنفيذ"
+                : isFrChat
+                  ? "Étapes d'exécution"
+                  : "Execution steps")
+            }
+            subtitle={liveSummary?.headline}
+            dir={isRtl ? "rtl" : "ltr"}
+            locale={locale}
+            initialHeight="tall"
+            testId="chat-summary-sheet"
+            onClose={() => setSummarySheet(null)}
+          >
+            {liveSummary && (
+              <div className="yf-kimi-summary-timeline">
+                {liveSummary.steps.map((step, index) => {
+                  const isOpen = Boolean(expandedSummaryStep[step.id]);
+                  const statusLabel = getStepStatusLabel(step.status, locale);
+                  const stepDetail =
+                    step.detail ??
+                    (isArChat
+                      ? `الخطوة ${index + 1} · الحالة: ${statusLabel}`
+                      : isFrChat
+                        ? `Étape ${index + 1} · Statut : ${statusLabel}`
+                        : `Step ${index + 1} · Status: ${statusLabel}`);
+                  return (
+                    <div
+                      key={step.id}
+                      className={`yf-kimi-timeline-row is-${step.status}`}
+                    >
+                      <button
+                        type="button"
+                        className="yf-kimi-timeline-head"
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setExpandedSummaryStep((prev) => ({
+                            ...prev,
+                            [step.id]: !prev[step.id],
+                          }))
+                        }
+                      >
+                        <span className="yf-kimi-timeline-icon" aria-hidden="true">
+                          {step.status === "running" ? (
+                            <LoaderCircle
+                              size={16}
+                              className="loading-spinner"
+                              aria-hidden="true"
+                            />
+                          ) : step.status === "failed" ? (
+                            <XCircle size={16} aria-hidden="true" />
+                          ) : step.status === "cancelled" ? (
+                            <AlertCircle size={16} aria-hidden="true" />
+                          ) : (
+                            renderStepKindIcon(step.kind, 16)
+                          )}
+                        </span>
+                        <span className="yf-kimi-timeline-label" dir="auto">
+                          {step.label}
+                        </span>
+                        <span
+                          className={`yf-kimi-timeline-badge is-${step.status}`}
+                        >
+                          {statusLabel}
+                        </span>
+                        <ChevronDown
+                          size={15}
+                          className={`yf-kimi-timeline-chevron${isOpen ? " is-open" : ""}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                      {isOpen && (
+                        <div className="yf-kimi-timeline-detail" dir="auto">
+                          {stepDetail}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </DraggableBottomSheet>
+                  );
+                })}
+              </div>
+            )}
+          </DraggableBottomSheet>
+        );
+      })()}
 
       {/* Kimi-Style "All Files / كل الملفات" Draggable Bottom Sheet */}
       <DraggableBottomSheet
