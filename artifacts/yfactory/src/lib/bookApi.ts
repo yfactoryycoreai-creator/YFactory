@@ -231,6 +231,19 @@ export type ComposeBookNarrativeResponse = {
   };
 };
 
+export const BOOK_COMPOSE_BATCH_SIZE = 4;
+
+export type BookComposeBatchProgress = {
+  phase: "batch_start" | "batch_complete";
+  batchIndex: number;
+  totalBatches: number;
+  chapterStart: number;
+  chapterEnd: number;
+  completedChapters: number;
+  totalChapters: number;
+  modelName: string;
+};
+
 export type BookLanguageOption = {
   code: string;
   labelEn: string;
@@ -1086,6 +1099,7 @@ function groupScenesIntoChaptersBrowser(
 export async function composeBookNarrativeApi(
   idToken: string,
   payload: ComposeBookNarrativeRequest,
+  onBatchProgress?: (progress: BookComposeBatchProgress) => void,
 ): Promise<ComposeBookNarrativeResponse> {
   const models = await loadChatModels(idToken);
   const chosen =
@@ -1141,11 +1155,27 @@ export async function composeBookNarrativeApi(
   ].join("\n");
 
   const composedChapters: BookChapter[] = [];
-  const BATCH_SIZE = 4;
+  const BATCH_SIZE = BOOK_COMPOSE_BATCH_SIZE;
+  const totalBatches = Math.max(1, Math.ceil(groups.length / BATCH_SIZE));
 
   for (let startIdx = 0; startIdx < groups.length; startIdx += BATCH_SIZE) {
     const slice = groups.slice(startIdx, startIdx + BATCH_SIZE);
+    const batchIndex = Math.floor(startIdx / BATCH_SIZE) + 1;
+    const chapterStart = startIdx + 1;
+    const chapterEnd = startIdx + slice.length;
     const isFirstBatch = startIdx === 0;
+
+    onBatchProgress?.({
+      phase: "batch_start",
+      batchIndex,
+      totalBatches,
+      chapterStart,
+      chapterEnd,
+      completedChapters: composedChapters.length,
+      totalChapters,
+      modelName: chosen.modelName,
+    });
+
     const prevSummary =
       composedChapters.length > 0
         ? `Previous chapter ended with: "${composedChapters[composedChapters.length - 1]!.title}" — ${composedChapters[composedChapters.length - 1]!.body.slice(-300)}`
@@ -1274,6 +1304,17 @@ export async function composeBookNarrativeApi(
           caption: captionMap.get(sc.imageId) ?? sc.narration ?? "",
         })),
       });
+    });
+
+    onBatchProgress?.({
+      phase: "batch_complete",
+      batchIndex,
+      totalBatches,
+      chapterStart,
+      chapterEnd,
+      completedChapters: composedChapters.length,
+      totalChapters,
+      modelName: chosen.modelName,
     });
   }
 

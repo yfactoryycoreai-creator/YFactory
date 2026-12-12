@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BOOK_COMPOSE_BATCH_SIZE,
   buildChaptersFromStory,
   buildEditorialBlueprint,
   defaultRightsNotice,
   getTemplatePreset,
+  type BookComposeBatchProgress,
   type StoryAssetImage,
 } from "./bookApi";
+import {
+  MAX_LIVE_EXECUTION_STEPS,
+  applyLiveStepEvent,
+  summarizeExecutionSteps,
+  type ChatProgressStep,
+} from "./chatMessageUtils";
 import {
   buildMultiPagePdfBinary,
   encodePdfUnicodeString,
@@ -196,4 +204,139 @@ test("PDF binary packager encodes Arabic UTF-16BE title and produces valid PDF 1
   assert.ok(text.includes("/Count 2"));
   assert.ok(text.includes(encodedTitle.slice(0, 12)));
   assert.ok(text.trimEnd().endsWith("%%EOF"));
+});
+
+test("Book Publisher live execution timeline tracks 4-chapter batches, 5 real steps (<=6), and zero image generation step", () => {
+  assert.equal(BOOK_COMPOSE_BATCH_SIZE, 4);
+
+  let steps: ChatProgressStep[] = [];
+  steps = applyLiveStepEvent(steps, {
+    type: "start",
+    id: "analyze_story",
+    kind: "file",
+    label: "Analyzing story & imported scenes",
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: "complete",
+    id: "analyze_story",
+    label: "Story analyzed",
+    detail: '"Ninja" · 10 initial chapters · 25 existing images imported',
+  });
+
+  // Composition across 3 batches of 4 chapters (10 chapters total)
+  steps = applyLiveStepEvent(steps, {
+    type: "start",
+    id: "compose_chapters",
+    kind: "think",
+    label: "Composing chapters...",
+  });
+  const totalChapters = 10;
+  const totalBatches = Math.ceil(totalChapters / BOOK_COMPOSE_BATCH_SIZE);
+  assert.equal(totalBatches, 3);
+
+  let completedChapters = 0;
+  for (let start = 0; start < totalChapters; start += BOOK_COMPOSE_BATCH_SIZE) {
+    const batchIndex = Math.floor(start / BOOK_COMPOSE_BATCH_SIZE) + 1;
+    const chapterEnd = Math.min(totalChapters, start + BOOK_COMPOSE_BATCH_SIZE);
+    const beforeBatch: BookComposeBatchProgress = {
+      phase: "batch_start",
+      batchIndex,
+      totalBatches,
+      chapterStart: start + 1,
+      chapterEnd,
+      completedChapters,
+      totalChapters,
+      modelName: "gemini-2.5-pro",
+    };
+    assert.equal(beforeBatch.completedChapters, start);
+    steps = applyLiveStepEvent(steps, {
+      type: "update",
+      id: "compose_chapters",
+      status: "running",
+      label: `Composing chapters ${beforeBatch.chapterStart}–${beforeBatch.chapterEnd} of ${totalChapters} · Batch ${batchIndex}/${totalBatches}`,
+      detail: `Model: ${beforeBatch.modelName} · ${beforeBatch.completedChapters} of ${totalChapters} chapters received so far`,
+    });
+
+    completedChapters = chapterEnd;
+    const afterBatch: BookComposeBatchProgress = {
+      phase: "batch_complete",
+      batchIndex,
+      totalBatches,
+      chapterStart: start + 1,
+      chapterEnd,
+      completedChapters,
+      totalChapters,
+      modelName: "gemini-2.5-pro",
+    };
+    assert.equal(afterBatch.completedChapters, chapterEnd);
+    steps = applyLiveStepEvent(steps, {
+      type: "update",
+      id: "compose_chapters",
+      status: "running",
+      label: `Received batch ${batchIndex}/${totalBatches} (${afterBatch.completedChapters}/${totalChapters} chapters)`,
+    });
+  }
+  steps = applyLiveStepEvent(steps, {
+    type: "complete",
+    id: "compose_chapters",
+    label: "Composed 10 chapters",
+  });
+
+  steps = applyLiveStepEvent(steps, {
+    type: "start",
+    id: "build_pages",
+    kind: "build",
+    label: "Building book pages",
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: "complete",
+    id: "build_pages",
+    label: "Book pages built",
+    detail: "28 editorial pages ready",
+  });
+
+  steps = applyLiveStepEvent(steps, {
+    type: "start",
+    id: "save_book",
+    kind: "file",
+    label: "Saving book...",
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: "complete",
+    id: "save_book",
+    label: "Book saved",
+  });
+
+  steps = applyLiveStepEvent(steps, {
+    type: "start",
+    id: "export_pdf",
+    kind: "build",
+    label: "Exporting PDF 1/28...",
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: "update",
+    id: "export_pdf",
+    status: "running",
+    label: "Exporting PDF 28/28...",
+  });
+  steps = applyLiveStepEvent(steps, {
+    type: "complete",
+    id: "export_pdf",
+    label: "PDF exported",
+    detail: "ninja.pdf · 28 pages · 3.40 MB",
+  });
+
+  assert.equal(steps.length, 5);
+  assert.ok(steps.length <= MAX_LIVE_EXECUTION_STEPS);
+  assert.equal(
+    steps.some((s) => /generate_image|image_gen/i.test(s.id)),
+    false,
+  );
+
+  const summaryEn = summarizeExecutionSteps(steps, "en", { isActive: false });
+  assert.equal(summaryEn?.status, "completed");
+  assert.equal(summaryEn?.headline, "Completed 5 steps");
+
+  const summaryAr = summarizeExecutionSteps(steps, "ar", { isActive: false });
+  assert.equal(summaryAr?.headline, "اكتملت 5 خطوات");
 });

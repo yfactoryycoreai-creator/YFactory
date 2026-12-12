@@ -5,8 +5,20 @@
   flex-direction: column;
   gap: 14px;
   width: 100%;
+  min-width: 0;
   padding-bottom: 28px;
   color: var(--app-text);
+}
+
+.bp-live-steps-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bp-live-steps-bar .yf-kimi-step-trigger {
+  margin-block-end: 0;
 }
 
 .bp-header,

@@ -3994,28 +3994,56 @@
 
 /* DraggableBottomSheet styles live exclusively in theme.css */
 
-/* Claude/Kimi Single-Line Step Summary Trigger above Reply */
+/* Claude/Kimi Single-Line Live Execution Step Trigger above Reply */
 .yf-kimi-step-trigger {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 40px;
   max-width: 100%;
-  margin-bottom: 10px;
-  padding: 6px 11px;
-  border: 1px solid var(--chat-line);
+  min-width: 0;
+  margin-block-end: 10px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border: 1px solid var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)));
   border-radius: 12px;
-  background: color-mix(in srgb, var(--chat-raised) 65%, transparent);
-  color: var(--chat-muted);
-  font-size: 12.5px;
+  background: color-mix(
+    in srgb,
+    var(--chat-raised, var(--app-raised, #242428)) 68%,
+    transparent
+  );
+  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
+  font-size: 13px;
   font-weight: 560;
   cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease;
+  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
 }
 
 .yf-kimi-step-trigger:hover {
-  border-color: color-mix(in srgb, var(--chat-amber) 45%, var(--chat-line));
-  color: var(--chat-text);
+  border-color: color-mix(
+    in srgb,
+    var(--chat-amber, var(--app-accent, #f0b24a)) 45%,
+    var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)))
+  );
+  color: var(--chat-text, var(--app-text, #f2f2f4));
+}
+
+.yf-kimi-step-trigger.is-running {
+  border-color: color-mix(
+    in srgb,
+    var(--chat-amber, var(--app-accent, #f0b24a)) 36%,
+    var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)))
+  );
+  color: var(--chat-text, var(--app-text, #f2f2f4));
+}
+
+.yf-kimi-step-trigger.is-failed {
+  border-color: rgba(248, 113, 113, 0.36);
+}
+
+.yf-kimi-step-trigger.is-cancelled {
+  border-color: rgba(148, 163, 184, 0.32);
 }
 
 .yf-kimi-step-left {
@@ -4023,19 +4051,40 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.yf-kimi-step-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--chat-amber, var(--app-accent, #f0b24a));
+  flex: none;
+}
+
+.yf-kimi-step-spinner {
+  color: var(--chat-amber, var(--app-accent, #f0b24a));
+  flex: none;
+  opacity: 0.9;
 }
 
 .yf-kimi-step-left .is-ok {
-  color: #34d399;
+  color: #10b981;
   flex: none;
 }
 
 .yf-kimi-step-left .is-fail {
-  color: #f87171;
+  color: #ef4444;
+  flex: none;
+}
+
+.yf-kimi-step-left .is-cancel {
+  color: #94a3b8;
   flex: none;
 }
 
 .yf-kimi-step-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4043,25 +4092,76 @@
 
 .yf-kimi-step-arrow {
   flex: none;
-  opacity: 0.7;
+  opacity: 0.72;
 }
 
 [dir="rtl"] .yf-kimi-step-arrow {
   transform: rotate(180deg);
 }
 
-/* Kimi-Style Summary Timeline inside DraggableBottomSheet */
+@keyframes yf-step-fade {
+  from {
+    opacity: 0.35;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .yf-kimi-step-trigger.is-running .yf-kimi-step-text,
+  .yf-kimi-timeline-detail {
+    animation: yf-step-fade 180ms ease;
+  }
+
+  .yf-kimi-timeline-chevron {
+    transition: transform 180ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yf-kimi-step-spinner {
+    animation: none;
+  }
+}
+
+/* Kimi/Claude-Style Execution Timeline inside DraggableBottomSheet */
 .yf-kimi-summary-timeline {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .yf-kimi-timeline-row {
-  border: 1px solid var(--chat-line);
+  min-width: 0;
+  border: 1px solid var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)));
+  border-inline-start-width: 3px;
   border-radius: 14px;
-  background: var(--chat-bg);
+  background: var(--chat-bg, var(--app-bg, #0e0e10));
   overflow: hidden;
+}
+
+.yf-kimi-timeline-row.is-running {
+  border-inline-start-color: var(--chat-amber, var(--app-accent, #f0b24a));
+}
+
+.yf-kimi-timeline-row.is-completed {
+  border-inline-start-color: #10b981;
+}
+
+.yf-kimi-timeline-row.is-failed {
+  border-inline-start-color: #ef4444;
+}
+
+.yf-kimi-timeline-row.is-cancelled {
+  border-inline-start-color: #94a3b8;
+}
+
+.yf-kimi-timeline-row.is-pending {
+  border-inline-start-color: var(--chat-dim, var(--app-tertiary, #6b6b73));
 }
 
 .yf-kimi-timeline-head {
@@ -4069,14 +4169,22 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 12px 13px;
+  min-width: 0;
+  min-height: 44px;
+  padding-block: 10px;
+  padding-inline: 12px;
   border: 0;
   background: transparent;
-  color: var(--chat-text);
+  color: var(--chat-text, var(--app-text, #f2f2f4));
   font-size: 13.5px;
   font-weight: 600;
   text-align: start;
   cursor: pointer;
+}
+
+.yf-kimi-timeline-chevron {
+  flex: none;
+  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
 }
 
 .yf-kimi-timeline-head svg.is-open {
@@ -4090,48 +4198,108 @@
   height: 30px;
   flex: none;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--chat-amber) 14%, var(--chat-raised));
-  color: var(--chat-amber);
+  background: color-mix(
+    in srgb,
+    var(--chat-amber, var(--app-accent, #f0b24a)) 14%,
+    var(--chat-raised, var(--app-raised, #242428))
+  );
+  color: var(--chat-amber, var(--app-accent, #f0b24a));
+}
+
+.yf-kimi-timeline-row.is-completed .yf-kimi-timeline-icon {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.yf-kimi-timeline-row.is-failed .yf-kimi-timeline-icon {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+.yf-kimi-timeline-row.is-cancelled .yf-kimi-timeline-icon {
+  background: rgba(148, 163, 184, 0.15);
+  color: #94a3b8;
+}
+
+.yf-kimi-timeline-row.is-pending .yf-kimi-timeline-icon {
+  background: var(--chat-raised, var(--app-raised, #242428));
+  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
 }
 
 .yf-kimi-timeline-label {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .yf-kimi-timeline-badge {
   font-size: 11px;
   font-weight: 640;
-  padding: 2px 8px;
+  padding-block: 3px;
+  padding-inline: 8px;
   border-radius: 999px;
-  background: var(--chat-raised);
-  color: var(--chat-muted);
+  background: var(--chat-raised, var(--app-raised, #242428));
+  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
   flex: none;
+  white-space: nowrap;
 }
 
 .yf-kimi-timeline-badge.is-completed {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.12);
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.13);
 }
 
 .yf-kimi-timeline-badge.is-running {
-  color: var(--chat-amber);
-  background: color-mix(in srgb, var(--chat-amber) 16%, transparent);
+  color: var(--chat-amber, var(--app-accent, #f0b24a));
+  background: color-mix(
+    in srgb,
+    var(--chat-amber, var(--app-accent, #f0b24a)) 16%,
+    transparent
+  );
 }
 
 .yf-kimi-timeline-badge.is-failed {
-  color: #f87171;
-  background: rgba(248, 113, 113, 0.14);
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.yf-kimi-timeline-badge.is-cancelled {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.yf-kimi-timeline-badge.is-pending {
+  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
+  background: var(--chat-raised, var(--app-raised, #242428));
 }
 
 .yf-kimi-timeline-detail {
-  padding: 10px 14px 12px;
-  border-top: 1px solid var(--chat-line);
+  padding-block: 10px 12px;
+  padding-inline: 14px;
+  border-top: 1px solid var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)));
   font-size: 12.8px;
   line-height: 1.6;
-  color: var(--chat-muted);
-  background: color-mix(in srgb, var(--chat-panel) 55%, var(--chat-bg));
+  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
+  background: color-mix(
+    in srgb,
+    var(--chat-panel, var(--app-surface, #1a1a1d)) 55%,
+    var(--chat-bg, var(--app-bg, #0e0e10))
+  );
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+:root[data-theme="light"] .yf-kimi-step-left .is-ok,
+:root[data-theme="light"] .yf-kimi-timeline-row.is-completed .yf-kimi-timeline-icon,
+:root[data-theme="light"] .yf-kimi-timeline-badge.is-completed {
+  color: #059669;
+}
+
+:root[data-theme="light"] .yf-kimi-step-left .is-cancel,
+:root[data-theme="light"] .yf-kimi-timeline-row.is-cancelled .yf-kimi-timeline-icon,
+:root[data-theme="light"] .yf-kimi-timeline-badge.is-cancelled {
+  color: #475569;
 }
 
 /* Kimi-Style File Artifact Cards inside Assistant Replies */

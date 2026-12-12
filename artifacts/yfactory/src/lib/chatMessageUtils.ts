@@ -268,3 +268,445 @@ export function buildChatProgressSteps(input: {
     };
   });
 }
+
+/* ==================== LIVE EXECUTION TIMELINE HELPERS ==================== */
+
+/**
+ * Maximum number of steps emitted for any NEW live operation (Chat or Book
+ * Publisher). Historical conversations may hold up to 24 steps per message
+ * and are never truncated by these helpers.
+ */
+export const MAX_LIVE_EXECUTION_STEPS = 6;
+
+const MAX_STEP_ID_LEN = 64;
+const MAX_STEP_LABEL_LEN = 180;
+const MAX_STEP_DETAIL_LEN = 500;
+
+export type LiveExecutionStepEvent =
+  | {
+      type: 'start';
+      id: string;
+      label: string;
+      kind?: ChatProgressStepKind;
+      detail?: string;
+    }
+  | {
+      type: 'update';
+      id: string;
+      label?: string;
+      kind?: ChatProgressStepKind;
+      detail?: string;
+      status?: ChatProgressStepStatus;
+    }
+  | {
+      type: 'complete';
+      id: string;
+      label?: string;
+      detail?: string;
+    }
+  | {
+      type: 'fail';
+      id?: string;
+      label?: string;
+      kind?: ChatProgressStepKind;
+      detail?: string;
+    }
+  | {
+      type: 'cancel';
+      id?: string;
+      label?: string;
+      kind?: ChatProgressStepKind;
+      detail?: string;
+    }
+  | {
+      type: 'finish_all';
+    };
+
+export type ExecutionStepsSummaryStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type ExecutionStepsSummary = {
+  steps: ChatProgressStep[];
+  activeStep: ChatProgressStep | null;
+  status: ExecutionStepsSummaryStatus;
+  completedCount: number;
+  totalCount: number;
+  headline: string;
+};
+
+function cleanStepString(value: string | undefined, maxLen: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+function stepEquals(a: ChatProgressStep, b: ChatProgressStep): boolean {
+  return (
+    a.id === b.id &&
+    a.label === b.label &&
+    a.status === b.status &&
+    a.kind === b.kind &&
+    a.detail === b.detail
+  );
+}
+
+function mergeStep(
+  prev: ChatProgressStep,
+  patch: {
+    label?: string;
+    status?: ChatProgressStepStatus;
+    kind?: ChatProgressStepKind;
+    detail?: string;
+  },
+): ChatProgressStep {
+  const nextLabel = cleanStepString(patch.label, MAX_STEP_LABEL_LEN) ?? prev.label;
+  const nextStatus = patch.status ?? prev.status;
+  const nextKind = patch.kind ?? prev.kind;
+  const nextDetail =
+    patch.detail !== undefined
+      ? cleanStepString(patch.detail, MAX_STEP_DETAIL_LEN)
+      : prev.detail;
+
+  const candidate: ChatProgressStep = {
+    id: prev.id,
+    label: nextLabel,
+    status: nextStatus,
+    ...(nextKind ? { kind: nextKind } : {}),
+    ...(nextDetail ? { detail: nextDetail } : {}),
+  };
+  return stepEquals(prev, candidate) ? prev : candidate;
+}
+
+/**
+ * Pure reducer that applies a real execution event to a live steps list.
+ * Enforces `maxSteps` (default 6) for newly appended steps without ever
+ * truncating pre-existing/legacy steps. Returns the original array reference
+ * when an event produces no state change.
+ */
+export function applyLiveStepEvent(
+  steps: readonly ChatProgressStep[],
+  event: LiveExecutionStepEvent,
+  maxSteps = MAX_LIVE_EXECUTION_STEPS,
+): ChatProgressStep[] {
+  const cap = Math.max(1, maxSteps);
+
+  if (event.type === 'start') {
+    const id = cleanStepString(event.id, MAX_STEP_ID_LEN);
+    const label = cleanStepString(event.label, MAX_STEP_LABEL_LEN);
+    if (!id || !label) return steps as ChatProgressStep[];
+
+    const existingIdx = steps.findIndex((s) => s.id === id);
+    if (existingIdx >= 0) {
+      const prev = steps[existingIdx]!;
+      const next = mergeStep(prev, {
+        label,
+        status: 'running',
+        kind: event.kind,
+        detail: event.detail,
+      });
+      if (next === prev) return steps as ChatProgressStep[];
+      const copy = steps.slice();
+      copy[existingIdx] = next;
+      return copy;
+    }
+
+    if (steps.length >= cap) return steps as ChatProgressStep[];
+    const detail = cleanStepString(event.detail, MAX_STEP_DETAIL_LEN);
+    return [
+      ...steps,
+      {
+        id,
+        label,
+        status: 'running',
+        ...(event.kind ? { kind: event.kind } : {}),
+        ...(detail ? { detail } : {}),
+      },
+    ];
+  }
+
+  if (event.type === 'update') {
+    const id = cleanStepString(event.id, MAX_STEP_ID_LEN);
+    if (!id) return steps as ChatProgressStep[];
+    const idx = steps.findIndex((s) => s.id === id);
+    if (idx < 0) return steps as ChatProgressStep[];
+    const prev = steps[idx]!;
+    const next = mergeStep(prev, {
+      label: event.label,
+      status: event.status,
+      kind: event.kind,
+      detail: event.detail,
+    });
+    if (next === prev) return steps as ChatProgressStep[];
+    const copy = steps.slice();
+    copy[idx] = next;
+    return copy;
+  }
+
+  if (event.type === 'complete') {
+    const id = cleanStepString(event.id, MAX_STEP_ID_LEN);
+    if (!id) return steps as ChatProgressStep[];
+    const idx = steps.findIndex((s) => s.id === id);
+    if (idx < 0) return steps as ChatProgressStep[];
+    const prev = steps[idx]!;
+    const next = mergeStep(prev, {
+      label: event.label,
+      status: 'completed',
+      detail: event.detail,
+    });
+    if (next === prev) return steps as ChatProgressStep[];
+    const copy = steps.slice();
+    copy[idx] = next;
+    return copy;
+  }
+
+  if (event.type === 'fail') {
+    const targetId = cleanStepString(event.id, MAX_STEP_ID_LEN);
+    const explicitIdx = targetId ? steps.findIndex((s) => s.id === targetId) : -1;
+    let targetIdx = explicitIdx;
+
+    if (targetIdx < 0) {
+      for (let i = steps.length - 1; i >= 0; i -= 1) {
+        if (steps[i]!.status === 'running') {
+          targetIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (targetIdx >= 0) {
+      let changed = false;
+      const copy = steps.map((step, idx) => {
+        if (idx === targetIdx) {
+          const next = mergeStep(step, {
+            label: event.label,
+            status: 'failed',
+            kind: event.kind,
+            detail: event.detail,
+          });
+          if (next !== step) changed = true;
+          return next;
+        }
+        if (step.status === 'running') {
+          changed = true;
+          return { ...step, status: 'cancelled' as const };
+        }
+        return step;
+      });
+      return changed ? copy : (steps as ChatProgressStep[]);
+    }
+
+    const fallbackLabel = cleanStepString(event.label, MAX_STEP_LABEL_LEN);
+    if (fallbackLabel && steps.length < cap) {
+      const detail = cleanStepString(event.detail, MAX_STEP_DETAIL_LEN);
+      return [
+        ...steps,
+        {
+          id: targetId ?? 'failed',
+          label: fallbackLabel,
+          status: 'failed',
+          ...(event.kind ? { kind: event.kind } : {}),
+          ...(detail ? { detail } : {}),
+        },
+      ];
+    }
+
+    if (steps.length > 0) {
+      const lastIdx = steps.length - 1;
+      const prev = steps[lastIdx]!;
+      const next = mergeStep(prev, {
+        label: event.label,
+        status: 'failed',
+        kind: event.kind,
+        detail: event.detail,
+      });
+      if (next === prev) return steps as ChatProgressStep[];
+      const copy = steps.slice();
+      copy[lastIdx] = next;
+      return copy;
+    }
+
+    return steps as ChatProgressStep[];
+  }
+
+  if (event.type === 'cancel') {
+    const targetId = cleanStepString(event.id, MAX_STEP_ID_LEN);
+    const explicitIdx = targetId ? steps.findIndex((s) => s.id === targetId) : -1;
+    let lastRunningIdx = -1;
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      if (steps[i]!.status === 'running') {
+        lastRunningIdx = i;
+        break;
+      }
+    }
+
+    const primaryIdx = explicitIdx >= 0 ? explicitIdx : lastRunningIdx;
+    if (primaryIdx >= 0) {
+      let changed = false;
+      const copy = steps.map((step, idx) => {
+        if (idx === primaryIdx) {
+          const next = mergeStep(step, {
+            label: event.label,
+            status: 'cancelled',
+            kind: event.kind,
+            detail: event.detail,
+          });
+          if (next !== step) changed = true;
+          return next;
+        }
+        if (step.status === 'running') {
+          changed = true;
+          return { ...step, status: 'cancelled' as const };
+        }
+        return step;
+      });
+      return changed ? copy : (steps as ChatProgressStep[]);
+    }
+
+    if (steps.length === 0) {
+      const fallbackLabel = cleanStepString(event.label, MAX_STEP_LABEL_LEN);
+      if (fallbackLabel) {
+        const detail = cleanStepString(event.detail, MAX_STEP_DETAIL_LEN);
+        return [
+          {
+            id: targetId ?? 'cancelled',
+            label: fallbackLabel,
+            status: 'cancelled',
+            ...(event.kind ? { kind: event.kind } : {}),
+            ...(detail ? { detail } : {}),
+          },
+        ];
+      }
+    }
+
+    return steps as ChatProgressStep[];
+  }
+
+  if (event.type === 'finish_all') {
+    if (!steps.some((s) => s.status === 'running')) {
+      return steps as ChatProgressStep[];
+    }
+    return steps.map((step) =>
+      step.status === 'running' ? { ...step, status: 'completed' as const } : step,
+    );
+  }
+
+  return steps as ChatProgressStep[];
+}
+
+/**
+ * Projects stored/live progress steps for rendering without mutating or
+ * truncating legacy conversation data. When an operation is idle (`isActive`
+ * is false), any legacy step persisted in `running` state is resolved so
+ * historical messages never show infinite loading indicators.
+ */
+export function resolveDisplayProgressSteps(
+  steps: readonly ChatProgressStep[] | undefined,
+  options?: { isActive?: boolean; stopped?: boolean },
+): ChatProgressStep[] {
+  if (!steps || steps.length === 0) return [];
+  if (options?.isActive) return steps.slice();
+  const resolvedTerminal: ChatProgressStepStatus = options?.stopped
+    ? 'cancelled'
+    : 'completed';
+  return steps.map((step) =>
+    step.status === 'running' ? { ...step, status: resolvedTerminal } : step,
+  );
+}
+
+export function formatCompletedStepsHeadline(count: number, locale: string): string {
+  const safeCount = Math.max(1, Math.floor(count));
+  const lower = (locale || 'en').toLowerCase();
+  if (lower.startsWith('ar')) {
+    if (safeCount === 1) return 'اكتملت خطوة واحدة';
+    if (safeCount === 2) return 'اكتملت خطوتان';
+    if (safeCount <= 10) return `اكتملت ${safeCount} خطوات`;
+    return `اكتملت ${safeCount} خطوة`;
+  }
+  if (lower.startsWith('fr')) {
+    return safeCount === 1 ? '1 étape terminée' : `${safeCount} étapes terminées`;
+  }
+  return safeCount === 1 ? 'Completed 1 step' : `Completed ${safeCount} steps`;
+}
+
+export function getStepStatusLabel(
+  status: ChatProgressStepStatus,
+  locale: string,
+): string {
+  const lower = (locale || 'en').toLowerCase();
+  const isAr = lower.startsWith('ar');
+  const isFr = lower.startsWith('fr');
+
+  if (status === 'running') {
+    return isAr ? 'قيد التنفيذ' : isFr ? 'En cours' : 'Running';
+  }
+  if (status === 'completed') {
+    return isAr ? 'اكتمل' : isFr ? 'Terminé' : 'Completed';
+  }
+  if (status === 'failed') {
+    return isAr ? 'تعذّر' : isFr ? 'Échec' : 'Failed';
+  }
+  if (status === 'cancelled') {
+    return isAr ? 'ملغى' : isFr ? 'Annulé' : 'Cancelled';
+  }
+  return isAr ? 'بانتظار' : isFr ? 'En attente' : 'Pending';
+}
+
+/**
+ * Produces the collapsed live-row summary for a message or operation.
+ * Returns `null` when no real steps exist so callers never render an empty row.
+ */
+export function summarizeExecutionSteps(
+  steps: readonly ChatProgressStep[] | undefined,
+  locale: string,
+  options?: { isActive?: boolean; stopped?: boolean },
+): ExecutionStepsSummary | null {
+  const resolved = resolveDisplayProgressSteps(steps, options);
+  if (resolved.length === 0) return null;
+
+  const lower = (locale || 'en').toLowerCase();
+  const isAr = lower.startsWith('ar');
+  const isFr = lower.startsWith('fr');
+
+  const activeStep = resolved.find((s) => s.status === 'running') ?? null;
+  const hasFailed = resolved.some((s) => s.status === 'failed');
+  const hasCancelled = resolved.some((s) => s.status === 'cancelled');
+  const completedCount = resolved.filter((s) => s.status === 'completed').length;
+
+  let status: ExecutionStepsSummaryStatus;
+  let headline: string;
+
+  if (activeStep) {
+    status = 'running';
+    headline = activeStep.label;
+  } else if (hasFailed) {
+    status = 'failed';
+    headline = isAr
+      ? 'تعذّرت إحدى خطوات التنفيذ'
+      : isFr
+        ? "Une étape a échoué"
+        : 'A step failed';
+  } else if (hasCancelled) {
+    status = 'cancelled';
+    headline = isAr
+      ? 'تم إيقاف التنفيذ'
+      : isFr
+        ? 'Exécution arrêtée'
+        : 'Execution stopped';
+  } else {
+    status = 'completed';
+    headline = formatCompletedStepsHeadline(resolved.length, locale);
+  }
+
+  return {
+    steps: resolved,
+    activeStep,
+    status,
+    completedCount,
+    totalCount: resolved.length,
+    headline,
+  };
+}
