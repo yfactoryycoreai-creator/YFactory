@@ -15,10 +15,15 @@
   align-items: center;
   min-width: 0;
   max-width: 100%;
+  padding-inline: 2px;
 }
 
 .bp-live-steps-bar .yf-kimi-step-trigger {
   margin-block-end: 0;
+}
+
+.bp-live-steps-bar .yf-kimi-step-text {
+  unicode-bidi: plaintext;
 }
 
 .bp-header,

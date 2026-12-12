@@ -451,13 +451,32 @@ function attachmentErrLabel(code: string | undefined, ui: ChatUiStrings, isAr = 
   return ui.attReadErr;
 }
 
-function renderStepKindIcon(kind: ChatProgressStep["kind"], size = 15) {
+function renderStepKindIcon(kind: ChatProgressStep["kind"], size = 16) {
   if (kind === "file") return <FileText size={size} aria-hidden="true" />;
   if (kind === "tool") return <Wrench size={size} aria-hidden="true" />;
   if (kind === "search") return <Search size={size} aria-hidden="true" />;
   if (kind === "build") return <Terminal size={size} aria-hidden="true" />;
   if (kind === "review") return <CheckCircle2 size={size} aria-hidden="true" />;
   return <Lightbulb size={size} aria-hidden="true" />;
+}
+
+function isActionStepKind(kind: ChatProgressStep["kind"]): boolean {
+  return kind === "file" || kind === "build" || kind === "tool" || kind === "search";
+}
+
+function formatMinimalStepCount(count: number, locale: string): string {
+  const safeCount = Math.max(1, Math.floor(count));
+  const lower = (locale || "en").toLowerCase();
+  if (lower.startsWith("ar")) {
+    if (safeCount === 1) return "خطوة واحدة";
+    if (safeCount === 2) return "خطوتان";
+    if (safeCount <= 10) return `${safeCount} خطوات`;
+    return `${safeCount} خطوة`;
+  }
+  if (lower.startsWith("fr")) {
+    return safeCount === 1 ? "1 étape" : `${safeCount} étapes`;
+  }
+  return safeCount === 1 ? "1 step" : `${safeCount} steps`;
 }
 
 export default function ChatScreen({
@@ -3337,6 +3356,10 @@ ${res.contentText.slice(0, 4500)}`,
                             },
                           );
                           if (!summary) return null;
+                          const triggerLabel =
+                            summary.status === "completed"
+                              ? formatMinimalStepCount(summary.totalCount, locale)
+                              : summary.headline;
                           return (
                             <button
                               type="button"
@@ -3346,10 +3369,10 @@ ${res.contentText.slice(0, 4500)}`,
                                 setSummarySheet({
                                   messageId: msg.id,
                                   title: isArChat
-                                    ? "تفاصيل التنفيذ"
+                                    ? "ملخص"
                                     : isFrChat
-                                      ? "Étapes d'exécution"
-                                      : "Execution steps",
+                                      ? "Résumé"
+                                      : "Summary",
                                   steps: summary.steps,
                                 });
                               }}
@@ -3358,56 +3381,48 @@ ${res.contentText.slice(0, 4500)}`,
                               <span className="yf-kimi-step-left">
                                 {summary.status === "running" ? (
                                   <>
-                                    <span
-                                      className="yf-kimi-step-kind"
-                                      aria-hidden="true"
-                                    >
-                                      {renderStepKindIcon(
-                                        summary.activeStep?.kind,
-                                        14,
-                                      )}
-                                    </span>
-                                    <span
-                                      className="yf-kimi-step-text"
-                                      key={`${summary.activeStep?.id ?? "run"}:${summary.headline}`}
-                                    >
-                                      {summary.headline}
-                                    </span>
                                     <LoaderCircle
                                       size={14}
                                       className="loading-spinner yf-kimi-step-spinner"
                                       aria-hidden="true"
                                     />
+                                    <span
+                                      className="yf-kimi-step-text"
+                                      dir="auto"
+                                      key={`${summary.activeStep?.id ?? "run"}:${triggerLabel}`}
+                                    >
+                                      {triggerLabel}
+                                    </span>
                                   </>
                                 ) : (
                                   <>
                                     {summary.status === "failed" ? (
                                       <XCircle
-                                        size={15}
+                                        size={14}
                                         className="is-fail"
                                         aria-hidden="true"
                                       />
                                     ) : summary.status === "cancelled" ? (
                                       <AlertCircle
-                                        size={15}
+                                        size={14}
                                         className="is-cancel"
                                         aria-hidden="true"
                                       />
                                     ) : (
                                       <CheckCircle2
-                                        size={15}
+                                        size={14}
                                         className="is-ok"
                                         aria-hidden="true"
                                       />
                                     )}
-                                    <span className="yf-kimi-step-text">
-                                      {summary.headline}
+                                    <span className="yf-kimi-step-text" dir="auto">
+                                      {triggerLabel}
                                     </span>
                                   </>
                                 )}
                               </span>
                               <ChevronRight
-                                size={15}
+                                size={14}
                                 className="yf-kimi-step-arrow"
                                 aria-hidden="true"
                               />
@@ -4924,13 +4939,8 @@ ${res.contentText.slice(0, 4500)}`,
             open={summarySheet !== null}
             title={
               summarySheet?.title ??
-              (isArChat
-                ? "تفاصيل التنفيذ"
-                : isFrChat
-                  ? "Étapes d'exécution"
-                  : "Execution steps")
+              (isArChat ? "ملخص" : isFrChat ? "Résumé" : "Summary")
             }
-            subtitle={liveSummary?.headline}
             dir={isRtl ? "rtl" : "ltr"}
             locale={locale}
             initialHeight="tall"
@@ -4939,64 +4949,93 @@ ${res.contentText.slice(0, 4500)}`,
           >
             {liveSummary && (
               <div className="yf-kimi-summary-timeline">
-                {liveSummary.steps.map((step, index) => {
+                {liveSummary.steps.map((step) => {
                   const isOpen = Boolean(expandedSummaryStep[step.id]);
-                  const statusLabel = getStepStatusLabel(step.status, locale);
-                  const stepDetail =
-                    step.detail ??
-                    (isArChat
-                      ? `الخطوة ${index + 1} · الحالة: ${statusLabel}`
-                      : isFrChat
-                        ? `Étape ${index + 1} · Statut : ${statusLabel}`
-                        : `Step ${index + 1} · Status: ${statusLabel}`);
+                  const detailText = step.detail?.trim() ?? "";
+                  const hasDetail = detailText.length > 0;
+                  const isAction = isActionStepKind(step.kind);
+                  const showStatusNote =
+                    step.status === "failed" || step.status === "cancelled";
+                  const statusNote = showStatusNote
+                    ? getStepStatusLabel(step.status, locale)
+                    : "";
+                  const nodeContent =
+                    step.status === "running" ? (
+                      <LoaderCircle
+                        size={14}
+                        className="loading-spinner"
+                        aria-hidden="true"
+                      />
+                    ) : step.status === "failed" ? (
+                      <XCircle size={15} aria-hidden="true" />
+                    ) : step.status === "cancelled" ? (
+                      <AlertCircle size={15} aria-hidden="true" />
+                    ) : isAction ? (
+                      renderStepKindIcon(step.kind, 16)
+                    ) : (
+                      <span className="yf-kimi-timeline-dot" aria-hidden="true" />
+                    );
+
+                  const rowBody = (
+                    <>
+                      <span
+                        className={`yf-kimi-timeline-node${isAction ? " is-icon" : " is-dot"}`}
+                        aria-hidden="true"
+                      >
+                        {nodeContent}
+                      </span>
+                      <span className="yf-kimi-timeline-content">
+                        <span className="yf-kimi-timeline-title-row">
+                          <span className="yf-kimi-timeline-label" dir="auto">
+                            {step.label}
+                          </span>
+                          {hasDetail && (
+                            <ChevronRight
+                              size={14}
+                              className={`yf-kimi-timeline-chevron${isOpen ? " is-open" : ""}`}
+                              aria-hidden="true"
+                            />
+                          )}
+                        </span>
+                        {showStatusNote && (
+                          <span
+                            className={`yf-kimi-timeline-note is-${step.status}`}
+                            dir="auto"
+                          >
+                            {statusNote}
+                          </span>
+                        )}
+                      </span>
+                    </>
+                  );
+
                   return (
                     <div
                       key={step.id}
-                      className={`yf-kimi-timeline-row is-${step.status}`}
+                      className={`yf-kimi-timeline-row is-${step.status}${isAction ? " is-action" : " is-status"}`}
                     >
-                      <button
-                        type="button"
-                        className="yf-kimi-timeline-head"
-                        aria-expanded={isOpen}
-                        onClick={() =>
-                          setExpandedSummaryStep((prev) => ({
-                            ...prev,
-                            [step.id]: !prev[step.id],
-                          }))
-                        }
-                      >
-                        <span className="yf-kimi-timeline-icon" aria-hidden="true">
-                          {step.status === "running" ? (
-                            <LoaderCircle
-                              size={16}
-                              className="loading-spinner"
-                              aria-hidden="true"
-                            />
-                          ) : step.status === "failed" ? (
-                            <XCircle size={16} aria-hidden="true" />
-                          ) : step.status === "cancelled" ? (
-                            <AlertCircle size={16} aria-hidden="true" />
-                          ) : (
-                            renderStepKindIcon(step.kind, 16)
-                          )}
-                        </span>
-                        <span className="yf-kimi-timeline-label" dir="auto">
-                          {step.label}
-                        </span>
-                        <span
-                          className={`yf-kimi-timeline-badge is-${step.status}`}
+                      {hasDetail ? (
+                        <button
+                          type="button"
+                          className="yf-kimi-timeline-head is-expandable"
+                          aria-expanded={isOpen}
+                          onClick={() =>
+                            setExpandedSummaryStep((prev) => ({
+                              ...prev,
+                              [step.id]: !prev[step.id],
+                            }))
+                          }
                         >
-                          {statusLabel}
-                        </span>
-                        <ChevronDown
-                          size={15}
-                          className={`yf-kimi-timeline-chevron${isOpen ? " is-open" : ""}`}
-                          aria-hidden="true"
-                        />
-                      </button>
-                      {isOpen && (
+                          {rowBody}
+                        </button>
+                      ) : (
+                        <div className="yf-kimi-timeline-head is-static">
+                          {rowBody}
+                        </div>
+                      )}
+                      {hasDetail && isOpen && (
                         <div className="yf-kimi-timeline-detail" dir="auto">
-                          {stepDetail}
+                          {detailText}
                         </div>
                       )}
                     </div>

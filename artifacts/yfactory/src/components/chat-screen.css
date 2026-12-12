@@ -3994,92 +3994,62 @@
 
 /* DraggableBottomSheet styles live exclusively in theme.css */
 
-/* Claude/Kimi Single-Line Live Execution Step Trigger above Reply */
+/* Claude-Style Quiet Borderless Inline Step Trigger above Reply */
 .yf-kimi-step-trigger {
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-height: 40px;
   max-width: 100%;
   min-width: 0;
-  margin-block-end: 10px;
-  padding-block: 8px;
-  padding-inline: 12px;
-  border: 1px solid var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)));
-  border-radius: 12px;
-  background: color-mix(
-    in srgb,
-    var(--chat-raised, var(--app-raised, #242428)) 68%,
-    transparent
-  );
+  margin-block-end: 6px;
+  padding-block: 6px;
+  padding-inline: 2px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--chat-muted, var(--app-secondary, #9a9aa3));
   font-size: 13px;
-  font-weight: 560;
+  font-weight: 450;
   cursor: pointer;
-  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+  transition: color 150ms ease, opacity 150ms ease;
 }
 
 .yf-kimi-step-trigger:hover {
-  border-color: color-mix(
-    in srgb,
-    var(--chat-amber, var(--app-accent, #f0b24a)) 45%,
-    var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)))
-  );
   color: var(--chat-text, var(--app-text, #f2f2f4));
 }
 
 .yf-kimi-step-trigger.is-running {
-  border-color: color-mix(
-    in srgb,
-    var(--chat-amber, var(--app-accent, #f0b24a)) 36%,
-    var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)))
-  );
   color: var(--chat-text, var(--app-text, #f2f2f4));
-}
-
-.yf-kimi-step-trigger.is-failed {
-  border-color: rgba(248, 113, 113, 0.36);
-}
-
-.yf-kimi-step-trigger.is-cancelled {
-  border-color: rgba(148, 163, 184, 0.32);
 }
 
 .yf-kimi-step-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
-.yf-kimi-step-kind {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--chat-amber, var(--app-accent, #f0b24a));
-  flex: none;
-}
-
 .yf-kimi-step-spinner {
-  color: var(--chat-amber, var(--app-accent, #f0b24a));
+  color: currentColor;
   flex: none;
-  opacity: 0.9;
+  opacity: 0.78;
 }
 
 .yf-kimi-step-left .is-ok {
-  color: #10b981;
+  color: currentColor;
   flex: none;
+  opacity: 0.72;
 }
 
 .yf-kimi-step-left .is-fail {
-  color: #ef4444;
+  color: #e07a7a;
   flex: none;
 }
 
 .yf-kimi-step-left .is-cancel {
-  color: #94a3b8;
+  color: #d4a359;
   flex: none;
 }
 
@@ -4088,15 +4058,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  unicode-bidi: plaintext;
 }
 
 .yf-kimi-step-arrow {
   flex: none;
-  opacity: 0.72;
+  opacity: 0.56;
 }
 
 [dir="rtl"] .yf-kimi-step-arrow {
-  transform: rotate(180deg);
+  transform: scaleX(-1);
 }
 
 @keyframes yf-step-fade {
@@ -4113,11 +4084,11 @@
 @media (prefers-reduced-motion: no-preference) {
   .yf-kimi-step-trigger.is-running .yf-kimi-step-text,
   .yf-kimi-timeline-detail {
-    animation: yf-step-fade 180ms ease;
+    animation: yf-step-fade 160ms ease;
   }
 
   .yf-kimi-timeline-chevron {
-    transition: transform 180ms ease;
+    transition: transform 160ms ease, color 150ms ease;
   }
 }
 
@@ -4127,179 +4098,247 @@
   }
 }
 
-/* Kimi/Claude-Style Execution Timeline inside DraggableBottomSheet */
+/* Minimal Claude-Style Summary Bottom Sheet Header */
+[data-testid="chat-summary-sheet"] .yf-dsheet-head,
+[data-testid="book-summary-sheet"] .yf-dsheet-head {
+  display: grid !important;
+  grid-template-columns: 40px minmax(0, 1fr) 40px !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 4px 12px 12px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+:root[data-theme="light"] [data-testid="chat-summary-sheet"] .yf-dsheet-head,
+:root[data-theme="light"] [data-testid="book-summary-sheet"] .yf-dsheet-head {
+  border-bottom-color: var(--app-separator, rgba(0, 0, 0, 0.08)) !important;
+}
+
+[data-testid="chat-summary-sheet"] .yf-dsheet-title-wrap,
+[data-testid="book-summary-sheet"] .yf-dsheet-title-wrap {
+  grid-column: 2;
+  grid-row: 1;
+  align-items: center;
+  text-align: center;
+  min-width: 0;
+}
+
+[data-testid="chat-summary-sheet"] .yf-dsheet-title-wrap h2,
+[data-testid="book-summary-sheet"] .yf-dsheet-title-wrap h2 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+[data-testid="chat-summary-sheet"] .yf-dsheet-head-right,
+[data-testid="book-summary-sheet"] .yf-dsheet-head-right {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+}
+
+[data-testid="chat-summary-sheet"] .yf-dsheet-close,
+[data-testid="book-summary-sheet"] .yf-dsheet-close {
+  width: 40px;
+  height: 40px;
+  border: 0 !important;
+  border-radius: 10px;
+  background: transparent !important;
+  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+[data-testid="chat-summary-sheet"] .yf-dsheet-close:hover,
+[data-testid="book-summary-sheet"] .yf-dsheet-close:hover {
+  color: var(--chat-text, var(--app-text, #f2f2f4));
+  background: color-mix(in srgb, currentColor 8%, transparent) !important;
+}
+
+/* Claude-Style Minimal Vertical Rail Timeline inside DraggableBottomSheet */
 .yf-kimi-summary-timeline {
+  --yf-timeline-rail: rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
   min-width: 0;
+  padding-block: 4px 12px;
+}
+
+:root[data-theme="light"] .yf-kimi-summary-timeline {
+  --yf-timeline-rail: var(--app-separator, rgba(0, 0, 0, 0.12));
 }
 
 .yf-kimi-timeline-row {
+  position: relative;
   min-width: 0;
-  border: 1px solid var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)));
-  border-inline-start-width: 3px;
-  border-radius: 14px;
-  background: var(--chat-bg, var(--app-bg, #0e0e10));
-  overflow: hidden;
 }
 
-.yf-kimi-timeline-row.is-running {
-  border-inline-start-color: var(--chat-amber, var(--app-accent, #f0b24a));
-}
-
-.yf-kimi-timeline-row.is-completed {
-  border-inline-start-color: #10b981;
-}
-
-.yf-kimi-timeline-row.is-failed {
-  border-inline-start-color: #ef4444;
-}
-
-.yf-kimi-timeline-row.is-cancelled {
-  border-inline-start-color: #94a3b8;
-}
-
-.yf-kimi-timeline-row.is-pending {
-  border-inline-start-color: var(--chat-dim, var(--app-tertiary, #6b6b73));
+/* 1px vertical rail line connecting nodes, automatically mirrored in RTL */
+.yf-kimi-timeline-row:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 11.5px;
+  top: 32px;
+  bottom: -8px;
+  width: 1px;
+  background: var(--yf-timeline-rail);
+  pointer-events: none;
 }
 
 .yf-kimi-timeline-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
-  padding-block: 10px;
-  padding-inline: 12px;
+  min-height: 40px;
+  padding-block: 8px;
+  padding-inline: 0;
   border: 0;
+  border-radius: 8px;
   background: transparent;
-  color: var(--chat-text, var(--app-text, #f2f2f4));
-  font-size: 13.5px;
-  font-weight: 600;
   text-align: start;
+}
+
+.yf-kimi-timeline-head.is-expandable {
   cursor: pointer;
 }
 
-.yf-kimi-timeline-chevron {
-  flex: none;
-  color: var(--chat-muted, var(--app-secondary, #9a9aa3));
+.yf-kimi-timeline-head.is-expandable:hover .yf-kimi-timeline-chevron {
+  color: var(--chat-text, var(--app-text, #f2f2f4));
 }
 
-.yf-kimi-timeline-head svg.is-open {
-  transform: rotate(180deg);
+.yf-kimi-timeline-head.is-static {
+  cursor: default;
 }
 
-.yf-kimi-timeline-icon {
+.yf-kimi-timeline-node {
   display: inline-grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 22px;
+  margin-block-start: 1px;
   flex: none;
-  border-radius: 9px;
-  background: color-mix(
-    in srgb,
-    var(--chat-amber, var(--app-accent, #f0b24a)) 14%,
-    var(--chat-raised, var(--app-raised, #242428))
-  );
-  color: var(--chat-amber, var(--app-accent, #f0b24a));
-}
-
-.yf-kimi-timeline-row.is-completed .yf-kimi-timeline-icon {
-  background: rgba(16, 185, 129, 0.14);
-  color: #10b981;
-}
-
-.yf-kimi-timeline-row.is-failed .yf-kimi-timeline-icon {
-  background: rgba(239, 68, 68, 0.14);
-  color: #ef4444;
-}
-
-.yf-kimi-timeline-row.is-cancelled .yf-kimi-timeline-icon {
-  background: rgba(148, 163, 184, 0.15);
-  color: #94a3b8;
-}
-
-.yf-kimi-timeline-row.is-pending .yf-kimi-timeline-icon {
-  background: var(--chat-raised, var(--app-raised, #242428));
+  position: relative;
+  z-index: 1;
   color: var(--chat-muted, var(--app-secondary, #9a9aa3));
+}
+
+.yf-kimi-timeline-row.is-action .yf-kimi-timeline-node {
+  color: color-mix(
+    in srgb,
+    var(--chat-text, var(--app-text, #f2f2f4)) 78%,
+    var(--chat-muted, var(--app-secondary, #9a9aa3))
+  );
+}
+
+.yf-kimi-timeline-row.is-failed .yf-kimi-timeline-node {
+  color: #e07a7a;
+}
+
+.yf-kimi-timeline-row.is-cancelled .yf-kimi-timeline-node {
+  color: #d4a359;
+}
+
+.yf-kimi-timeline-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--chat-muted, var(--app-secondary, #9a9aa3));
+  opacity: 0.65;
+}
+
+.yf-kimi-timeline-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.yf-kimi-timeline-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .yf-kimi-timeline-label {
   flex: 1 1 auto;
   min-width: 0;
-  line-height: 1.4;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--chat-text, var(--app-text, #f2f2f4));
   overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
 }
 
-.yf-kimi-timeline-badge {
-  font-size: 11px;
-  font-weight: 640;
-  padding-block: 3px;
-  padding-inline: 8px;
-  border-radius: 999px;
-  background: var(--chat-raised, var(--app-raised, #242428));
+.yf-kimi-timeline-row.is-status .yf-kimi-timeline-label {
+  font-size: 13.5px;
+  font-weight: 450;
   color: var(--chat-muted, var(--app-secondary, #9a9aa3));
+}
+
+.yf-kimi-timeline-row.is-running .yf-kimi-timeline-label {
+  color: var(--chat-text, var(--app-text, #f2f2f4));
+}
+
+.yf-kimi-timeline-chevron {
   flex: none;
-  white-space: nowrap;
-}
-
-.yf-kimi-timeline-badge.is-completed {
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.13);
-}
-
-.yf-kimi-timeline-badge.is-running {
-  color: var(--chat-amber, var(--app-accent, #f0b24a));
-  background: color-mix(
-    in srgb,
-    var(--chat-amber, var(--app-accent, #f0b24a)) 16%,
-    transparent
-  );
-}
-
-.yf-kimi-timeline-badge.is-failed {
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.14);
-}
-
-.yf-kimi-timeline-badge.is-cancelled {
-  color: #94a3b8;
-  background: rgba(148, 163, 184, 0.16);
-}
-
-.yf-kimi-timeline-badge.is-pending {
   color: var(--chat-muted, var(--app-secondary, #9a9aa3));
-  background: var(--chat-raised, var(--app-raised, #242428));
+  opacity: 0.7;
+}
+
+.yf-kimi-timeline-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+[dir="rtl"] .yf-kimi-timeline-chevron {
+  transform: rotate(180deg);
+}
+
+[dir="rtl"] .yf-kimi-timeline-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.yf-kimi-timeline-note {
+  font-size: 12px;
+  line-height: 1.35;
+  unicode-bidi: plaintext;
+}
+
+.yf-kimi-timeline-note.is-failed {
+  color: #e07a7a;
+}
+
+.yf-kimi-timeline-note.is-cancelled {
+  color: #d4a359;
 }
 
 .yf-kimi-timeline-detail {
-  padding-block: 10px 12px;
-  padding-inline: 14px;
-  border-top: 1px solid var(--chat-line, var(--app-separator, rgba(255, 255, 255, 0.1)));
-  font-size: 12.8px;
-  line-height: 1.6;
+  padding-block: 2px 10px;
+  padding-inline-start: 34px;
+  padding-inline-end: 4px;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--chat-muted, var(--app-secondary, #9a9aa3));
-  background: color-mix(
-    in srgb,
-    var(--chat-panel, var(--app-surface, #1a1a1d)) 55%,
-    var(--chat-bg, var(--app-bg, #0e0e10))
-  );
   overflow-wrap: anywhere;
   word-break: break-word;
+  unicode-bidi: plaintext;
 }
 
-:root[data-theme="light"] .yf-kimi-step-left .is-ok,
-:root[data-theme="light"] .yf-kimi-timeline-row.is-completed .yf-kimi-timeline-icon,
-:root[data-theme="light"] .yf-kimi-timeline-badge.is-completed {
-  color: #059669;
+:root[data-theme="light"] .yf-kimi-step-left .is-fail,
+:root[data-theme="light"] .yf-kimi-timeline-row.is-failed .yf-kimi-timeline-node,
+:root[data-theme="light"] .yf-kimi-timeline-note.is-failed {
+  color: #c53030;
 }
 
 :root[data-theme="light"] .yf-kimi-step-left .is-cancel,
-:root[data-theme="light"] .yf-kimi-timeline-row.is-cancelled .yf-kimi-timeline-icon,
-:root[data-theme="light"] .yf-kimi-timeline-badge.is-cancelled {
-  color: #475569;
+:root[data-theme="light"] .yf-kimi-timeline-row.is-cancelled .yf-kimi-timeline-node,
+:root[data-theme="light"] .yf-kimi-timeline-note.is-cancelled {
+  color: #b45309;
 }
 
 /* Kimi-Style File Artifact Cards inside Assistant Replies */
@@ -4366,6 +4405,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  unicode-bidi: plaintext;
 }
 
 .yf-kimi-file-meta small {
