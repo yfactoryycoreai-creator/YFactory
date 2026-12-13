@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdmin } from "./firebaseAdmin";
-import { listIdeSessions, listIdeTasks } from "./ideCodeService";
 import {
   recommendProvidersForTask,
   type RecommendationPriority,
@@ -351,52 +350,23 @@ export async function executeServerAgentTool(
   if (toolName === "code_workspace_task") {
     const prompt =
       typeof payload.prompt === "string" ? payload.prompt.trim() : "";
-    const sessions = await listIdeSessions(uid);
-    const activeSession = sessions[0] ?? null;
-
-    if (!activeSession) {
-      const failed = await createAgentTask(uid, {
-        toolName: "code_workspace_task",
-        section: "code",
-        title: `Code IDE: ${prompt.slice(0, 70) || "Workspace check"}`,
-        status: "failed",
-        progress: 0,
-        stepLabel: "No active IDE session connected",
-        payload: { prompt },
-        errorMessage:
-          "No active VS Code / IDE workspace is connected. Open the Code tab to generate a pairing code and link your IDE first.",
-      });
-      return {
-        task: failed,
-        data: {
-          ok: false,
-          connected: false,
-          errorMessage: failed.errorMessage,
-        },
-      };
-    }
-
-    const recentIdeTasks = await listIdeTasks(uid, 5);
-    const summary = `Active IDE connected: ${activeSession.workspaceName} (${activeSession.ideName.toUpperCase()}). Open YFactory Code in your IDE sidebar to review diffs and run workspace tasks safely.`;
+    const summary =
+      "Coding tasks now run in Driftgrav (https://driftgrav.pages.dev), YFactory's dedicated zero-server BYOK coding workspace.";
     const task = await createAgentTask(uid, {
       toolName: "code_workspace_task",
       section: "code",
-      title: `Code (${activeSession.workspaceName}): ${prompt.slice(0, 65) || "IDE Session"}`,
+      title: `Driftgrav: ${prompt.slice(0, 70) || "Coding workspace"}`,
       status: "completed",
       progress: 100,
-      stepLabel: `Linked to ${activeSession.workspaceName}`,
+      stepLabel: "Moved to Driftgrav",
       payload: { prompt },
       resultSummary: summary,
-      targetRef: { ideSessionId: activeSession.id },
     });
     return {
       task,
       data: {
         ok: true,
-        connected: true,
-        workspaceName: activeSession.workspaceName,
-        ideName: activeSession.ideName,
-        recentTaskCount: recentIdeTasks.length,
+        url: "https://driftgrav.pages.dev",
         summary,
       },
     };

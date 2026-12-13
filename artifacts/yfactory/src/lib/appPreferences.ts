@@ -8,7 +8,6 @@ export type DefaultAppSection =
   | 'chat'
   | 'image'
   | 'stories'
-  | 'code'
   | 'students';
 
 export type FloatingHandlePosition = {
@@ -61,7 +60,6 @@ const VALID_DEFAULT_SECTIONS = new Set<DefaultAppSection>([
   'chat',
   'image',
   'stories',
-  'code',
   'students',
 ]);
 

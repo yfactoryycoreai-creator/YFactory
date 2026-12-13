@@ -100,8 +100,8 @@ test('default launch section persists independently of chat conversation keys', 
   assert.equal(readDefaultAppSection(), 'stories');
   assert.equal(env.store.has('yfactory.chat.activeConversationId'), false);
 
-  writeDefaultAppSection('code');
-  assert.equal(readDefaultAppSection(), 'code');
+  writeDefaultAppSection('students');
+  assert.equal(readDefaultAppSection(), 'students');
 });
 
 test('voice preference, profile display name, and first-login prompt persist per uid', () => {
