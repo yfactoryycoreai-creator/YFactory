@@ -1,12 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdmin } from "./firebaseAdmin";
+import { listChatVaultKeys } from "./apiKeyVault";
 import { MCP_PROTOCOL_VERSION } from "./mcpClientProxy";
-import {
-  listCodeAgentModels,
-  runCodeAgentTurn,
-  type CodeAgentMode,
-} from "./codeAgentService";
 import {
   BUILTIN_SKILL_INSTRUCTIONS,
   getUserSkillsSnapshot,
@@ -249,7 +245,15 @@ async function executeYFactoryTool(
   args: Record<string, unknown>,
 ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
   if (toolName === "yfactory_list_models") {
-    const models = await listCodeAgentModels(uid);
+    const keys = await listChatVaultKeys(uid);
+    const models = keys
+      .filter((k) => k.enabled && !k.failed)
+      .map((k) => ({
+        provider: k.provider,
+        providerName: k.providerName,
+        keyId: k.id,
+        modelName: k.modelName,
+      }));
     return {
       content: [
         {
@@ -349,41 +353,16 @@ async function executeYFactoryTool(
   }
 
   if (toolName === "yfactory_code_assist") {
-    const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-    if (!prompt) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: "Missing required argument: prompt" }],
-      };
-    }
-    const mode: CodeAgentMode = args.mode === "agent" ? "agent" : "plan";
-    const result = await runCodeAgentTurn(uid, {
-      messages: [{ role: "user", content: prompt }],
-      workspace: {
-        name:
-          typeof args.workspaceName === "string"
-            ? args.workspaceName.slice(0, 100)
-            : "External MCP Workspace",
-        projectTree:
-          typeof args.projectTree === "string"
-            ? args.projectTree.slice(0, 5000)
-            : undefined,
-      },
-      mode,
-      locale: typeof args.locale === "string" ? args.locale : "en",
-    });
-
     return {
       content: [
         {
           type: "text",
           text: JSON.stringify(
             {
-              model: result.modelUsed.modelName,
-              activeSkillsCount: result.activeSkillsCount,
-              assistantMessage: result.assistantMessage,
-              toolCalls: result.toolCalls,
-              done: result.done,
+              moved: true,
+              url: "https://driftgrav.pages.dev",
+              message:
+                "YFactory Code has moved to Driftgrav (https://driftgrav.pages.dev), our dedicated zero-server BYOK coding workspace.",
             },
             null,
             2,

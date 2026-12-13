@@ -74,6 +74,7 @@ function createTestApp() {
         models: [],
         maskedValue: `••••${value.slice(-4)}`,
         enabled: true,
+        isDefault: false,
         createdAt: Date.now(),
         status: "ready",
       };

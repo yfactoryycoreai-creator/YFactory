@@ -598,8 +598,8 @@
   line-height: 1.2;
 }
 
-.tabs.tabs-six .tab.tab-code-item.active {
-  border-color: color-mix(in srgb, var(--app-accent) 44%, transparent);
+.tabs.tabs-six .tab.tab-driftgrav-link {
+  text-decoration: none;
 }
 
 @media (min-width: 720px) {

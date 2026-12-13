@@ -14,6 +14,7 @@ import {
   BookMarked,
   BookOpen,
   Camera,
+  Code2,
   Download,
   Clapperboard,
   GraduationCap,
@@ -42,11 +43,7 @@ import LoginPage from '@/pages/login';
 import SettingsPage from '@/pages/settings';
 import NotFound from '@/pages/not-found';
 import ChatScreen from '@/components/chat-screen';
-import YCodeLogo from '@/components/ycode-logo';
-import {
-  CodeSectionHub,
-  StudentsSectionHub,
-} from '@/components/section-hubs';
+import { StudentsSectionHub } from '@/components/section-hubs';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
 import ConnectorsHubModal from '@/components/connectors-hub-modal';
@@ -143,7 +140,9 @@ import {
 
 const queryClient = new QueryClient();
 
-type AppSection = 'image' | 'chat' | 'stories' | 'code' | 'students';
+const DRIFTGRAV_URL = 'https://driftgrav.pages.dev';
+
+type AppSection = 'image' | 'chat' | 'stories' | 'students';
 
 const StoryFactory = lazy(() => import('@/components/story-factory'));
 const BookPublisher = lazy(() => import('@/components/book-publisher'));
@@ -1141,18 +1140,16 @@ function Home() {
             <BookOpen size={19} />
             <span>{t('tabs.stories')}</span>
           </button>
-          <button
-            ref={(el) => { tabButtonRefs.current.code = el; }}
-            type="button"
-            role="tab"
-            aria-selected={activeSection === 'code'}
-            className={`tab tab-code-item${activeSection === 'code' ? ' active' : ''}`}
-            onClick={() => selectSection('code')}
-            data-testid="tab-code"
+          <a
+            href={DRIFTGRAV_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="tab tab-driftgrav-link"
+            data-testid="link-driftgrav"
           >
-            <YCodeLogo size={22} />
-            <span>{locale.startsWith('ar') ? 'البرمجة' : 'Code'}</span>
-          </button>
+            <Code2 size={19} aria-hidden="true" />
+            <span>Driftgrav</span>
+          </a>
           <button
             ref={(el) => { tabButtonRefs.current.students = el; }}
             type="button"
@@ -1185,7 +1182,9 @@ function Home() {
             onExecuteStoryAgent={executeChatStoryAgent}
             onOpenImagePage={openImageWorkspaceFromChat}
             onOpenStoryPage={openStoryWorkspaceFromChat}
-            onOpenCodePage={() => selectSection('code')}
+            onOpenCodePage={() => {
+              window.open(DRIFTGRAV_URL, '_blank', 'noopener,noreferrer');
+            }}
             onOpenStudentsPage={() => selectSection('students')}
             onOpenProviderCenter={(providerId) => openProviderCenterFromHub(providerId)}
             onOpenConnectors={() => setConnectorsOpen(true)}
@@ -1258,18 +1257,6 @@ function Home() {
                 />
               )}
             </Suspense>
-          </ErrorBoundary>
-        )}
-
-        {activeSection === 'code' && (
-          <ErrorBoundary FallbackComponent={MediaTabFallback}>
-            <CodeSectionHub
-              locale={locale}
-              getIdToken={getUserIdToken}
-              onOpenProviderCenter={openProviderCenterFromHub}
-              onOpenChat={() => selectSection('chat')}
-                onOpenConnectors={() => setConnectorsOpen(true)}
-            />
           </ErrorBoundary>
         )}
 
@@ -1628,7 +1615,9 @@ function Home() {
         locale={locale}
         getIdToken={user ? getUserIdToken : undefined}
         onClose={() => setConnectorsOpen(false)}
-        onOpenCodeTab={() => selectSection('code')}
+        onOpenCodeTab={() => {
+          window.open(DRIFTGRAV_URL, '_blank', 'noopener,noreferrer');
+        }}
       />
       {namePromptOpen && (
         <div

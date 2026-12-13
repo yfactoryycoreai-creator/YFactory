@@ -7,7 +7,6 @@ import {
   BookOpen,
   Check,
   ChevronRight,
-  Code2,
   Globe2,
   GraduationCap,
   HardDrive,
@@ -145,14 +144,6 @@ function getSectionMeta(
       desc: isAr
         ? 'افتح مصنع القصص المصوّرة وناشر كتب PDF مباشرةً'
         : 'Launch into Story Factory & PDF Book Publisher',
-    };
-  }
-  if (section === 'code') {
-    return {
-      label: isAr ? 'البرمجة (YF Code)' : isFr ? 'Code' : 'Code (YF Code)',
-      desc: isAr
-        ? 'افتح مساحة البرمجة المرتبطة بـ IDE مباشرةً'
-        : 'Launch into your IDE-connected coding workspace',
     };
   }
   return {
@@ -825,7 +816,6 @@ export default function SettingsPage({
                   { id: 'chat', icon: <MessageCircle size={18} /> },
                   { id: 'image', icon: <ImageIcon size={18} /> },
                   { id: 'stories', icon: <BookOpen size={18} /> },
-                  { id: 'code', icon: <Code2 size={18} /> },
                   { id: 'students', icon: <GraduationCap size={18} /> },
                 ] as const
               ).map(({ id, icon }) => {
