@@ -1,6 +1,11 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, Link2, X } from "lucide-react";
 import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
+import {
+  splitIntoFadeWordParts,
+  splitMarkdownIntoBlockChunks,
+  stabilizeStreamingInlineSyntax,
+} from "@/lib/streaming/markdownBlocks";
 
 type ChatMarkdownProps = {
   content: string;
@@ -12,7 +17,7 @@ type ChatMarkdownProps = {
 };
 
 type MarkdownBlock =
-  | { type: "code"; language: string; code: string }
+  | { type: "code"; language: string; code: string; open?: boolean }
   | { type: "math"; expression: string }
   | { type: "heading"; level: 1 | 2 | 3 | 4; text: string }
   | { type: "ul"; items: string[] }
@@ -63,17 +68,24 @@ function parseBlocks(raw: string): MarkdownBlock[] {
     if (fenceMatch) {
       const language = fenceMatch[1] ?? "";
       const codeLines: string[] = [];
+      let closed = false;
       index += 1;
       while (index < lines.length) {
         const current = lines[index] ?? "";
         if (/^```\s*$/.test(current.trim())) {
+          closed = true;
           index += 1;
           break;
         }
         codeLines.push(current);
         index += 1;
       }
-      blocks.push({ type: "code", language, code: codeLines.join("\n") });
+      blocks.push({
+        type: "code",
+        language,
+        code: codeLines.join("\n"),
+        open: !closed,
+      });
       continue;
     }
 
@@ -197,11 +209,39 @@ function parseBlocks(raw: string): MarkdownBlock[] {
   return blocks;
 }
 
+/**
+ * Renders plain text with whole-word soft fade-in spans when `fadeWords` is true.
+ * Words are never split mid-word so Arabic cursive joining remains 100% intact.
+ */
+function renderPlainTextSegment(
+  segment: string,
+  keyPrefix: string,
+  fadeWords: boolean,
+  wordCounter: { count: number },
+): ReactNode {
+  if (!fadeWords) return segment;
+  const parts = splitIntoFadeWordParts(segment);
+  return parts.map((part) => {
+    const idx = wordCounter.count++;
+    if (!part.isWord) {
+      return <Fragment key={`${keyPrefix}-s-${idx}`}>{part.text}</Fragment>;
+    }
+    return (
+      <span className="yf-stream-word" key={`${keyPrefix}-w-${idx}`}>
+        {part.text}
+      </span>
+    );
+  });
+}
+
 function renderInline(
-  text: string,
+  rawText: string,
   keyPrefix: string,
   onLinkPress: (url: string, label: string) => void,
+  fadeWords = false,
+  wordCounter: { count: number } = { count: 0 },
 ): ReactNode[] {
+  const text = fadeWords ? stabilizeStreamingInlineSyntax(rawText) : rawText;
   const nodes: ReactNode[] = [];
   const tokenRegex =
     /`([^`]+)`|\$([^\s$][^$]*[^\s$]|[^\s$])\$|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]"'»]+)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
@@ -211,38 +251,59 @@ function renderInline(
 
   while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      nodes.push(
+        <Fragment key={`${keyPrefix}-t-${tokenIndex++}`}>
+          {renderPlainTextSegment(
+            text.slice(lastIndex, match.index),
+            `${keyPrefix}-p`,
+            fadeWords,
+            wordCounter,
+          )}
+        </Fragment>,
+      );
     }
     const key = `${keyPrefix}-${tokenIndex++}`;
     if (match[1] !== undefined) {
       nodes.push(
-        <code className="chat-md-inline-code" dir="ltr" key={key}>
+        <code
+          className={`chat-md-inline-code ${fadeWords ? "yf-stream-word" : ""}`}
+          dir="ltr"
+          key={key}
+        >
           {match[1]}
         </code>,
       );
     } else if (match[2] !== undefined) {
       nodes.push(
-        <span className="chat-md-math-inline" dir="ltr" key={key}>
+        <span
+          className={`chat-md-math-inline ${fadeWords ? "yf-stream-word" : ""}`}
+          dir="ltr"
+          key={key}
+        >
           {match[2]}
         </span>,
       );
     } else if (match[3] !== undefined && match[4] !== undefined) {
       const safeUrl = match[4];
       const linkLabel = match[3];
-      nodes.push(
-        <a
-          className="chat-md-link"
-          href={safeUrl}
-          rel="noopener noreferrer"
-          key={key}
-          onClick={(e) => {
-            e.preventDefault();
-            onLinkPress(safeUrl, linkLabel);
-          }}
-        >
-          {linkLabel}
-        </a>,
-      );
+      if (isSafeExternalUrl(safeUrl)) {
+        nodes.push(
+          <a
+            className={`chat-md-link ${fadeWords ? "yf-stream-word" : ""}`}
+            href={safeUrl}
+            rel="noopener noreferrer"
+            key={key}
+            onClick={(e) => {
+              e.preventDefault();
+              onLinkPress(safeUrl, linkLabel);
+            }}
+          >
+            {linkLabel}
+          </a>,
+        );
+      } else {
+        nodes.push(linkLabel);
+      }
     } else if (match[5] !== undefined) {
       const rawMatched = match[5];
       const { cleaned: cleanedUrl, trailing } = trimLinkPunct(rawMatched);
@@ -250,7 +311,7 @@ function renderInline(
         nodes.push(
           <Fragment key={key}>
             <a
-              className="chat-md-link chat-md-bare-url"
+              className={`chat-md-link chat-md-bare-url ${fadeWords ? "yf-stream-word" : ""}`}
               href={cleanedUrl}
               dir="ltr"
               rel="noopener noreferrer"
@@ -270,38 +331,53 @@ function renderInline(
     } else if (match[6] !== undefined) {
       nodes.push(
         <strong key={key}>
-          {renderInline(match[6], key, onLinkPress)}
+          {renderInline(match[6], key, onLinkPress, fadeWords, wordCounter)}
         </strong>,
       );
     } else if (match[7] !== undefined) {
       nodes.push(
-        <del key={key}>{renderInline(match[7], key, onLinkPress)}</del>,
+        <del key={key}>
+          {renderInline(match[7], key, onLinkPress, fadeWords, wordCounter)}
+        </del>,
       );
     } else if (match[8] !== undefined) {
       nodes.push(
-        <em key={key}>{renderInline(match[8], key, onLinkPress)}</em>,
+        <em key={key}>
+          {renderInline(match[8], key, onLinkPress, fadeWords, wordCounter)}
+        </em>,
       );
     }
     lastIndex = tokenRegex.lastIndex;
   }
 
   if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    nodes.push(
+      <Fragment key={`${keyPrefix}-tail-${tokenIndex++}`}>
+        {renderPlainTextSegment(
+          text.slice(lastIndex),
+          `${keyPrefix}-pt`,
+          fadeWords,
+          wordCounter,
+        )}
+      </Fragment>,
+    );
   }
 
   return nodes;
 }
 
-function CodeBlock({
+const CodeBlock = memo(function CodeBlock({
   language,
   code,
   copyLabel,
   copiedLabel,
+  isStreamingOpen = false,
 }: {
   language: string;
   code: string;
   copyLabel: string;
   copiedLabel: string;
+  isStreamingOpen?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const codeLines = code.split("\n");
@@ -317,7 +393,10 @@ function CodeBlock({
   };
 
   return (
-    <div className="chat-md-codeblock" dir="ltr">
+    <div
+      className={`chat-md-codeblock ${isStreamingOpen ? "is-streaming-code" : ""}`}
+      dir="ltr"
+    >
       <div className="chat-md-code-header">
         <span className="chat-md-code-lang">{language || "code"}</span>
         <button
@@ -338,7 +417,14 @@ function CodeBlock({
         <pre>
           <code>
             {codeLines.map((line, lineIndex) => (
-              <span className="chat-md-code-line" key={lineIndex}>
+              <span
+                className={`chat-md-code-line ${
+                  isStreamingOpen && lineIndex === codeLines.length - 1
+                    ? "yf-stream-word"
+                    : ""
+                }`}
+                key={lineIndex}
+              >
                 <span className="chat-md-line-num" aria-hidden="true">
                   {lineIndex + 1}
                 </span>
@@ -350,7 +436,169 @@ function CodeBlock({
       </div>
     </div>
   );
-}
+});
+
+type MemoMarkdownChunkProps = {
+  raw: string;
+  chunkIndex: number;
+  isActive: boolean;
+  copyLabel: string;
+  copiedLabel: string;
+  onLinkPress: (url: string, label: string) => void;
+};
+
+/**
+ * Memoized top-level Markdown chunk.
+ * Settled chunks (isActive === false) keep their exact `raw` string across
+ * streaming ticks so React skips re-parsing and re-rendering earlier
+ * paragraphs for 60fps mobile performance.
+ */
+const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
+  raw,
+  chunkIndex,
+  isActive,
+  copyLabel,
+  copiedLabel,
+  onLinkPress,
+}: MemoMarkdownChunkProps) {
+  const blocks = useMemo(() => parseBlocks(raw), [raw]);
+
+  return (
+    <>
+      {blocks.map((block, blockIndex) => {
+        const key = `md-${chunkIndex}-${blockIndex}`;
+        const fadeActive = isActive && blockIndex === blocks.length - 1;
+        switch (block.type) {
+          case "code":
+            return (
+              <CodeBlock
+                key={key}
+                language={block.language}
+                code={block.code}
+                copyLabel={copyLabel}
+                copiedLabel={copiedLabel}
+                isStreamingOpen={fadeActive && Boolean(block.open)}
+              />
+            );
+          case "math":
+            return (
+              <div className="chat-md-math-block" dir="ltr" key={key}>
+                <code>{block.expression}</code>
+              </div>
+            );
+          case "heading": {
+            const Tag = `h${block.level}` as "h1" | "h2" | "h3" | "h4";
+            return (
+              <Tag className={`chat-md-h${block.level}`} dir="auto" key={key}>
+                {renderInline(block.text, key, onLinkPress, fadeActive)}
+              </Tag>
+            );
+          }
+          case "ul":
+            return (
+              <ul className="chat-md-list chat-md-ul" dir="auto" key={key}>
+                {block.items.map((item, itemIndex) => (
+                  <li dir="auto" key={`${key}-${itemIndex}`}>
+                    {renderInline(
+                      item,
+                      `${key}-${itemIndex}`,
+                      onLinkPress,
+                      fadeActive && itemIndex === block.items.length - 1,
+                    )}
+                  </li>
+                ))}
+              </ul>
+            );
+          case "ol":
+            return (
+              <ol className="chat-md-list chat-md-ol" dir="auto" key={key}>
+                {block.items.map((item, itemIndex) => (
+                  <li dir="auto" key={`${key}-${itemIndex}`}>
+                    {renderInline(
+                      item,
+                      `${key}-${itemIndex}`,
+                      onLinkPress,
+                      fadeActive && itemIndex === block.items.length - 1,
+                    )}
+                  </li>
+                ))}
+              </ol>
+            );
+          case "blockquote":
+            return (
+              <blockquote className="chat-md-quote" dir="auto" key={key}>
+                {block.lines.map((line, lineIndex) => (
+                  <p dir="auto" key={`${key}-${lineIndex}`}>
+                    {renderInline(
+                      line,
+                      `${key}-${lineIndex}`,
+                      onLinkPress,
+                      fadeActive && lineIndex === block.lines.length - 1,
+                    )}
+                  </p>
+                ))}
+              </blockquote>
+            );
+          case "table":
+            return (
+              <div className="chat-md-table-wrap" key={key}>
+                <table className="chat-md-table" dir="auto">
+                  <thead>
+                    <tr>
+                      {block.headers.map((header, headerIndex) => (
+                        <th dir="auto" key={`${key}-h-${headerIndex}`}>
+                          {renderInline(
+                            header,
+                            `${key}-h-${headerIndex}`,
+                            onLinkPress,
+                            false,
+                          )}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {block.rows.map((row, rowIndex) => (
+                      <tr key={`${key}-r-${rowIndex}`}>
+                        {block.headers.map((_, colIndex) => (
+                          <td dir="auto" key={`${key}-c-${rowIndex}-${colIndex}`}>
+                            {renderInline(
+                              row[colIndex] ?? "",
+                              `${key}-c-${rowIndex}-${colIndex}`,
+                              onLinkPress,
+                              fadeActive && rowIndex === block.rows.length - 1,
+                            )}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          case "hr":
+            return <hr className="chat-md-hr" key={key} />;
+          case "paragraph":
+            return (
+              <p className="chat-md-p" dir="auto" key={key}>
+                {block.lines.map((line, lineIndex) => (
+                  <Fragment key={`${key}-${lineIndex}`}>
+                    {lineIndex > 0 && <br />}
+                    {renderInline(
+                      line,
+                      `${key}-${lineIndex}`,
+                      onLinkPress,
+                      fadeActive && lineIndex === block.lines.length - 1,
+                    )}
+                  </Fragment>
+                ))}
+              </p>
+            );
+        }
+      })}
+    </>
+  );
+});
 
 export default function ChatMarkdown({
   content,
@@ -389,11 +637,11 @@ export default function ChatMarkdown({
       ? "Actions du lien"
       : "Link options";
 
-  const handleLinkPress = (url: string, label: string) => {
+  const handleLinkPress = useCallback((url: string, label: string) => {
     if (!isSafeExternalUrl(url)) return;
     setLinkCopied(false);
     setActiveLink({ url, label });
-  };
+  }, []);
 
   const handleOpenExternal = () => {
     if (!activeLink || !isSafeExternalUrl(activeLink.url)) return;
@@ -416,120 +664,26 @@ export default function ChatMarkdown({
     }
   };
 
-  const blocks = parseBlocks(content);
+  const segments = useMemo(
+    () => splitMarkdownIntoBlockChunks(content, streaming),
+    [content, streaming],
+  );
 
   return (
     <div
       className={`chat-markdown chat-md ${streaming ? "chat-markdown-streaming" : ""}`}
     >
-      {blocks.map((block, index) => {
-        const key = `md-${index}`;
-        switch (block.type) {
-          case "code":
-            return (
-              <CodeBlock
-                key={key}
-                language={block.language}
-                code={block.code}
-                copyLabel={copyLabel}
-                copiedLabel={copiedLabel}
-              />
-            );
-          case "math":
-            return (
-              <div className="chat-md-math-block" dir="ltr" key={key}>
-                <code>{block.expression}</code>
-              </div>
-            );
-          case "heading": {
-            const Tag = `h${block.level}` as "h1" | "h2" | "h3" | "h4";
-            return (
-              <Tag className={`chat-md-h${block.level}`} dir="auto" key={key}>
-                {renderInline(block.text, key, handleLinkPress)}
-              </Tag>
-            );
-          }
-          case "ul":
-            return (
-              <ul className="chat-md-list chat-md-ul" dir="auto" key={key}>
-                {block.items.map((item, itemIndex) => (
-                  <li key={`${key}-${itemIndex}`}>
-                    {renderInline(item, `${key}-${itemIndex}`, handleLinkPress)}
-                  </li>
-                ))}
-              </ul>
-            );
-          case "ol":
-            return (
-              <ol className="chat-md-list chat-md-ol" dir="auto" key={key}>
-                {block.items.map((item, itemIndex) => (
-                  <li key={`${key}-${itemIndex}`}>
-                    {renderInline(item, `${key}-${itemIndex}`, handleLinkPress)}
-                  </li>
-                ))}
-              </ol>
-            );
-          case "blockquote":
-            return (
-              <blockquote className="chat-md-quote" dir="auto" key={key}>
-                {block.lines.map((line, lineIndex) => (
-                  <p key={`${key}-${lineIndex}`}>
-                    {renderInline(line, `${key}-${lineIndex}`, handleLinkPress)}
-                  </p>
-                ))}
-              </blockquote>
-            );
-          case "table":
-            return (
-              <div className="chat-md-table-wrap" key={key}>
-                <table className="chat-md-table" dir="auto">
-                  <thead>
-                    <tr>
-                      {block.headers.map((header, headerIndex) => (
-                        <th key={`${key}-h-${headerIndex}`}>
-                          {renderInline(
-                            header,
-                            `${key}-h-${headerIndex}`,
-                            handleLinkPress,
-                          )}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, rowIndex) => (
-                      <tr key={`${key}-r-${rowIndex}`}>
-                        {block.headers.map((_, colIndex) => (
-                          <td key={`${key}-c-${rowIndex}-${colIndex}`}>
-                            {renderInline(
-                              row[colIndex] ?? "",
-                              `${key}-c-${rowIndex}-${colIndex}`,
-                              handleLinkPress,
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          case "hr":
-            return <hr className="chat-md-hr" key={key} />;
-          case "paragraph":
-            return (
-              <p className="chat-md-p" dir="auto" key={key}>
-                {block.lines.map((line, lineIndex) => (
-                  <Fragment key={`${key}-${lineIndex}`}>
-                    {lineIndex > 0 && <br />}
-                    {renderInline(line, `${key}-${lineIndex}`, handleLinkPress)}
-                  </Fragment>
-                ))}
-              </p>
-            );
-        }
-      })}
-      {streaming && <span className="chat-stream-cursor" aria-hidden="true" />}
+      {segments.map((segment, index) => (
+        <MemoMarkdownChunk
+          key={`chunk-${index}`}
+          raw={segment.raw}
+          chunkIndex={index}
+          isActive={segment.isActive}
+          copyLabel={copyLabel}
+          copiedLabel={copiedLabel}
+          onLinkPress={handleLinkPress}
+        />
+      ))}
 
       {activeLink && (
         <div

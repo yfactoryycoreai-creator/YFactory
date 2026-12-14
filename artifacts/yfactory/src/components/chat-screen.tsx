@@ -238,6 +238,7 @@ import {
 import { getChatUiStrings, type ChatUiStrings } from "@/lib/chatUiStrings";
 import { isRtlLanguage } from "@/lib/languages";
 import { loadVaultKeys, type VaultKey } from "@/lib/apiKeyVault";
+import { SmoothStreamPacer } from "@/lib/streaming/smoothStreamPacer";
 import type { StoryRecord } from "@/lib/stories";
 
 type ChatScreenProps = {
@@ -276,6 +277,7 @@ type ChatMessage = {
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
   progressSteps?: ChatProgressStep[];
+  thinkingDurationMs?: number;
   agentAction?: ChatAgentCardState;
   createdAt: number;
 };
@@ -542,6 +544,9 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
     ...(m.progressSteps && m.progressSteps.length > 0
       ? { progressSteps: m.progressSteps }
       : {}),
+    ...(typeof m.thinkingDurationMs === "number" && Number.isFinite(m.thinkingDurationMs)
+      ? { thinkingDurationMs: m.thinkingDurationMs }
+      : {}),
     createdAt: m.createdAt,
   }));
 }
@@ -598,6 +603,30 @@ function formatMinimalStepCount(count: number, locale: string): string {
     return safeCount === 1 ? "1 étape" : `${safeCount} étapes`;
   }
   return safeCount === 1 ? "1 step" : `${safeCount} steps`;
+}
+
+function formatThoughtDurationLabel(
+  durationMs: number | undefined,
+  totalSteps: number,
+  locale: string,
+): string {
+  const lower = (locale || "en").toLowerCase();
+  const hasDuration = typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0;
+  const seconds = hasDuration ? Math.max(1, Math.round(durationMs / 1000)) : null;
+
+  if (seconds !== null) {
+    const base = lower.startsWith("ar")
+      ? `فكّر لمدة ${seconds} ث`
+      : lower.startsWith("fr")
+        ? `Réflexion pendant ${seconds} s`
+        : `Thought for ${seconds}s`;
+    if (totalSteps > 1) {
+      return `${base} · ${formatMinimalStepCount(totalSteps, locale)}`;
+    }
+    return base;
+  }
+
+  return formatMinimalStepCount(totalSteps, locale);
 }
 
 export default function ChatScreen({
@@ -826,6 +855,7 @@ export default function ChatScreen({
   const [homeModal, setHomeModal] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const pacerRef = useRef<SmoothStreamPacer | null>(null);
   const stopVoiceRef = useRef<(() => void) | null>(null);
   const attCtrlRef = useRef(new Map<string, AbortController>());
   const installRef = useRef<BeforeInstallPromptEvent | null>(null);
@@ -842,6 +872,9 @@ export default function ChatScreen({
   const menuRef = useRef<HTMLDivElement>(null);
   const focusRef = useRef<HTMLElement | null>(null);
   const autoScrollRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const scrollRafRef = useRef<number | null>(null);
+  const programmaticScrollRef = useRef(false);
   const toastRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeConvId;
@@ -887,7 +920,13 @@ export default function ChatScreen({
   useEffect(() => () => {
     convSessionRef.current += 1;
     activeRunIdRef.current = null;
+    pacerRef.current?.stop();
+    pacerRef.current = null;
     abortRef.current?.abort();
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
     stopVoiceRef.current?.();
     attCtrlRef.current.forEach((ctrl) => ctrl.abort());
     attCtrlRef.current.clear();
@@ -922,6 +961,8 @@ export default function ChatScreen({
       convSessionRef.current += 1;
       const openSession = convSessionRef.current;
       activeRunIdRef.current = null;
+      pacerRef.current?.stop();
+      pacerRef.current = null;
       abortRef.current?.abort();
       setSending(false);
       setStreamId(null);
@@ -959,6 +1000,7 @@ export default function ChatScreen({
             generatedFiles: m.generatedFiles,
             sources: m.sources,
             progressSteps: m.progressSteps,
+            thinkingDurationMs: m.thinkingDurationMs,
             createdAt: m.createdAt,
           })),
         );
@@ -1532,6 +1574,8 @@ export default function ChatScreen({
   const startNewChat = (projectOverride?: ProjectRecord | null) => {
     convSessionRef.current += 1;
     activeRunIdRef.current = null;
+    pacerRef.current?.stop();
+    pacerRef.current = null;
     abortRef.current?.abort();
     setSending(false);
     setStreamId(null);
@@ -1666,7 +1710,18 @@ export default function ChatScreen({
   useEffect(() => {
     const el = threadRef.current;
     if (!el || !autoScrollRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const target = threadRef.current;
+      if (!target || !autoScrollRef.current) return;
+      const dist = target.scrollHeight - target.scrollTop - target.clientHeight;
+      if (dist > 1) {
+        programmaticScrollRef.current = true;
+        target.scrollTop = target.scrollHeight;
+        lastScrollTopRef.current = target.scrollTop;
+      }
+    });
   }, [messages, sending]);
 
   useEffect(() => {
@@ -1784,17 +1839,31 @@ export default function ChatScreen({
   const onThreadScroll = () => {
     const el = threadRef.current;
     if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    autoScrollRef.current = dist < 80;
-    setShowDown(dist > 180);
+    const currentTop = el.scrollTop;
+    const dist = el.scrollHeight - currentTop - el.clientHeight;
+    const movedUp = currentTop < lastScrollTopRef.current - 3;
+    lastScrollTopRef.current = currentTop;
+
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false;
+      return;
+    }
+
+    if (movedUp && dist > 16) {
+      autoScrollRef.current = false;
+    } else if (dist <= 28) {
+      autoScrollRef.current = true;
+    }
+
+    setShowDown(dist > 64 && !autoScrollRef.current);
   };
 
   const scrollBottom = () => {
     const el = threadRef.current;
     if (!el) return;
     autoScrollRef.current = true;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     setShowDown(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
 
 
@@ -1914,6 +1983,7 @@ ${candidate}` : candidate));
   };
 
   const stopGen = () => {
+    pacerRef.current?.stop();
     abortRef.current?.abort();
   };
 
@@ -2273,6 +2343,29 @@ ${candidate}` : candidate));
     let finalMsgs: ChatMessage[] = hist;
     let hasAssistantInFinal = false;
     let parsedCmd: ChatAgentCommand | null = null;
+    const streamStartedAt = Date.now();
+    let firstTokenAt: number | null = null;
+
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const pacer = new SmoothStreamPacer({
+      reducedMotion: prefersReducedMotion,
+      onUpdate: (displayedText) => {
+        if (!isStillActiveSession()) return;
+        const stepsSnap = liveSteps;
+        setMessages((cur) =>
+          cur.map((m) =>
+            m.id === aid
+              ? { ...m, text: displayedText, progressSteps: stepsSnap }
+              : m,
+          ),
+        );
+      },
+    });
+    pacerRef.current = pacer;
 
     try {
       const tok = await getIdToken();
@@ -2289,11 +2382,13 @@ ${candidate}` : candidate));
         {
           signal: ctrl.signal,
           onDelta: (chunk) => {
+            if (ctrl.signal.aborted || pacer.isStopped()) return;
             acc += chunk;
             const visibleSnap = stripStreamingActionBlocks(acc);
 
             if (!hasReceivedDelta) {
               hasReceivedDelta = true;
+              firstTokenAt = Date.now();
               liveSteps = applyLiveStepEvent(liveSteps, {
                 type: "update",
                 id: "stream",
@@ -2327,17 +2422,17 @@ ${candidate}` : candidate));
               });
             }
 
-            if (isStillActiveSession()) {
-              const stepsSnap = liveSteps;
-              setMessages((cur) =>
-                cur.map((m) =>
-                  m.id === aid ? { ...m, text: visibleSnap, progressSteps: stepsSnap } : m,
-                ),
-              );
-            }
+            pacer.setTarget(visibleSnap);
           },
         },
       );
+
+      // Smoothly drain any remaining buffered words (including single-shot
+      // non-streaming provider responses) before finalizing.
+      await pacer.markComplete();
+      if (ctrl.signal.aborted || pacer.isStopped()) {
+        throw new ChatStreamAbortedError();
+      }
 
       commitLiveSteps({
         type: "complete",
@@ -2512,6 +2607,10 @@ ${candidate}` : candidate));
             )
           : "");
 
+      const thinkingDurationMs = Math.max(
+        1000,
+        (firstTokenAt ?? Date.now()) - streamStartedAt,
+      );
       const realSources = extractRealSourcesFromText(finalVisibleText);
       if (fileCreationCancelled) parsedCmd = null;
       finalMsgs = [
@@ -2524,6 +2623,7 @@ ${candidate}` : candidate));
           ...(realSources.length > 0 ? { sources: realSources } : {}),
           ...(builtFileRefs.length > 0 ? { generatedFiles: builtFileRefs } : {}),
           progressSteps: liveSteps,
+          thinkingDurationMs,
           ...(fileCreationCancelled ? { stopped: true } : {}),
           ...(parsedCmd
             ? { agentAction: { command: parsedCmd, status: "running" as const } }
@@ -2536,7 +2636,14 @@ ${candidate}` : candidate));
       if (isStillActiveSession()) setMessages(finalMsgs);
     } catch (err) {
       const aborted =
-        err instanceof ChatStreamAbortedError || ctrl.signal.aborted;
+        err instanceof ChatStreamAbortedError ||
+        ctrl.signal.aborted ||
+        pacer.isStopped();
+      const frozenDisplayed = pacer.stop();
+      const thinkingDurationMs = Math.max(
+        1000,
+        (firstTokenAt ?? Date.now()) - streamStartedAt,
+      );
       const code: ChatFailureCode =
         err instanceof ChatApiError ? err.code : "timeout";
       const failDetail = aborted
@@ -2548,8 +2655,10 @@ ${candidate}` : candidate));
         detail: failDetail,
       });
 
-      const cleanPartial = stripStreamingActionBlocks(acc);
-      const partialText = cleanPartial || acc.trim();
+      const cleanPartial = aborted
+        ? frozenDisplayed.trim() || stripStreamingActionBlocks(acc)
+        : stripStreamingActionBlocks(acc);
+      const partialText = cleanPartial || (aborted ? frozenDisplayed.trim() : acc.trim());
 
       if (partialText) {
         const partialSources = extractRealSourcesFromText(partialText);
@@ -2563,6 +2672,7 @@ ${candidate}` : candidate));
             feedback: null,
             ...(partialSources.length > 0 ? { sources: partialSources } : {}),
             progressSteps: liveSteps,
+            thinkingDurationMs,
             ...(aborted ? { stopped: true } : {}),
             createdAt: ats,
           },
@@ -2582,6 +2692,7 @@ ${candidate}` : candidate));
               modelName: modelLabel,
               feedback: null,
               progressSteps: liveSteps,
+              thinkingDurationMs,
               ...(aborted ? { stopped: true } : {}),
               createdAt: ats,
             },
@@ -2591,6 +2702,7 @@ ${candidate}` : candidate));
 
       if (!aborted && isStillActiveSession()) setFailCode(code);
     } finally {
+      if (pacerRef.current === pacer) pacerRef.current = null;
       if (abortRef.current === ctrl) abortRef.current = null;
 
       if (hasAssistantInFinal) {
@@ -3713,7 +3825,11 @@ ${candidate}` : candidate));
           </button>
 
           <div className="chat-header-title-wrap">
-            <h1 data-testid="text-chat-title">
+            <h1
+              key={convsOpen ? "__convs__" : headerTitle}
+              className="yf-title-fade"
+              data-testid="text-chat-title"
+            >
               {convsOpen ? ui.convsTitle : headerTitle}
             </h1>
             {!convsOpen && (convPinned || convProject) && (
@@ -3987,6 +4103,11 @@ ${candidate}` : candidate));
           <section
             ref={threadRef}
             onScroll={onThreadScroll}
+            onWheel={(e) => {
+              if (e.deltaY < 0) {
+                autoScrollRef.current = false;
+              }
+            }}
             className="chat-thread"
             aria-live="polite"
             data-testid="chat-thread"
@@ -4253,10 +4374,53 @@ ${candidate}` : candidate));
                               stopped: msg.stopped,
                             },
                           );
-                          if (!summary) return null;
-                          const triggerLabel =
-                            summary.status === "completed"
-                              ? formatMinimalStepCount(summary.totalCount, locale)
+                          if (!summary) {
+                            if (isStr && !msg.text) {
+                              return (
+                                <div
+                                  className="yf-kimi-step-trigger is-running"
+                                  role="status"
+                                  data-testid="chat-thinking-indicator"
+                                >
+                                  <span className="yf-kimi-step-left">
+                                    <span className="yf-thinking-dots is-gold" aria-hidden="true">
+                                      <span />
+                                      <span />
+                                      <span />
+                                    </span>
+                                    <span className="yf-kimi-step-text" dir="auto">
+                                      {msg.modelName === "Image Generator"
+                                        ? ui.generatingImg
+                                        : isArChat
+                                          ? "جارٍ التفكير..."
+                                          : isFrChat
+                                            ? "Réflexion..."
+                                            : "Thinking..."}
+                                    </span>
+                                  </span>
+                                </div>
+                              );
+                            }
+                            return null;
+                          }
+                          const isInitialThinking =
+                            summary.status === "running" &&
+                            !msg.text &&
+                            summary.activeStep?.id === "stream";
+                          const triggerLabel = isInitialThinking
+                            ? msg.modelName === "Image Generator"
+                              ? ui.generatingImg
+                              : isArChat
+                                ? "جارٍ التفكير..."
+                                : isFrChat
+                                  ? "Réflexion..."
+                                  : "Thinking..."
+                            : summary.status === "completed"
+                              ? formatThoughtDurationLabel(
+                                  msg.thinkingDurationMs,
+                                  summary.totalCount,
+                                  locale,
+                                )
                               : summary.headline;
                           return (
                             <button
@@ -4274,16 +4438,23 @@ ${candidate}` : candidate));
                                   steps: summary.steps,
                                 });
                               }}
-                              data-testid="chat-progress-steps"
+                              data-testid={
+                                isInitialThinking
+                                  ? "chat-thinking-indicator"
+                                  : "chat-progress-steps"
+                              }
                             >
                               <span className="yf-kimi-step-left">
                                 {summary.status === "running" ? (
                                   <>
-                                    <LoaderCircle
-                                      size={14}
-                                      className="loading-spinner yf-kimi-step-spinner"
+                                    <span
+                                      className="yf-thinking-dots is-gold"
                                       aria-hidden="true"
-                                    />
+                                    >
+                                      <span />
+                                      <span />
+                                      <span />
+                                    </span>
                                     <span
                                       className="yf-kimi-step-text"
                                       dir="auto"
@@ -4296,19 +4467,19 @@ ${candidate}` : candidate));
                                   <>
                                     {summary.status === "failed" ? (
                                       <XCircle
-                                        size={14}
+                                        size={13}
                                         className="is-fail"
                                         aria-hidden="true"
                                       />
                                     ) : summary.status === "cancelled" ? (
                                       <AlertCircle
-                                        size={14}
+                                        size={13}
                                         className="is-cancel"
                                         aria-hidden="true"
                                       />
                                     ) : (
-                                      <CheckCircle2
-                                        size={14}
+                                      <Clock
+                                        size={13}
                                         className="is-ok"
                                         aria-hidden="true"
                                       />
@@ -4328,28 +4499,10 @@ ${candidate}` : candidate));
                           );
                         })()}
 
-                        {isStr && !msg.text ? (
-                          <div
-                            className="yf-thinking-pill"
-                            role="status"
-                            data-testid="chat-thinking-indicator"
-                          >
-                            <span className="yf-thinking-dots" aria-hidden="true">
-                              <span />
-                              <span />
-                              <span />
-                            </span>
-                            <span>
-                              {msg.modelName === "Image Generator"
-                                ? ui.generatingImg
-                                : isArChat
-                                  ? "يفكر..."
-                                  : isFrChat
-                                    ? "Réflexion..."
-                                    : "Thinking..."}
-                            </span>
-                          </div>
-                        ) : (
+                        {(msg.text.trim().length > 0 ||
+                          (msg.generatedImages && msg.generatedImages.length > 0) ||
+                          (msg.generatedFiles && msg.generatedFiles.length > 0) ||
+                          Boolean(msg.agentAction)) && (
                           <>
                             {msg.generatedImages &&
                               msg.generatedImages.length > 0 && (
@@ -4399,27 +4552,6 @@ ${candidate}` : candidate));
                                 locale={locale}
                                 onCopyLink={() => showToast(ui.copied)}
                               />
-                            )}
-                            {isStr &&
-                              msg.text.trim().length > 0 &&
-                              !msg.progressSteps?.some(
-                                (s) =>
-                                  s.id === "stream" && s.status !== "running",
-                              ) && (
-                              <div className="yf-writing-status" role="status">
-                                <span className="yf-thinking-dots" aria-hidden="true">
-                                  <span />
-                                  <span />
-                                  <span />
-                                </span>
-                                <span>
-                                  {isArChat
-                                    ? "يكتب..."
-                                    : isFrChat
-                                      ? "Rédaction..."
-                                      : "Writing..."}
-                                </span>
-                              </div>
                             )}
                             {msg.generatedFiles &&
                               msg.generatedFiles.length > 0 && (
@@ -4514,10 +4646,33 @@ ${candidate}` : candidate));
                             )}
                           </>
                         )}
-                        {msg.stopped && (
-                          <p className="chat-stopped-note">
-                            {ui.stoppedNote}
-                          </p>
+                        {msg.stopped && !isStr && (
+                          <div
+                            className="yf-interrupted-card"
+                            role="status"
+                            data-testid="chat-interrupted-card"
+                          >
+                            <div className="yf-interrupted-copy">
+                              <AlertCircle size={15} aria-hidden="true" />
+                              <span>
+                                {isArChat
+                                  ? "تم إيقاف الرد قبل اكتماله"
+                                  : isFrChat
+                                    ? "La réponse a été interrompue"
+                                    : "Response was interrupted"}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="yf-interrupted-retry-btn"
+                              disabled={sending}
+                              onClick={() => void regenerateMsg(msg.id)}
+                              data-testid={`button-retry-interrupted-${msg.id}`}
+                            >
+                              <RotateCcw size={14} aria-hidden="true" />
+                              <span>{ui.retry}</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                       {!isStr && msg.text.trim().length > 0 && (() => {
