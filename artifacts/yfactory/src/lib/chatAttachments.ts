@@ -54,7 +54,6 @@ export const DEFAULT_MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024; // 100 MB
 const MAX_RAW_IMAGE_VISION_BYTES = 25 * 1024 * 1024;
 const MAX_ENCODED_IMAGE_CHARS = 3_200_000;
 const MAX_TEXT_FILE_FALLBACK_BYTES = 4 * 1024 * 1024;
-const MAX_EXTRACTED_CHARS = 14_000;
 
 const TEXT_EXTENSIONS = new Set([
   'txt',
@@ -229,9 +228,6 @@ export async function processFileAttachment(
   const trimmed = rawText.replace(/\u0000/g, '').trim();
   if (!trimmed) throw new Error('empty_file');
 
-  if (trimmed.length > MAX_EXTRACTED_CHARS) {
-    return `${trimmed.slice(0, MAX_EXTRACTED_CHARS)}\n[...truncated]`;
-  }
   return trimmed;
 }
 

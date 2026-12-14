@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -13,6 +14,8 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  AudioLines,
   Bookmark,
   BookmarkCheck,
   BookOpen,
@@ -40,7 +43,6 @@ import {
   Video,
   Folder,
   FolderPlus,
-  GraduationCap,
   History,
   Image,
   Layers,
@@ -57,9 +59,10 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Search,
-  Send,
   Share2,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Square,
@@ -82,6 +85,8 @@ import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
 import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import PastedContentModal from "@/components/pasted-content-modal";
+import ChatVoiceOverlay from "@/components/chat-voice-overlay";
 import {
   createAndPersistChatFile,
   triggerFileDownload,
@@ -117,19 +122,19 @@ import {
   type AgentTaskItem,
 } from "@/lib/agentTasksApi";
 import {
-  buildCodeAgentSystemPrompt,
-  buildImageAgentSystemPrompt,
-  buildStoryAgentSystemPrompt,
-  buildStudentsAgentSystemPrompt,
-  buildUnifiedAgentSystemPrompt,
-  modelSupportsVideoInput,
-  buildYFactoryChatSystemPrompt,
+  buildPermissionAwareSystemPrompt,
+  DEFAULT_CHAT_PERMISSIONS,
   extractAgentCommand,
   extractAiFileCreationRequests,
+  isCommandPermitted,
+  modelSupportsVideoInput,
   readChatAutoNavigate,
+  resolveEffectivePermissions,
   type ChatAgentCommand,
-  type ChatAgentMode,
   type ChatAgentRunResult,
+  type ChatPermissionKey,
+  type ChatPermissions,
+  type EffectiveChatPermissions,
   type ImageAgentCommand,
   type StoryAgentCommand,
 } from "@/lib/chatAgent";
@@ -166,6 +171,14 @@ import {
   summarizeExecutionSteps,
   type ChatProgressStep,
 } from "@/lib/chatMessageUtils";
+import {
+  buildFullUserMessageForModel,
+  createPastedContentItem,
+  extractLargeInsertedPaste,
+  formatPastedCardMeta,
+  shouldConvertToPastedCard,
+  type PastedContentItem,
+} from "@/lib/pastedContent";
 import {
   applyChatFontSize,
   CHAT_FONT_SIZE_CHANGE_EVENT,
@@ -232,6 +245,7 @@ type ChatMessage = {
   bookmarked?: boolean;
   stopped?: boolean;
   attachments?: StoredChatAttachmentMeta[];
+  pastedContents?: PastedContentItem[];
   previewImages?: string[];
   generatedImages?: StoredGeneratedImageRef[];
   generatedFiles?: StoredGeneratedFileRef[];
@@ -279,13 +293,21 @@ function makeMsgId(): string {
 function buildCtx(
   list: ChatMessage[],
   story: StoryRecord | null,
-  mode: ChatAgentMode,
+  permissions: ChatPermissions,
   lastImages?: ChatImageAttachment[],
   lastFileSuffix?: string,
 ): ChatMessageInput[] {
+  const effective = resolveEffectivePermissions(permissions);
+
   const base: ChatMessageInput[] = list
-    .filter((m) => m.text.trim().length > 0)
-    .map((m) => ({ role: m.role, content: m.text }))
+    .map((m) => ({
+      role: m.role,
+      content:
+        m.role === "user"
+          ? buildFullUserMessageForModel(m.text, m.pastedContents)
+          : m.text,
+    }))
+    .filter((m) => m.content.trim().length > 0)
     .slice(-MAX_CTX);
 
   if (base.length > 0) {
@@ -300,71 +322,22 @@ function buildCtx(
     }
   }
 
-  const withSkills = (
-    sys: string,
-    primaryScope: SkillScope,
-    extra: SkillScope[] = [],
-  ): string => {
-    const directive = buildSkillsSystemDirective(primaryScope, extra);
-    const connCtx = buildMcpChatSystemContext();
-    return [sys, directive, connCtx].filter(Boolean).join("\n\n");
-  };
+  const activeStory = effective.canStories ? story : null;
+  const baseSys = buildPermissionAwareSystemPrompt(permissions, activeStory);
+  const storySuffix = activeStory ? buildStorySystemPrompt(activeStory) : "";
 
-  if (mode === "image") {
-    return [
-      {
-        role: "system",
-        content: withSkills(buildImageAgentSystemPrompt(), "image", ["chat"]),
-      },
-      ...base,
-    ];
-  }
-  if (mode === "story") {
-    return [
-      {
-        role: "system",
-        content: withSkills(buildStoryAgentSystemPrompt(story), "stories", ["chat"]),
-      },
-      ...base,
-    ];
-  }
-  if (mode === "agent") {
-    return [
-      {
-        role: "system",
-        content: withSkills(buildUnifiedAgentSystemPrompt(story), "all"),
-      },
-      ...base,
-    ];
-  }
-  if (mode === "code") {
-    return [
-      {
-        role: "system",
-        content: withSkills(buildCodeAgentSystemPrompt(), "code", ["chat"]),
-      },
-      ...base,
-    ];
-  }
-  if (mode === "students") {
-    return [
-      {
-        role: "system",
-        content: withSkills(buildStudentsAgentSystemPrompt(), "students", ["chat"]),
-      },
-      ...base,
-    ];
-  }
-  const chatSys = story
-    ? `${buildYFactoryChatSystemPrompt(story)}\n\n${buildStorySystemPrompt(story)}`
-    : buildYFactoryChatSystemPrompt(null);
-  return [
-    {
-      role: "system",
-      content: withSkills(chatSys, "chat", story ? ["stories"] : []),
-    },
-    ...base,
-  ];
+  const extraScopes: SkillScope[] = [];
+  if (effective.canImage) extraScopes.push("image");
+  if (effective.canStories) extraScopes.push("stories");
+  const primaryScope: SkillScope = effective.fullAgent ? "all" : "chat";
+  const directive = buildSkillsSystemDirective(primaryScope, extraScopes);
+  const connCtx = effective.canConnectors ? buildMcpChatSystemContext() : "";
+
+  const systemContent = [baseSys, storySuffix, directive, connCtx]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return [{ role: "system", content: systemContent }, ...base];
 }
 
 function speechLang(text: string, fallback: string): string {
@@ -406,6 +379,9 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
     ...(m.stopped ? { stopped: true } : {}),
     ...(m.attachments && m.attachments.length > 0
       ? { attachments: m.attachments }
+      : {}),
+    ...(m.pastedContents && m.pastedContents.length > 0
+      ? { pastedContents: m.pastedContents }
       : {}),
     ...(m.generatedImages && m.generatedImages.length > 0
       ? {
@@ -553,10 +529,21 @@ export default function ChatScreen({
   const [showDown, setShowDown] = useState(false);
 
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [pastedCards, setPastedCards] = useState<PastedContentItem[]>([]);
+  const [previewPastedItem, setPreviewPastedItem] = useState<PastedContentItem | null>(null);
+  const [voiceOverlayOpen, setVoiceOverlayOpen] = useState(false);
+  const lastPasteHandledAtRef = useRef<number>(0);
+
   const [attachedStory, setAttachedStory] = useState<StoryRecord | null>(null);
-  const [agentMode, setAgentMode] = useState<ChatAgentMode>("chat");
-  const imgGenMode = agentMode === "image";
-  const storyAgentMode = agentMode === "story";
+  const [permissions, setPermissions] = useState<ChatPermissions>(
+    () => ({ ...DEFAULT_CHAT_PERMISSIONS }),
+  );
+  const effectivePermissions = resolveEffectivePermissions(permissions);
+  const togglePermission = useCallback((key: ChatPermissionKey) => {
+    setPermissions((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+  const imgGenMode = effectivePermissions.canImage;
+  const storyAgentMode = effectivePermissions.canStories;
   const [agentTasks, setAgentTasks] = useState<AgentTaskItem[]>([]);
   const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false);
   const [tasksLoading, setTasksLoading] = useState(false);
@@ -791,6 +778,7 @@ export default function ChatScreen({
             bookmarked: m.bookmarked === true,
             stopped: m.stopped,
             attachments: m.attachments,
+            pastedContents: m.pastedContents,
             generatedImages: m.generatedImages,
             generatedFiles: m.generatedFiles,
             sources: m.sources,
@@ -1251,7 +1239,10 @@ export default function ChatScreen({
     setMessages([]);
     setDraft("");
     setAttachments([]);
-    setAgentMode("chat");
+    setPastedCards([]);
+    setPreviewPastedItem(null);
+    setVoiceOverlayOpen(false);
+    setPermissions({ ...DEFAULT_CHAT_PERMISSIONS });
     setFailCode("");
     setCustomErr("");
     setEditId(null);
@@ -1474,7 +1465,9 @@ ${candidate}` : candidate));
     msgId: string,
     cmd: ChatAgentCommand,
     baseMsgs: ChatMessage[],
+    effective: EffectiveChatPermissions,
   ) => {
+    if (!isCommandPermitted(cmd, effective)) return;
     const autoNav = readChatAutoNavigate();
     const tok = getIdToken ? await getIdToken().catch(() => null) : null;
 
@@ -1681,9 +1674,13 @@ ${candidate}` : candidate));
     promptText: string,
   ) => {
     if (sending) return;
+    const imageEffective = resolveEffectivePermissions({
+      ...DEFAULT_CHAT_PERMISSIONS,
+      image: true,
+    });
     const aid = makeMsgId();
     const ats = Date.now();
-    const { command } = extractAgentCommand("", "image", promptText, null);
+    const { command } = extractAgentCommand("", imageEffective, promptText, null);
     if (!command || command.type !== "generate_image") return;
 
     setFailCode("");
@@ -1704,7 +1701,7 @@ ${candidate}` : candidate));
     setMessages(initial);
     try {
       await persistMsgs(initial, selModel);
-      await executeAgentCommand(aid, command, initial);
+      await executeAgentCommand(aid, command, initial, imageEffective);
     } finally {
       setSending(false);
     }
@@ -1714,27 +1711,31 @@ ${candidate}` : candidate));
     hist: ChatMessage[],
     imgs?: ChatImageAttachment[],
     fileSuffix?: string,
-  ) => {
-    if (sending) return;
+  ): Promise<string | null> => {
+    if (sending) return null;
     if (models.length === 0 || !selModel) {
       setFailCode("missing_key");
-      return;
+      return null;
     }
     if (!getIdToken) {
       setFailCode("auth_failed");
-      return;
+      return null;
     }
-    const modeAtSend = agentMode;
-    const reqMsgs = buildCtx(hist, attachedStory, modeAtSend, imgs, fileSuffix);
+    const permissionsAtSend: ChatPermissions = { ...permissions };
+    const effectiveAtSend = resolveEffectivePermissions(permissionsAtSend);
+    const storyAtSend = effectiveAtSend.canStories ? attachedStory : null;
+    const reqMsgs = buildCtx(hist, storyAtSend, permissionsAtSend, imgs, fileSuffix);
     if (
       reqMsgs.length === 0 ||
       reqMsgs[reqMsgs.length - 1]?.role !== "user"
     ) {
-      return;
+      return null;
     }
 
     const lastUserMsg = [...hist].reverse().find((m) => m.role === "user");
-    const lastUserText = lastUserMsg?.text ?? "";
+    const lastUserText = lastUserMsg
+      ? buildFullUserMessageForModel(lastUserMsg.text, lastUserMsg.pastedContents)
+      : "";
     const attNames = (lastUserMsg?.attachments ?? []).map((a) => a.name);
 
     const aid = makeMsgId();
@@ -1880,15 +1881,19 @@ ${candidate}` : candidate));
       });
 
       const mcpParsed = extractMcpCallFromText(acc);
-      if (mcpParsed.call && isStillActiveSession()) {
+      if (
+        mcpParsed.call &&
+        effectiveAtSend.canConnectors &&
+        isStillActiveSession()
+      ) {
         setPendingChatMcp(mcpParsed.call);
       }
       const fileExtracted = extractAiFileCreationRequests(mcpParsed.cleanText);
       const extracted = extractAgentCommand(
         fileExtracted.cleanText,
-        modeAtSend,
+        effectiveAtSend,
         lastUserText,
-        attachedStory,
+        storyAtSend,
       );
       parsedCmd = extracted.command;
 
@@ -2190,9 +2195,12 @@ ${candidate}` : candidate));
         setStreamId(null);
       }
       if (parsedCmd && isStillActiveSession()) {
-        await executeAgentCommand(aid, parsedCmd, finalMsgs);
+        await executeAgentCommand(aid, parsedCmd, finalMsgs, effectiveAtSend);
       }
     }
+
+    const assistantEntry = finalMsgs.find((m) => m.id === aid);
+    return assistantEntry?.text?.trim() ? assistantEntry.text : null;
   };
 
   const hasProcessingAtt = attachments.some(
@@ -2202,6 +2210,10 @@ ${candidate}` : candidate));
 
   const handleApproveChatMcp = async () => {
     if (!pendingChatMcp || !getIdToken || chatMcpBusy) return;
+    if (!effectivePermissions.canConnectors) {
+      setPendingChatMcp(null);
+      return;
+    }
     const srv = getServerById(pendingChatMcp.serverId);
     if (!srv) {
       showToast(locale.startsWith("ar") ? "خادم MCP غير متصل." : "MCP server disconnected.");
@@ -2221,8 +2233,7 @@ ${candidate}` : candidate));
       const summaryMsg: ChatMessage = {
         id: makeMsgId(),
         role: "user",
-        text: `[MCP ${srv.name} / ${pendingChatMcp.toolName}]${res.isError ? " (error)" : ""}:
-${res.contentText.slice(0, 4500)}`,
+        text: `[MCP ${srv.name} / ${pendingChatMcp.toolName}]${res.isError ? " (error)" : ""}:\n${res.contentText.slice(0, 4500)}`,
         createdAt: Date.now(),
       };
       setPendingChatMcp(null);
@@ -2239,32 +2250,85 @@ ${res.contentText.slice(0, 4500)}`,
     showToast(locale.startsWith("ar") ? "تم رفض تنفيذ الأداة." : "MCP tool rejected.");
   };
 
+  const removePastedCard = (id: string) => {
+    setPastedCards((prev) => prev.filter((item) => item.id !== id));
+    setPreviewPastedItem((cur) => (cur?.id === id ? null : cur));
+  };
+
+  const onComposerPaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = e.clipboardData?.getData("text/plain") ?? "";
+    if (!pastedText || !shouldConvertToPastedCard(pastedText)) return;
+    e.preventDefault();
+    lastPasteHandledAtRef.current = Date.now();
+    const card = createPastedContentItem(pastedText);
+    setPastedCards((prev) => [...prev, card]);
+  };
+
+  const onComposerChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
+    const nextValue = e.target.value;
+    // Android mobile keyboards sometimes insert clipboard chips directly via onChange
+    // without populating clipboardData on onPaste. Catch large single-step insertions.
+    if (Date.now() - lastPasteHandledAtRef.current > 150) {
+      const extracted = extractLargeInsertedPaste(draft, nextValue);
+      if (extracted) {
+        const card = createPastedContentItem(extracted.pastedText);
+        setPastedCards((prev) => [...prev, card]);
+        setDraft(extracted.remainingText);
+        return;
+      }
+    }
+    setDraft(nextValue);
+  };
+
+  const handleSendVoicePrompt = async (spokenText: string): Promise<string | null> => {
+    const clean = spokenText.trim();
+    if (!clean || sending) return null;
+    if (models.length === 0 || !selModel) {
+      setFailCode("missing_key");
+      return null;
+    }
+    const uMsg: ChatMessage = {
+      id: makeMsgId(),
+      role: "user",
+      text: clean,
+      createdAt: Date.now(),
+    };
+    setEditId(null);
+    setMenu(null);
+    return await runStream([...messages, uMsg]);
+  };
+
   const submitDraft = async () => {
     if (sending || hasProcessingAtt) return;
     const rawText = draft.trim();
+    const pendingPastes = pastedCards;
 
     if (imgGenMode && (models.length === 0 || !selModel)) {
-      if (!rawText) return;
+      const directPrompt = buildFullUserMessageForModel(rawText, pendingPastes).trim();
+      if (!directPrompt) return;
       const uMsg: ChatMessage = {
         id: makeMsgId(),
         role: "user",
         text: rawText,
+        ...(pendingPastes.length > 0 ? { pastedContents: pendingPastes } : {}),
         createdAt: Date.now(),
       };
       setDraft("");
+      setPastedCards([]);
       setEditId(null);
       setMenu(null);
-      await runDirectImageAgent([...messages, uMsg], rawText);
+      await runDirectImageAgent([...messages, uMsg], directPrompt);
       return;
     }
 
-    if (!rawText && readyAttachments.length === 0) return;
+    if (!rawText && readyAttachments.length === 0 && pendingPastes.length === 0) return;
     if (models.length === 0 || !selModel) {
       setFailCode("missing_key");
       return;
     }
 
-    const displayText = rawText || ui.imgOnlyPrompt;
+    const displayText =
+      rawText || (pendingPastes.length > 0 ? "" : ui.imgOnlyPrompt);
     const readyImgs = readyAttachments
       .filter((a) => a.kind === "image" && a.image)
       .map((a) => a.image!);
@@ -2283,7 +2347,7 @@ ${res.contentText.slice(0, 4500)}`,
         ...(a.remoteUrl ? { url: a.remoteUrl } : {}),
         ...(a.textPreview ? { textPreview: a.textPreview } : {}),
       })),
-      ...(attachedStory
+      ...(effectivePermissions.canStories && attachedStory
         ? [
             {
               kind: "story" as const,
@@ -2298,11 +2362,13 @@ ${res.contentText.slice(0, 4500)}`,
       role: "user",
       text: displayText,
       ...(attMeta.length > 0 ? { attachments: attMeta } : {}),
+      ...(pendingPastes.length > 0 ? { pastedContents: pendingPastes } : {}),
       ...(previewImgs.length > 0 ? { previewImages: previewImgs } : {}),
       createdAt: Date.now(),
     };
     setDraft("");
     setAttachments([]);
+    setPastedCards([]);
     setEditId(null);
     setMenu(null);
     await runStream([...messages, uMsg], readyImgs, fileSuffix);
@@ -2314,7 +2380,10 @@ ${res.contentText.slice(0, 4500)}`,
   };
 
   const onComposerKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) {
+        return;
+      }
       e.preventDefault();
       void submitDraft();
     }
@@ -2669,12 +2738,26 @@ ${res.contentText.slice(0, 4500)}`,
 
   const videoSupported = modelSupportsVideoInput(selModel);
 
+  const pastedContentLabel = isArChat
+    ? "محتوى ملصوق"
+    : isFrChat
+      ? "Contenu collé"
+      : "Pasted content";
+
   const optionLabel = (key: string) => {
     if (key === "recordVideo") {
-      return locale.startsWith("ar") ? "تسجيل فيديو" : "Record video";
+      return isArChat
+        ? "تسجيل فيديو"
+        : isFrChat
+          ? "Enregistrer une vidéo"
+          : "Record video";
     }
     if (key === "addLink") {
-      return locale.startsWith("ar") ? "إضافة رابط" : "Add link";
+      return isArChat
+        ? "إضافة رابط"
+        : isFrChat
+          ? "Ajouter un lien"
+          : "Add link";
     }
     return t(`chat:options.${key}`);
   };
@@ -2695,6 +2778,11 @@ ${res.contentText.slice(0, 4500)}`,
     { key: "connectors", icon: <Puzzle size={20} aria-hidden="true" /> },
   ] as const;
 
+  const hasComposerContent =
+    draft.trim().length > 0 ||
+    readyAttachments.length > 0 ||
+    pastedCards.length > 0;
+
   const canRetry = Boolean(
     (customErr || (failCode && failCode !== "missing_key")) &&
       (imgGenMode || models.length > 0) &&
@@ -2703,10 +2791,8 @@ ${res.contentText.slice(0, 4500)}`,
   const canSendNow =
     !hasProcessingAtt &&
     (imgGenMode
-      ? draft.trim().length > 0
-      : (draft.trim().length > 0 || readyAttachments.length > 0) &&
-        models.length > 0 &&
-        Boolean(selModel));
+      ? draft.trim().length > 0 || pastedCards.length > 0
+      : hasComposerContent && models.length > 0 && Boolean(selModel));
 
   const statusCls = modelsBusy
     ? "is-loading"
@@ -3192,7 +3278,6 @@ ${res.contentText.slice(0, 4500)}`,
                               value={editText}
                               onChange={(e) => setEditText(e.target.value)}
                               rows={3}
-                              maxLength={8000}
                               dir="auto"
                             />
                             <div className="chat-inline-edit-actions">
@@ -3245,6 +3330,38 @@ ${res.contentText.slice(0, 4500)}`,
                                       </button>
                                     );
                                   })}
+                                </div>
+                              )}
+                            {msg.pastedContents &&
+                              msg.pastedContents.length > 0 && (
+                                <div
+                                  className="chat-user-pasted-cards"
+                                  data-testid="chat-message-pasted-cards"
+                                >
+                                  {msg.pastedContents.map((paste, idx) => (
+                                    <button
+                                      type="button"
+                                      key={paste.id || `paste-${idx}`}
+                                      className="yf-pasted-card is-sent"
+                                      onClick={() => setPreviewPastedItem(paste)}
+                                      data-testid={`button-msg-pasted-${idx}`}
+                                    >
+                                      <span className="yf-pasted-card-head">
+                                        <span className="yf-pasted-badge">TXT</span>
+                                        <Eye
+                                          size={14}
+                                          className="yf-pasted-card-eye"
+                                          aria-hidden="true"
+                                        />
+                                      </span>
+                                      <strong className="yf-pasted-card-title">
+                                        {pastedContentLabel}
+                                      </strong>
+                                      <small className="yf-pasted-card-meta">
+                                        {formatPastedCardMeta(paste, locale)}
+                                      </small>
+                                    </button>
+                                  ))}
                                 </div>
                               )}
                             {msg.attachments && msg.attachments.length > 0 && (
@@ -3303,11 +3420,13 @@ ${res.contentText.slice(0, 4500)}`,
                               </div>
                             )}
                             <div className="chat-user-row-wrap">
-                              <div className="chat-user-bubble chat-msg-bubble">
-                                <p className="chat-msg-body" dir="auto">
-                                  {msg.text}
-                                </p>
-                              </div>
+                              {msg.text.trim().length > 0 && (
+                                <div className="chat-user-bubble chat-msg-bubble">
+                                  <p className="chat-msg-body" dir="auto">
+                                    {msg.text}
+                                  </p>
+                                </div>
+                              )}
                               <button
                                 type="button"
                                 className="chat-user-menu-trigger"
@@ -3796,37 +3915,32 @@ ${res.contentText.slice(0, 4500)}`,
             )}
 
             {(attachments.length > 0 ||
-              attachedStory ||
-              imgGenMode ||
-              storyAgentMode) && (
+              permissions.agent ||
+              (effectivePermissions.canStories && attachedStory)) && (
               <div className="chat-pending-strip">
-                {imgGenMode && (
-                  <span className="chat-pending-pill is-amber">
-                    <Image size={13} aria-hidden="true" />
-                    <span>{ui.imgModeBadge}</span>
+                {permissions.agent && (
+                  <span
+                    className="chat-pending-pill is-master"
+                    data-testid="badge-full-agent-access"
+                  >
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>
+                      {isArChat
+                        ? "صلاحية كاملة للوكيل"
+                        : isFrChat
+                          ? "Accès complet à l’agent"
+                          : "Full agent access"}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setAgentMode("chat")}
+                      onClick={() => togglePermission("agent")}
                       aria-label={ui.cancel}
                     >
                       <X size={13} aria-hidden="true" />
                     </button>
                   </span>
                 )}
-                {storyAgentMode && (
-                  <span className="chat-pending-pill is-amber">
-                    <BookOpen size={13} aria-hidden="true" />
-                    <span>{ui.storyModeBadge}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAgentMode("chat")}
-                      aria-label={ui.cancel}
-                    >
-                      <X size={13} aria-hidden="true" />
-                    </button>
-                  </span>
-                )}
-                {attachedStory && (
+                {effectivePermissions.canStories && attachedStory && (
                   <span className="chat-pending-pill is-story">
                     <BookOpen size={13} aria-hidden="true" />
                     <span dir="auto">
@@ -3937,7 +4051,7 @@ ${res.contentText.slice(0, 4500)}`,
               </div>
             )}
 
-            {pendingChatMcp && (
+            {pendingChatMcp && effectivePermissions.canConnectors && (
               <div
                 style={{
                   margin: "0 0 8px",
@@ -3983,7 +4097,7 @@ ${res.contentText.slice(0, 4500)}`,
                     ) : (
                       <Check size={14} />
                     )}
-                    <span>{locale.startsWith("ar") ? "موافقة وتنفيذ" : "Approve & Run"}</span>
+                    <span>{isArChat ? "موافقة وتنفيذ" : isFrChat ? "Approuver et exécuter" : "Approve & Run"}</span>
                   </button>
                   <button
                     type="button"
@@ -3992,31 +4106,51 @@ ${res.contentText.slice(0, 4500)}`,
                     onClick={handleRejectChatMcp}
                   >
                     <X size={14} />
-                    <span>{locale.startsWith("ar") ? "رفض" : "Reject"}</span>
+                    <span>{isArChat ? "رفض" : isFrChat ? "Refuser" : "Reject"}</span>
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="chat-mode-pills">
+            <div
+              className="chat-mode-pills"
+              role="group"
+              aria-label={
+                isArChat
+                  ? "صلاحيات الأدوات"
+                  : isFrChat
+                    ? "Permissions des outils"
+                    : "Tool permissions"
+              }
+            >
               <button
                 type="button"
-                className={`chat-mode-pill ${agentMode === "agent" ? "is-active" : ""}`}
+                className={`chat-mode-pill is-master-pill ${permissions.agent ? "is-active" : ""}`}
+                aria-pressed={permissions.agent}
                 onClick={() => {
-                  setAgentMode((cur) => (cur === "agent" ? "chat" : "agent"));
+                  togglePermission("agent");
                   requestAnimationFrame(() => inputRef.current?.focus());
                 }}
                 disabled={sending}
                 data-testid="button-chat-pill-agent"
               >
                 <Wand2 size={14} aria-hidden="true" />
-                <span>{locale.startsWith("ar") ? "الوكيل الشامل" : "AI Agent"}</span>
+                <span>
+                  {isArChat ? "الوكيل الشامل" : isFrChat ? "Agent IA" : "AI Agent"}
+                </span>
               </button>
               <button
                 type="button"
-                className={`chat-mode-pill ${imgGenMode ? "is-active" : ""}`}
+                className={`chat-mode-pill ${
+                  permissions.image
+                    ? "is-active"
+                    : permissions.agent
+                      ? "is-inherited"
+                      : ""
+                }`}
+                aria-pressed={effectivePermissions.canImage}
                 onClick={() => {
-                  setAgentMode((cur) => (cur === "image" ? "chat" : "image"));
+                  togglePermission("image");
                   requestAnimationFrame(() => inputRef.current?.focus());
                 }}
                 disabled={sending}
@@ -4028,10 +4162,15 @@ ${res.contentText.slice(0, 4500)}`,
               <button
                 type="button"
                 className={`chat-mode-pill ${
-                  storyAgentMode ? "is-active" : ""
+                  permissions.stories
+                    ? "is-active"
+                    : permissions.agent
+                      ? "is-inherited"
+                      : ""
                 }`}
+                aria-pressed={effectivePermissions.canStories}
                 onClick={() => {
-                  setAgentMode((cur) => (cur === "story" ? "chat" : "story"));
+                  togglePermission("stories");
                   requestAnimationFrame(() => inputRef.current?.focus());
                 }}
                 disabled={sending}
@@ -4042,46 +4181,80 @@ ${res.contentText.slice(0, 4500)}`,
               </button>
               <button
                 type="button"
-                className={`chat-mode-pill ${agentMode === "code" ? "is-active" : ""}`}
-                onClick={() => {
-                  setAgentMode((cur) => (cur === "code" ? "chat" : "code"));
-                  requestAnimationFrame(() => inputRef.current?.focus());
-                }}
-                disabled={sending}
-                data-testid="button-chat-pill-code"
-              >
-                <Code2 size={14} aria-hidden="true" />
-                <span>{locale.startsWith("ar") ? "البرمجة" : "Code"}</span>
-              </button>
-              <button
-                type="button"
-                className={`chat-mode-pill ${agentMode === "students" ? "is-active" : ""}`}
-                onClick={() => {
-                  setAgentMode((cur) => (cur === "students" ? "chat" : "students"));
-                  requestAnimationFrame(() => inputRef.current?.focus());
-                }}
-                disabled={sending}
-                data-testid="button-chat-pill-students"
-              >
-                <GraduationCap size={14} aria-hidden="true" />
-                <span>{locale.startsWith("ar") ? "الطلاب" : "Students"}</span>
-              </button>
-              <button
-                type="button"
                 className={`chat-mode-pill ${
-                  connectedDevCount > 0 ? "is-active" : ""
+                  permissions.connectors
+                    ? "is-active"
+                    : permissions.agent
+                      ? "is-inherited"
+                      : ""
                 }`}
-                onClick={openChatConnectorsHub}
+                aria-pressed={effectivePermissions.canConnectors}
+                onClick={() => {
+                  togglePermission("connectors");
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
                 disabled={sending}
                 data-testid="button-chat-pill-connectors"
               >
                 <Puzzle size={14} aria-hidden="true" />
                 <span>
-                  {locale.startsWith("ar") ? "الموصّلات" : "Connectors"}
+                  {isArChat ? "الموصّلات" : isFrChat ? "Connecteurs" : "Connectors"}
                   {connectedDevCount > 0 ? ` (${connectedDevCount})` : ""}
                 </span>
               </button>
-              {storyAgentMode && (
+              <button
+                type="button"
+                className={`chat-mode-pill ${
+                  permissions.videoEdit
+                    ? "is-active"
+                    : permissions.agent
+                      ? "is-inherited"
+                      : ""
+                }`}
+                aria-pressed={effectivePermissions.canVideoEdit}
+                onClick={() => {
+                  togglePermission("videoEdit");
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+                disabled={sending}
+                data-testid="button-chat-pill-video-edit"
+              >
+                <Scissors size={14} aria-hidden="true" />
+                <span>
+                  {isArChat
+                    ? "مونتاج الفيديو"
+                    : isFrChat
+                      ? "Montage vidéo"
+                      : "Video Edit"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`chat-mode-pill ${
+                  permissions.codeVideo
+                    ? "is-active"
+                    : permissions.agent
+                      ? "is-inherited"
+                      : ""
+                }`}
+                aria-pressed={effectivePermissions.canCodeVideo}
+                onClick={() => {
+                  togglePermission("codeVideo");
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+                disabled={sending}
+                data-testid="button-chat-pill-code-video"
+              >
+                <FileCode2 size={14} aria-hidden="true" />
+                <span>
+                  {isArChat
+                    ? "فيديو بالكود"
+                    : isFrChat
+                      ? "Vidéo par code"
+                      : "Code Video"}
+                </span>
+              </button>
+              {effectivePermissions.canStories && (
                 <button
                   type="button"
                   className={`chat-mode-pill ${
@@ -4096,114 +4269,166 @@ ${res.contentText.slice(0, 4500)}`,
                 </button>
               )}
             </div>
+
             <form
-              className="chat-composer"
+              className={`chat-composer ${
+                pastedCards.length > 0 ? "has-pasted-cards" : ""
+              }`}
               onSubmit={onSubmitForm}
               data-testid="form-chat-composer"
             >
-              <button
-                type="button"
-                className="chat-composer-tool chat-plus"
-                onClick={(e) => openSheet(e.currentTarget)}
-                aria-label={t("chat:addToConversation")}
-                aria-haspopup="dialog"
-                data-testid="button-chat-add"
-              >
-                <Plus aria-hidden="true" />
-              </button>
-              <div className="chat-composer-media-tools">
-                <button
-                  type="button"
-                  className="chat-composer-tool"
-                  disabled={sending}
-                  onClick={() => photoRef.current?.click()}
-                  title={t("chat:image")}
-                  aria-label={t("chat:image")}
-                  data-testid="button-chat-image"
+              {pastedCards.length > 0 && (
+                <div
+                  className="chat-composer-pasted-strip"
+                  data-testid="composer-pasted-cards"
                 >
-                  <Image aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="chat-composer-tool chat-file-tool"
-                  disabled={sending}
-                  onClick={() => fileRef.current?.click()}
-                  title={t("chat:options.files")}
-                  aria-label={t("chat:options.files")}
-                  data-testid="button-chat-files"
-                >
-                  <FileText aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className={`chat-composer-tool chat-mic-tool ${
-                    listening ? "is-recording" : ""
-                  }`}
-                  disabled={sending}
-                  onClick={toggleVoiceInput}
-                  title={t("chat:mic")}
-                  aria-label={t("chat:mic")}
-                  data-testid="button-chat-mic"
-                >
-                  {listening ? (
-                    <MicOff aria-hidden="true" />
-                  ) : (
-                    <Mic aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-              <textarea
-                ref={inputRef}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={onComposerKey}
-                maxLength={8000}
-                placeholder={
-                  imgGenMode
-                    ? ui.imgModePlaceholder
-                    : storyAgentMode
-                      ? ui.storyModePlaceholder
-                      : agentMode === "agent"
-                        ? locale.startsWith("ar")
-                          ? "اطلب أي مهمة (صور، قصة 50+ مشهد، برمجة IDE، دراسة، أو ترشيح مزود)..."
-                          : "Ask the YFactory Agent to run any task (Image, 50+ scene Story, IDE Code, Students, Providers)..."
-                        : agentMode === "code"
-                            ? locale.startsWith("ar")
-                              ? "اطلب فحص جلسة IDE أو توجيه مهمة برمجية لمشروعك المفتوح..."
-                              : "Check IDE session or route a coding task to your open VS Code workspace..."
-                            : agentMode === "students"
-                              ? locale.startsWith("ar")
-                                ? "اكتب الدرس أو المادة لإنشاء خطة شرح ومراجعة تفاعلية..."
-                                : "Enter a lesson or exam topic to build a study & quiz plan..."
-                              : t("chat:composerPlaceholder")
-                }
-                rows={1}
-                dir="auto"
-                aria-label={t("chat:composerPlaceholder")}
-                data-testid="input-chat-message"
-              />
-              {sending ? (
-                <button
-                  type="button"
-                  className="chat-send-button chat-stop-button"
-                  onClick={stopGen}
-                  aria-label={ui.stopGen}
-                  title={ui.stopGen}
-                  data-testid="button-chat-stop"
-                >
-                  <Square size={16} aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  className="chat-send-button"
-                  disabled={!canSendNow}
-                  aria-label={t("chat:send")}
-                  data-testid="button-chat-send"
-                >
-                  <Send aria-hidden="true" />
-                </button>
+                  {pastedCards.map((paste, idx) => (
+                    <div
+                      key={paste.id}
+                      className="yf-pasted-card is-composer"
+                      data-testid={`composer-pasted-card-${idx}`}
+                    >
+                      <button
+                        type="button"
+                        className="yf-pasted-card-trigger"
+                        onClick={() => setPreviewPastedItem(paste)}
+                        aria-label={`${pastedContentLabel} (${formatPastedCardMeta(paste, locale)})`}
+                      >
+                        <span className="yf-pasted-card-head">
+                          <span className="yf-pasted-badge">TXT</span>
+                        </span>
+                        <strong className="yf-pasted-card-title">
+                          {pastedContentLabel}
+                        </strong>
+                        <small className="yf-pasted-card-meta">
+                          {formatPastedCardMeta(paste, locale)}
+                        </small>
+                      </button>
+                      <button
+                        type="button"
+                        className="yf-pasted-card-remove"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removePastedCard(paste.id);
+                        }}
+                        aria-label={ui.cancel}
+                        title={ui.cancel}
+                        data-testid={`button-remove-pasted-${idx}`}
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               )}
+
+              <div className="chat-composer-row">
+                <button
+                  type="button"
+                  className="chat-composer-tool chat-plus"
+                  onClick={(e) => openSheet(e.currentTarget)}
+                  aria-label={t("chat:addToConversation")}
+                  aria-haspopup="dialog"
+                  data-testid="button-chat-add"
+                >
+                  <Plus aria-hidden="true" />
+                </button>
+
+                <textarea
+                  ref={inputRef}
+                  value={draft}
+                  onChange={onComposerChange}
+                  onPaste={onComposerPaste}
+                  onKeyDown={onComposerKey}
+                  placeholder={
+                    permissions.agent
+                      ? isArChat
+                        ? "اطلب أي مهمة بالصلاحية الكاملة للوكيل..."
+                        : isFrChat
+                          ? "Demandez n’importe quelle tâche à l’Agent IA…"
+                          : "Ask YFactory AI Agent to run any task..."
+                      : permissions.image && !permissions.stories
+                        ? ui.imgModePlaceholder
+                        : permissions.stories && !permissions.image
+                          ? ui.storyModePlaceholder
+                          : t("chat:composerPlaceholder")
+                  }
+                  rows={1}
+                  dir="auto"
+                  aria-label={t("chat:composerPlaceholder")}
+                  data-testid="input-chat-message"
+                />
+
+                <div className="chat-composer-trailing">
+                  <button
+                    type="button"
+                    className={`chat-composer-tool chat-mic-tool ${
+                      listening ? "is-recording" : ""
+                    }`}
+                    disabled={sending}
+                    onClick={toggleVoiceInput}
+                    title={t("chat:mic")}
+                    aria-label={t("chat:mic")}
+                    data-testid="button-chat-mic"
+                  >
+                    {listening ? (
+                      <MicOff aria-hidden="true" />
+                    ) : (
+                      <Mic aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {sending ? (
+                    <button
+                      type="button"
+                      className="chat-send-button chat-stop-button"
+                      onClick={stopGen}
+                      aria-label={ui.stopGen}
+                      title={ui.stopGen}
+                      data-testid="button-chat-stop"
+                    >
+                      <Square size={16} aria-hidden="true" />
+                    </button>
+                  ) : hasComposerContent ? (
+                    <button
+                      type="submit"
+                      className="chat-send-button"
+                      disabled={!canSendNow}
+                      aria-label={t("chat:send")}
+                      title={t("chat:send")}
+                      data-testid="button-chat-send"
+                    >
+                      <ArrowUp size={20} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="chat-send-button chat-voice-conv-button"
+                      onClick={() => {
+                        if (listening) toggleVoiceInput();
+                        setVoiceOverlayOpen(true);
+                      }}
+                      aria-label={
+                        isArChat
+                          ? "محادثة صوتية"
+                          : isFrChat
+                            ? "Conversation vocale"
+                            : "Voice conversation"
+                      }
+                      title={
+                        isArChat
+                          ? "محادثة صوتية"
+                          : isFrChat
+                            ? "Conversation vocale"
+                            : "Voice conversation"
+                      }
+                      data-testid="button-chat-voice-conversation"
+                    >
+                      <AudioLines size={19} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </form>
             {(customErr ||
               (failCode && failCode !== "missing_key" && models.length > 0)) && (
@@ -4229,14 +4454,16 @@ ${res.contentText.slice(0, 4500)}`,
                 )}
               </div>
             )}
-            <p className="chat-footer-note" data-testid="status-chat-connected">
-              <BookOpen aria-hidden="true" />
-              <span>
-                {attachedStory
-                  ? `${ui.storyAttached}: ${attachedStory.storyName}`
-                  : t("chat:footerConnected")}
-              </span>
-            </p>
+            {effectivePermissions.canStories && (
+              <p className="chat-footer-note" data-testid="status-chat-connected">
+                <BookOpen aria-hidden="true" />
+                <span>
+                  {attachedStory
+                    ? `${ui.storyAttached}: ${attachedStory.storyName}`
+                    : t("chat:footerConnected")}
+                </span>
+              </p>
+            )}
           </footer>
         </>
       )}
@@ -4249,7 +4476,7 @@ ${res.contentText.slice(0, 4500)}`,
         onClose={() => setStoryPickerOpen(false)}
         onSelect={(story) => {
           setAttachedStory(story);
-          setAgentMode("story");
+          setPermissions((prev) => ({ ...prev, stories: true }));
           requestAnimationFrame(() => inputRef.current?.focus());
         }}
         onClear={() => setAttachedStory(null)}
@@ -4260,6 +4487,22 @@ ${res.contentText.slice(0, 4500)}`,
         locale={locale}
         getIdToken={getIdToken}
         onClose={() => setPreviewAttachment(null)}
+      />
+
+      <PastedContentModal
+        item={previewPastedItem}
+        locale={locale}
+        onClose={() => setPreviewPastedItem(null)}
+      />
+
+      <ChatVoiceOverlay
+        open={voiceOverlayOpen}
+        locale={locale}
+        modelName={selModel?.modelName ?? null}
+        hasModel={Boolean(selModel) && models.length > 0}
+        onClose={() => setVoiceOverlayOpen(false)}
+        onStopGeneration={stopGen}
+        onSendVoicePrompt={handleSendVoicePrompt}
       />
 
       {lightboxUrl && (

@@ -27,6 +27,12 @@ import {
   DirectTransportError,
   runDirectChatWithFailover,
 } from "@/lib/directAiTransport";
+import {
+  countTextLines,
+  loadPastedContentLocally,
+  savePastedContentLocally,
+  type PastedContentItem,
+} from "@/lib/pastedContent";
 
 export type ChatModelOption = {
   provider: string;
@@ -98,6 +104,8 @@ export type StoredChatProgressStep = {
   detail?: string;
 };
 
+export type StoredPastedContent = PastedContentItem;
+
 export type StoredChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -107,6 +115,7 @@ export type StoredChatMessage = {
   bookmarked?: boolean;
   stopped?: boolean;
   attachments?: StoredChatAttachmentMeta[];
+  pastedContents?: StoredPastedContent[];
   generatedImages?: StoredGeneratedImageRef[];
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
@@ -304,9 +313,10 @@ export async function streamChatCompletion(
 
 const MAX_CONVERSATIONS_LIST = 200;
 const MAX_MESSAGES_PER_CONVERSATION = 200;
-const MAX_MESSAGE_TEXT_LENGTH = 32_000;
 const MAX_TITLE_LENGTH = 120;
 const MAX_PROJECT_NAME_LENGTH = 80;
+/** Safe margin below Firestore's 1 MiB (1,048,576 byte) per-document limit. */
+const FIRESTORE_SAFE_DOC_BYTES = 780_000;
 
 function conversationsCollection(uid: string) {
   if (!firestore) {
@@ -337,6 +347,52 @@ function stripUndefined<T>(obj: T): T {
   return JSON.parse(JSON.stringify(obj)) as T;
 }
 
+function estimateUtf8Bytes(value: unknown): number {
+  try {
+    const str = JSON.stringify(value);
+    if (typeof TextEncoder !== "undefined") {
+      return new TextEncoder().encode(str).length;
+    }
+    return str.length * 2;
+  } catch {
+    return 0;
+  }
+}
+
+function sanitizePastedContents(raw: unknown): StoredPastedContent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StoredPastedContent[] = [];
+  for (const item of raw.slice(0, 20)) {
+    if (!item || typeof item !== "object") continue;
+    const p = item as Record<string, unknown>;
+    const id =
+      typeof p.id === "string" && p.id.trim()
+        ? p.id.trim().slice(0, 128)
+        : `paste_${Date.now()}_${out.length}`;
+    const content = typeof p.content === "string" ? p.content : "";
+    const charCount =
+      typeof p.charCount === "number" && Number.isFinite(p.charCount)
+        ? p.charCount
+        : content.length;
+    const lineCount =
+      typeof p.lineCount === "number" && Number.isFinite(p.lineCount)
+        ? p.lineCount
+        : countTextLines(content);
+    const entry: StoredPastedContent = {
+      id,
+      content,
+      charCount,
+      lineCount,
+      createdAt: toMillis(p.createdAt),
+    };
+    if (p.storedLocally === true) {
+      entry.storedLocally = true;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
 function sanitizeMessages(raw: unknown): StoredChatMessage[] {
   if (!Array.isArray(raw)) return [];
   const out: StoredChatMessage[] = [];
@@ -349,8 +405,7 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
       typeof m.id === "string" && m.id.trim()
         ? m.id.trim().slice(0, 128)
         : `msg_${Date.now()}_${out.length}`;
-    const text =
-      typeof m.text === "string" ? m.text.slice(0, MAX_MESSAGE_TEXT_LENGTH) : "";
+    const text = typeof m.text === "string" ? m.text : "";
     const msg: StoredChatMessage = {
       id,
       role,
@@ -368,6 +423,12 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
     if (Array.isArray(m.attachments)) {
       msg.attachments = stripUndefined(m.attachments.slice(0, 10)) as StoredChatAttachmentMeta[];
     }
+    if (Array.isArray(m.pastedContents)) {
+      const cleanedPastes = sanitizePastedContents(m.pastedContents);
+      if (cleanedPastes.length > 0) {
+        msg.pastedContents = cleanedPastes;
+      }
+    }
     if (Array.isArray(m.generatedImages)) {
       msg.generatedImages = stripUndefined(m.generatedImages.slice(0, 12)) as StoredGeneratedImageRef[];
     }
@@ -383,6 +444,83 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
     out.push(msg);
   }
   return out;
+}
+
+/**
+ * Ensures conversation writes never exceed Firestore's 1 MiB document limit.
+ * Normal pasted content is stored directly in Firestore; if the total serialized
+ * payload approaches the limit, oversized pasted content bodies are saved in
+ * IndexedDB and referenced by ID so nothing crashes or loses data.
+ */
+async function prepareMessagesForFirestore(
+  messages: StoredChatMessage[],
+): Promise<StoredChatMessage[]> {
+  if (estimateUtf8Bytes(messages) <= FIRESTORE_SAFE_DOC_BYTES) {
+    return messages;
+  }
+  const cloned = messages.map((m) => ({
+    ...m,
+    ...(m.pastedContents
+      ? { pastedContents: m.pastedContents.map((p) => ({ ...p })) }
+      : {}),
+  }));
+
+  for (const msg of cloned) {
+    if (!msg.pastedContents) continue;
+    for (const paste of msg.pastedContents) {
+      if (paste.content.length > 0) {
+        await savePastedContentLocally(paste.id, paste.content);
+        paste.content = "";
+        paste.storedLocally = true;
+      }
+      if (estimateUtf8Bytes(cloned) <= FIRESTORE_SAFE_DOC_BYTES) {
+        return cloned;
+      }
+    }
+  }
+  return cloned;
+}
+
+async function rehydrateMessagesPastedContents(
+  messages: StoredChatMessage[],
+): Promise<StoredChatMessage[]> {
+  let needsHydration = false;
+  for (const m of messages) {
+    if (m.pastedContents?.some((p) => p.storedLocally && !p.content)) {
+      needsHydration = true;
+      break;
+    }
+  }
+  if (!needsHydration) return messages;
+
+  return Promise.all(
+    messages.map(async (m) => {
+      if (!m.pastedContents) return m;
+      const hydrated = await Promise.all(
+        m.pastedContents.map(async (p) => {
+          if (p.storedLocally && !p.content) {
+            const localText = await loadPastedContentLocally(p.id);
+            if (localText !== null) {
+              return { ...p, content: localText };
+            }
+          }
+          return p;
+        }),
+      );
+      return { ...m, pastedContents: hydrated };
+    }),
+  );
+}
+
+function deriveMessagePreview(msg: StoredChatMessage | undefined): string {
+  if (!msg) return "";
+  const direct = msg.text.replace(/\s+/g, " ").trim();
+  if (direct) return direct.slice(0, 160);
+  const firstPaste = msg.pastedContents?.[0]?.content;
+  if (firstPaste) {
+    return firstPaste.replace(/\s+/g, " ").trim().slice(0, 160);
+  }
+  return "";
 }
 
 function summaryFromData(id: string, data: DocumentData): ChatConversationSummary {
@@ -403,9 +541,7 @@ function summaryFromData(id: string, data: DocumentData): ChatConversationSummar
     lastMessagePreview:
       typeof data.lastMessagePreview === "string"
         ? data.lastMessagePreview
-        : lastMsg
-          ? lastMsg.text.replace(/\s+/g, " ").trim().slice(0, 160)
-          : "",
+        : deriveMessagePreview(lastMsg),
     createdAt,
     updatedAt,
   };
@@ -511,7 +647,9 @@ export async function getChatConversation(
   if (!snap.exists()) {
     throw new ChatApiError("bad_prompt");
   }
-  return detailFromData(snap.id, snap.data());
+  const detail = detailFromData(snap.id, snap.data());
+  detail.messages = await rehydrateMessagesPastedContents(detail.messages);
+  return detail;
 }
 
 export async function createChatConversation(
@@ -528,16 +666,13 @@ export async function createChatConversation(
 ): Promise<ChatConversationDetail> {
   const uid = requireSignedInUid();
   const now = Date.now();
-  const messages = sanitizeMessages(input.messages ?? []);
-  const firstUser = messages.find((m) => m.role === "user");
-  const fallbackTitle = firstUser
-    ? firstUser.text.replace(/\s+/g, " ").trim().slice(0, 60)
-    : "New chat";
-  const title = sanitizeTitle(input.title, fallbackTitle || "New chat");
-  const lastMessage = messages[messages.length - 1];
-  const lastMessagePreview = lastMessage
-    ? lastMessage.text.replace(/\s+/g, " ").trim().slice(0, 160)
-    : "";
+  const rawMessages = sanitizeMessages(input.messages ?? []);
+  const firstUser = rawMessages.find((m) => m.role === "user");
+  const fallbackTitle = deriveMessagePreview(firstUser).slice(0, 60) || "New chat";
+  const title = sanitizeTitle(input.title, fallbackTitle);
+  const lastMessage = rawMessages[rawMessages.length - 1];
+  const lastMessagePreview = deriveMessagePreview(lastMessage);
+  const messages = await prepareMessagesForFirestore(rawMessages);
 
   const docRef = doc(conversationsCollection(uid));
   const payload: Record<string, unknown> = {
@@ -556,7 +691,10 @@ export async function createChatConversation(
   };
 
   await setDoc(docRef, payload);
-  return detailFromData(docRef.id, payload);
+  return {
+    ...detailFromData(docRef.id, payload),
+    messages: rawMessages,
+  };
 }
 
 export async function updateChatConversation(
@@ -598,20 +736,21 @@ export async function updateChatConversation(
   if (patch.modelName !== undefined) {
     updates.modelName = sanitizeOptionalString(patch.modelName, 200);
   }
+  let rawMessages: StoredChatMessage[] | null = null;
   if (patch.messages !== undefined) {
-    const messages = sanitizeMessages(patch.messages);
-    const lastMessage = messages[messages.length - 1];
-    updates.messages = messages;
-    updates.messageCount = messages.length;
-    updates.lastMessagePreview = lastMessage
-      ? lastMessage.text.replace(/\s+/g, " ").trim().slice(0, 160)
-      : "";
+    rawMessages = sanitizeMessages(patch.messages);
+    const lastMessage = rawMessages[rawMessages.length - 1];
+    updates.messages = await prepareMessagesForFirestore(rawMessages);
+    updates.messageCount = rawMessages.length;
+    updates.lastMessagePreview = deriveMessagePreview(lastMessage);
   }
 
   await updateDoc(docRef, updates);
   const refreshed = await getDoc(docRef);
   if (!refreshed.exists()) throw new ChatApiError("bad_prompt");
-  return detailFromData(refreshed.id, refreshed.data());
+  const detail = detailFromData(refreshed.id, refreshed.data());
+  detail.messages = rawMessages ?? (await rehydrateMessagesPastedContents(detail.messages));
+  return detail;
 }
 
 export async function deleteChatConversation(

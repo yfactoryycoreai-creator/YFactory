@@ -1,5 +1,58 @@
 import type { StoryAspectRatio, StoryRecord } from '@/lib/stories';
 
+export type ChatPermissionKey =
+  | 'agent'
+  | 'image'
+  | 'stories'
+  | 'connectors'
+  | 'videoEdit'
+  | 'codeVideo';
+
+export type ChatPermissions = Record<ChatPermissionKey, boolean>;
+
+export const DEFAULT_CHAT_PERMISSIONS: ChatPermissions = {
+  agent: false,
+  image: false,
+  stories: false,
+  connectors: false,
+  videoEdit: false,
+  codeVideo: false,
+};
+
+export type EffectiveChatPermissions = {
+  fullAgent: boolean;
+  canImage: boolean;
+  canStories: boolean;
+  canConnectors: boolean;
+  canVideoEdit: boolean;
+  canCodeVideo: boolean;
+};
+
+export function resolveEffectivePermissions(
+  permissions: ChatPermissions,
+): EffectiveChatPermissions {
+  const fullAgent = Boolean(permissions.agent);
+  return {
+    fullAgent,
+    canImage: fullAgent || Boolean(permissions.image),
+    canStories: fullAgent || Boolean(permissions.stories),
+    canConnectors: fullAgent || Boolean(permissions.connectors),
+    canVideoEdit: fullAgent || Boolean(permissions.videoEdit),
+    canCodeVideo: fullAgent || Boolean(permissions.codeVideo),
+  };
+}
+
+export function hasAnyActivePermission(permissions: ChatPermissions): boolean {
+  return (
+    permissions.agent ||
+    permissions.image ||
+    permissions.stories ||
+    permissions.connectors ||
+    permissions.videoEdit ||
+    permissions.codeVideo
+  );
+}
+
 export type ChatAgentMode =
   | 'chat'
   | 'agent'
@@ -144,6 +197,114 @@ const REAL_FILE_CREATION_PROMPT = [
   '```',
   'Supported formats: "pdf", "docx", "xlsx", "csv", "txt", "md", "json", "html". For "xlsx" or "csv", format "content" as a clean Markdown table (| Col 1 | Col 2 |\n|---|---|\n| ... |). For "pdf" or "docx", write rich well-structured headings and paragraphs in the user language. Emit strictly valid JSON inside ```yfactory-file.',
 ].join('\n');
+
+export function isCommandPermitted(
+  cmd: ChatAgentCommand,
+  effective: EffectiveChatPermissions,
+): boolean {
+  if (cmd.type === 'generate_image') return effective.canImage;
+  if (cmd.type === 'story_setup') return effective.canStories;
+  if (cmd.type === 'provider_recommend') return effective.fullAgent;
+  if (cmd.type === 'code_workspace_task') return false;
+  if (cmd.type === 'student_study_assist') return false;
+  return false;
+}
+
+/**
+ * Builds the strict permission-gated system prompt for YFactory Chat.
+ * Only tools whose permission pill is enabled (or unlocked via Master AI Agent)
+ * are exposed to the model; disabled tools are explicitly blocked.
+ */
+export function buildPermissionAwareSystemPrompt(
+  permissions: ChatPermissions,
+  attachedStory: StoryRecord | null,
+): string {
+  const effective = resolveEffectivePermissions(permissions);
+  const lines: string[] = [];
+
+  if (effective.fullAgent) {
+    lines.push(
+      `You are the YFactory AI Full Agent Orchestrator with FULL ACCESS enabled across all active YFactory tools (Image Generation, My Stories, Connectors, File Creation, and multi-step orchestration).`,
+    );
+  } else {
+    lines.push(
+      `You are the built-in AI assistant inside YFactory AI.`,
+      `PERMISSION-GATED TOOL SYSTEM (STRICT):`,
+      `Only use tools explicitly listed under ENABLED TOOLS below. NEVER emit a \`\`\`yfactory-action or \`\`\`yfactory-mcp block for any disabled tool.`,
+      `If the user asks to perform an action whose permission pill is currently OFF, answer helpfully as normal chat OR briefly tell them which permission pill above the input bar to turn ON (e.g., "Generate image", "My Stories", "Connectors", or "AI Agent" for full access) without executing the tool.`,
+    );
+  }
+
+  const enabledTools: string[] = [];
+  const disabledTools: string[] = [];
+
+  if (effective.canImage) {
+    enabledTools.push(
+      `- Generate Image (ENABLED): To generate real images inside YFactory, reply briefly in the user's language and append ONE fenced \`\`\`yfactory-action block: {"type":"generate_image","prompt":"detailed English visual prompt","count":1} ("count": 1, 2, or 4). NEVER tell the user to use external image tools.`,
+    );
+  } else {
+    disabledTools.push('Generate image (OFF — do NOT emit generate_image action blocks)');
+  }
+
+  if (effective.canStories) {
+    const storyDetail = attachedStory
+      ? `Currently linked story: id="${attachedStory.id}", name="${attachedStory.storyName}", targetCount=${attachedStory.targetCount}, aspectRatio="${attachedStory.aspectRatio}", characterTraits=${JSON.stringify(attachedStory.characterTraits)}. Reuse this storyId unless the user asks for a brand new story.`
+      : `No story is currently linked yet (use "storyId": null for a new story).`;
+    enabledTools.push(
+      `- My Stories (ENABLED): Connected directly to the user's My Stories workspace (1 to 100 scenes, PDF Book Publisher). ${storyDetail} When the user explicitly asks to create, edit, or render a story, append ONE fenced \`\`\`yfactory-action block: {"type":"story_setup","storyId":null,"storyName":"Title","script":"Full vivid scene script...","targetCount":10,"aspectRatio":"16:9","characterTraits":["trait 1"],"keepOneProvider":true,"startGeneration":false} ("startGeneration": true ONLY if the user asked to render images now).`,
+    );
+  } else {
+    disabledTools.push('My Stories (OFF — do NOT read, save, or emit story_setup action blocks)');
+  }
+
+  if (effective.canConnectors) {
+    enabledTools.push(
+      `- Connectors / MCP (ENABLED): You may invoke connected MCP tools when relevant using the \`\`\`yfactory-mcp format if connectors are configured.`,
+    );
+  } else {
+    disabledTools.push('Connectors / MCP (OFF — do NOT emit yfactory-mcp tool calls)');
+  }
+
+  if (effective.fullAgent) {
+    enabledTools.push(
+      `- Provider Center Recommendation (ENABLED): {"type":"provider_recommend","task":"chat","priority":"balanced"} (task: chat|code|image_generation; priority: balanced|speed|cost).`,
+    );
+  }
+
+  if (effective.canVideoEdit) {
+    enabledTools.push(
+      `- Video Edit (SCHEDULED FOR NEXT RELEASE): The user has toggled Video Edit permission ON. YFactory does NOT use paid/heavy AI video generation models — video workflows are editing-based and code-based only. If the user asks to execute a video editing action in this release, explain cleanly in their language that YFactory's Video Edit engine is scheduled for the next release, and offer helpful editing plan/timeline guidance in chat if useful.`,
+    );
+  } else {
+    disabledTools.push('Video Edit (OFF — scheduled for next release; never route to paid AI video models)');
+  }
+
+  if (effective.canCodeVideo) {
+    enabledTools.push(
+      `- Code Video (SCHEDULED FOR NEXT RELEASE): The user has toggled Code Video permission ON. YFactory does NOT use paid/heavy AI video generation models — video workflows are code-based (programmatic/Remotion-style) and editing-based only. If the user asks to render a code-based video in this release, explain cleanly in their language that YFactory's Code Video engine is scheduled for the next release (you may still write code snippets or storyboard specs in chat if helpful).`,
+    );
+  } else {
+    disabledTools.push('Code Video (OFF — scheduled for next release; never route to paid AI video models)');
+  }
+
+  if (enabledTools.length > 0) {
+    lines.push('ENABLED TOOLS:', ...enabledTools);
+  } else {
+    lines.push('ENABLED TOOLS: None (standard conversational chat mode).');
+  }
+
+  if (disabledTools.length > 0) {
+    lines.push('DISABLED TOOLS (DO NOT EXECUTE):', ...disabledTools.map((d) => `- ${d}`));
+  }
+
+  lines.push(
+    `If the user is asking a normal question, answer naturally in their language without emitting any action block.`,
+    `Never invent fake tool results. Output strictly valid JSON inside any fenced block with no comments.`,
+    REAL_FILE_CREATION_PROMPT,
+  );
+
+  return lines.join('\n');
+}
 
 export function buildYFactoryChatSystemPrompt(
   attachedStory: StoryRecord | null,
@@ -415,7 +576,7 @@ function tryParseCommandJson(
 
 export function extractAgentCommand(
   rawReply: string,
-  mode: ChatAgentMode,
+  effective: EffectiveChatPermissions,
   userPrompt: string,
   attachedStory: StoryRecord | null,
 ): { cleanText: string; command: ChatAgentCommand | null } {
@@ -428,19 +589,28 @@ export function extractAgentCommand(
     const candidate = tryParseCommandJson(
       (match[1] ?? '').trim(),
       userPrompt,
-      attachedStory,
+      effective.canStories ? attachedStory : null,
     );
     if (candidate) {
-      foundCommand = candidate;
+      // Always strip recognized yfactory-action blocks from visible text,
+      // but ONLY accept the command if the user granted permission for it.
       cleanText = cleanText.replace(match[0], '').trim();
-      break;
+      if (isCommandPermitted(candidate, effective)) {
+        foundCommand = candidate;
+        break;
+      }
     }
   }
 
-  if (!foundCommand && mode === 'image' && !rawReply.trim() && userPrompt.trim()) {
+  if (
+    !foundCommand &&
+    effective.canImage &&
+    !rawReply.trim() &&
+    userPrompt.trim()
+  ) {
     foundCommand = {
       type: 'generate_image',
-      prompt: userPrompt.trim().slice(0, 20_000),
+      prompt: userPrompt.trim(),
       count: normalizeImageCount(undefined, userPrompt),
     };
   }
