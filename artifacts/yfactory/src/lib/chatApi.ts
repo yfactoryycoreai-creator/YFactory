@@ -155,10 +155,27 @@ export type ChatConversationSearchResult = {
   updatedAt: number;
 };
 
+function sanitizeErrorDetail(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{8,}|gsk_[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9_-]{8,})\b/gi, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned ? cleaned.slice(0, 200) : undefined;
+}
+
 export class ChatApiError extends Error {
-  constructor(readonly code: ChatFailureCode) {
-    super(code);
+  readonly detail?: string;
+  readonly httpStatus?: number | null;
+  constructor(
+    readonly code: ChatFailureCode,
+    detail?: string,
+    httpStatus?: number | null,
+  ) {
+    super(detail || code);
     this.name = "ChatApiError";
+    this.detail = sanitizeErrorDetail(detail);
+    this.httpStatus = httpStatus ?? null;
   }
 }
 
@@ -173,15 +190,29 @@ function mapDirectError(err: unknown): ChatApiError | ChatStreamAbortedError {
   if (err instanceof ChatApiError || err instanceof ChatStreamAbortedError) return err;
   if (err instanceof DirectStreamAbortedError) return new ChatStreamAbortedError();
   if (err instanceof DirectTransportError) {
-    if (err.code === "cors_blocked_no_fallback") return new ChatApiError("missing_key");
-    if (err.code === "missing_key") return new ChatApiError("missing_key");
-    if (err.code === "auth_failed") return new ChatApiError("auth_failed");
-    if (err.code === "rate_limited") return new ChatApiError("rate_limited");
-    if (err.code === "model_not_found") return new ChatApiError("model_not_found");
-    if (err.code === "bad_prompt") return new ChatApiError("bad_prompt");
-    return new ChatApiError("timeout");
+    const detail = sanitizeErrorDetail(err.message);
+    if (err.code === "cors_blocked_no_fallback") {
+      return new ChatApiError("missing_key", detail, err.httpStatus);
+    }
+    if (err.code === "missing_key") {
+      return new ChatApiError("missing_key", detail, err.httpStatus);
+    }
+    if (err.code === "auth_failed") {
+      return new ChatApiError("auth_failed", detail, err.httpStatus);
+    }
+    if (err.code === "rate_limited") {
+      return new ChatApiError("rate_limited", detail, err.httpStatus);
+    }
+    if (err.code === "model_not_found") {
+      return new ChatApiError("model_not_found", detail, err.httpStatus);
+    }
+    if (err.code === "bad_prompt") {
+      return new ChatApiError("bad_prompt", detail, err.httpStatus);
+    }
+    return new ChatApiError("timeout", detail, err.httpStatus);
   }
-  return new ChatApiError("timeout");
+  const fallbackDetail = err instanceof Error ? sanitizeErrorDetail(err.message) : undefined;
+  return new ChatApiError("timeout", fallbackDetail);
 }
 
 export async function loadChatModels(

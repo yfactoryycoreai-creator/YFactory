@@ -140,12 +140,38 @@ test('permission system strictly gates tools when AI Agent is OFF and unlocks al
   assert.ok(promptAllOff.includes('Generate image (OFF'));
   assert.ok(promptAllOff.includes('My Stories (OFF'));
   assert.ok(promptAllOff.includes('Connectors / MCP (OFF'));
+  assert.ok(promptAllOff.includes('Code Video (OFF'));
+  assert.ok(!promptAllOff.includes('ACTIVE CAPABILITY OVERRIDE'));
 
-  const promptVideo = buildPermissionAwareSystemPrompt(
-    { ...DEFAULT_CHAT_PERMISSIONS, videoEdit: true, codeVideo: true },
+  // Video Edit toggled ALONE keeps its temporary next-release notice while Code Video stays OFF
+  const promptVideoEditOnly = buildPermissionAwareSystemPrompt(
+    { ...DEFAULT_CHAT_PERMISSIONS, videoEdit: true },
     null,
   );
-  assert.ok(promptVideo.includes('Video Edit (SCHEDULED FOR NEXT RELEASE)'));
-  assert.ok(promptVideo.includes('Code Video (ENABLED'));
-  assert.ok(promptVideo.includes('yfactory-video'));
+  assert.ok(promptVideoEditOnly.includes('Video Edit (SCHEDULED FOR NEXT RELEASE)'));
+  assert.ok(promptVideoEditOnly.includes('Code Video (OFF'));
+  assert.ok(!promptVideoEditOnly.includes('ACTIVE CAPABILITY OVERRIDE'));
+
+  // Code Video ON must explicitly enable Code Video with ZERO contradictory disabled/next-release video notices
+  const promptCodeVideoOnly = buildPermissionAwareSystemPrompt(
+    { ...DEFAULT_CHAT_PERMISSIONS, codeVideo: true },
+    null,
+  );
+  assert.ok(promptCodeVideoOnly.includes('Code Video (ENABLED'));
+  assert.ok(promptCodeVideoOnly.includes('ACTIVE CAPABILITY OVERRIDE — CODE VIDEO IS ENABLED RIGHT NOW'));
+  assert.ok(promptCodeVideoOnly.includes('```yfactory-video'));
+  assert.ok(!promptCodeVideoOnly.includes('SCHEDULED FOR NEXT RELEASE'));
+  assert.ok(!promptCodeVideoOnly.includes('Video Edit (OFF'));
+  assert.ok(!promptCodeVideoOnly.includes('Code Video (OFF'));
+
+  // Master AI Agent ON must unlock Code Video with ZERO contradictory video refusal notices
+  const promptMasterAgent = buildPermissionAwareSystemPrompt(
+    { ...DEFAULT_CHAT_PERMISSIONS, agent: true },
+    null,
+  );
+  assert.ok(promptMasterAgent.includes('Code Video (ENABLED'));
+  assert.ok(promptMasterAgent.includes('ACTIVE CAPABILITY OVERRIDE — CODE VIDEO IS ENABLED RIGHT NOW'));
+  assert.ok(!promptMasterAgent.includes('SCHEDULED FOR NEXT RELEASE'));
+  assert.ok(!promptMasterAgent.includes('Video Edit (OFF'));
+  assert.ok(!promptMasterAgent.includes('Code Video (OFF'));
 });

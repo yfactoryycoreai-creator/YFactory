@@ -89,7 +89,10 @@ import ChatAgentCard, {
   type ChatAgentCardState,
 } from "@/components/chat-agent-card";
 import ChatMarkdown from "@/components/chat-markdown";
-import type { CodeVideoMediaAsset } from "@/lib/codeVideo";
+import {
+  normalizeCodeVideoFences,
+  type CodeVideoMediaAsset,
+} from "@/lib/codeVideo";
 import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
@@ -145,6 +148,7 @@ import {
   type AgentTaskItem,
 } from "@/lib/agentTasksApi";
 import {
+  buildCodeVideoActiveOverridePrompt,
   buildPermissionAwareSystemPrompt,
   DEFAULT_CHAT_PERMISSIONS,
   extractAgentCommand,
@@ -521,13 +525,20 @@ function buildCtx(
   const directive = buildSkillsSystemDirective(primaryScope, extraScopes);
   const connCtx = effective.canConnectors ? buildMcpChatSystemContext() : "";
 
-  const systemContent = [
-    baseSys,
-    codeVideoMediaHint,
+  const trailingBlocks = [
     projectCtx.systemBlock,
     storySuffix,
     directive,
     connCtx,
+  ].filter(Boolean);
+
+  const systemContent = [
+    baseSys,
+    ...trailingBlocks,
+    codeVideoMediaHint,
+    effective.canCodeVideo && trailingBlocks.length > 0
+      ? buildCodeVideoActiveOverridePrompt()
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -2683,7 +2694,7 @@ ${candidate}` : candidate));
         });
       }
 
-      const finalVisibleText =
+      const rawVisibleText =
         extracted.cleanText.trim() ||
         (builtFileRefs.length > 0
           ? tr(
@@ -2692,6 +2703,10 @@ ${candidate}` : candidate));
               `Created ${builtFileRefs.length} file(s) as requested. You can preview or download below.`,
             )
           : "");
+      const finalVisibleText =
+        effectiveAtSend.canCodeVideo && rawVisibleText
+          ? normalizeCodeVideoFences(rawVisibleText)
+          : rawVisibleText;
 
       const thinkingDurationMs = Math.max(
         1000,
@@ -2732,9 +2747,14 @@ ${candidate}` : candidate));
       );
       const code: ChatFailureCode =
         err instanceof ChatApiError ? err.code : "timeout";
+      const extraDetail =
+        err instanceof ChatApiError && err.detail ? err.detail : "";
+      const baseErrLabel = t(`chat:${code}`);
       const failDetail = aborted
         ? tr("أوقف المستخدم التوليد", "Génération arrêtée par l'utilisateur", "Stopped by user")
-        : t(`chat:${code}`);
+        : extraDetail && extraDetail !== baseErrLabel
+          ? `${baseErrLabel} — ${extraDetail}`
+          : baseErrLabel;
 
       liveSteps = applyLiveStepEvent(liveSteps, {
         type: aborted ? "cancel" : "fail",
@@ -4632,6 +4652,7 @@ ${candidate}` : candidate));
                                 locale={locale}
                                 onCopyLink={() => showToast(ui.copied)}
                                 codeVideoAssets={conversationCodeVideoAssets}
+                                allowCodeVideoJsonFallback={effectivePermissions.canCodeVideo}
                               />
                             )}
                             {msg.generatedFiles &&

@@ -211,6 +211,27 @@ export function isCommandPermitted(
 }
 
 /**
+ * Authoritative end-of-prompt override injected whenever `Code Video` (or Master `AI Agent`)
+ * is enabled. Placed at the very end of the system prompt so it overrides any earlier
+ * refusal in conversation history and keeps lightweight models (e.g. gemini-3.5-flash-lite)
+ * reliably emitting valid ```yfactory-video blocks.
+ */
+export function buildCodeVideoActiveOverridePrompt(): string {
+  return [
+    `ACTIVE CAPABILITY OVERRIDE — CODE VIDEO IS ENABLED RIGHT NOW:`,
+    `- Code Video IS ENABLED in YFactory right now (100% browser-side HTML5 Canvas engine).`,
+    `- Ignore any earlier message in the conversation history claiming video or animation tools are disabled.`,
+    `- NEVER say video or animation tools are disabled, unavailable, or coming soon.`,
+    `- NEVER suggest Python, Manim, FFmpeg CLI, After Effects, or external video software.`,
+    `- Whenever the user asks to create, design, or make a video, reel, short, motion graphic, or animated explainer, reply briefly in the user's language and IMMEDIATELY output ONE valid fenced \`\`\`yfactory-video JSON block so YFactory renders the interactive playable video player directly in chat.`,
+    `- Use strictly valid JSON (no comments, no trailing commas). Compact valid 2-scene example:`,
+    '```yfactory-video',
+    '{"title":"عرض سريع","aspectRatio":"9:16","fps":30,"background":{"type":"gradient","colors":["#141416","#1f1d28"],"angle":145,"animate":true},"scenes":[{"id":"s1","durationSec":5,"transitionIn":"fade","layers":[{"type":"shape","shape":"pill","x":0.5,"y":0.22,"width":0.42,"height":0.06,"fill":"#f0b24a","opacity":0.22},{"type":"text","text":"فكرتك تتحول لفيديو","x":0.5,"y":0.46,"fontSize":52,"fontWeight":800,"color":"#f4f4f5","animation":"fade-up"},{"type":"progress-bar","value":"video"}]},{"id":"s2","durationSec":5,"transitionIn":"slide-up","layers":[{"type":"text","text":"بسرعة واحترافية","x":0.5,"y":0.48,"fontSize":50,"fontWeight":800,"color":"#ffd584","animation":"scale-pop"},{"type":"progress-bar","value":"video"}]}]}',
+    '```',
+  ].join('\n');
+}
+
+/**
  * Builds the strict permission-gated system prompt for YFactory Chat.
  * Only tools whose permission pill is enabled (or unlocked via Master AI Agent)
  * are exposed to the model; disabled tools are explicitly blocked.
@@ -224,14 +245,14 @@ export function buildPermissionAwareSystemPrompt(
 
   if (effective.fullAgent) {
     lines.push(
-      `You are the YFactory AI Full Agent Orchestrator with FULL ACCESS enabled across all active YFactory tools (Image Generation, My Stories, Connectors, File Creation, and multi-step orchestration).`,
+      `You are the YFactory AI Full Agent Orchestrator with FULL ACCESS enabled across all active YFactory tools (Image Generation, My Stories, Connectors, Code Video, File Creation, and multi-step orchestration).`,
     );
   } else {
     lines.push(
       `You are the built-in AI assistant inside YFactory AI.`,
       `PERMISSION-GATED TOOL SYSTEM (STRICT):`,
       `Only use tools explicitly listed under ENABLED TOOLS below. NEVER emit a \`\`\`yfactory-action or \`\`\`yfactory-mcp block for any disabled tool.`,
-      `If the user asks to perform an action whose permission pill is currently OFF, answer helpfully as normal chat OR briefly tell them which permission pill above the input bar to turn ON (e.g., "Generate image", "My Stories", "Connectors", or "AI Agent" for full access) without executing the tool.`,
+      `If the user asks to perform an action whose permission pill is currently OFF, answer helpfully as normal chat OR briefly tell them which permission pill above the input bar to turn ON (e.g., "Generate image", "My Stories", "Connectors", "Code Video", or "AI Agent" for full access) without executing the tool.`,
     );
   }
 
@@ -271,11 +292,12 @@ export function buildPermissionAwareSystemPrompt(
     );
   }
 
-  if (effective.canVideoEdit) {
+  // Only show the Video Edit next-release notice when Video Edit is toggled ON alone without Code Video / AI Agent.
+  if (effective.canVideoEdit && !effective.canCodeVideo) {
     enabledTools.push(
       `- Video Edit (SCHEDULED FOR NEXT RELEASE): The user has toggled Video Edit permission ON. YFactory does NOT use paid/heavy AI video generation models — video workflows are editing-based and code-based only. If the user asks to execute a video editing action in this release, explain cleanly in their language that YFactory's Video Edit engine is scheduled for the next release, and offer helpful editing plan/timeline guidance in chat if useful.`,
     );
-  } else {
+  } else if (!effective.canVideoEdit && !effective.canCodeVideo) {
     disabledTools.push('Video Edit (OFF — scheduled for next release; never route to paid AI video models)');
   }
 
@@ -293,7 +315,7 @@ export function buildPermissionAwareSystemPrompt(
         `  * "image": src ("image:0", "attachment:0", "generated:0", "story:0", or image URL), x, y, width, height, radius, fit ("cover"|"contain"), kenBurns ("zoom-in"|"zoom-out"|"pan-left"|"pan-right"), dim (0..0.8), animation.`,
         `  * "shape" (rect|circle|pill|ring), "badge" (text,x,y), "divider" (x,y,width), "progress-bar" (value: "video"|"scene"|0..1), "code-card" (title,language,code,highlightLines,animation), "chart" (chartType:"bar"|"counter", title, items:[{label,value,max,unit}]), "subtitle" (text,startSec,endSec).`,
         `  * Optional procedural canvas layer {"type":"script","code":"..."} or scene "customScript" using pure Canvas 2D draw(ctx,{t,progress,width,height,palette}) with no DOM/window/fetch.`,
-        `  Keep scenes punchy (3–6 scenes, 2.5–5s each) with clean spacing so text never overlaps. Output strictly valid JSON inside \`\`\`yfactory-video with no comments.`,
+        `  Keep scenes punchy (2–6 scenes, total matching requested duration) with clean spacing so text never overlaps. Output strictly valid JSON inside \`\`\`yfactory-video with no comments.`,
       ].join('\n'),
     );
   } else {
@@ -316,6 +338,10 @@ export function buildPermissionAwareSystemPrompt(
     REAL_FILE_CREATION_PROMPT,
   );
 
+  if (effective.canCodeVideo) {
+    lines.push(buildCodeVideoActiveOverridePrompt());
+  }
+
   return lines.join('\n');
 }
 
@@ -325,7 +351,7 @@ export function buildYFactoryChatSystemPrompt(
   const base = [
     `You are the built-in AI Agent & assistant inside YFactory AI.`,
     `YFactory AI has 5 integrated workspaces: Image, Chat, My Stories (supports 1 to 100 scenes + Professional PDF Book Publisher + Higgsfield Motion Connector), Code (VS Code IDE-connected agent), Students (AI Teacher, Exam Scanner, Visual Research, Interactive Exams & Adaptive Progress), and a unified Provider Center.`,
-    `NEVER tell the user to leave YFactory or use external image tools like Bing Image Creator or Midjourney. If the user wants to animate story scenes into video, guide them to the Higgsfield Connector tab inside My Stories.`,
+    `NEVER tell the user to leave YFactory or use external image tools like Bing Image Creator or Midjourney. For motion graphics or animated videos in chat, use the built-in Code Video tool when enabled.`,
     `If the user asks a regular question, answer naturally in their language without emitting any action block.`,
     `If the user explicitly asks to execute an action (generate images, create/render a story, check IDE Code status, create a study plan, or recommend the best provider), you may emit ONE validated fenced block:`,
     '```yfactory-action',

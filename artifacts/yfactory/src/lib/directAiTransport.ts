@@ -441,14 +441,14 @@ function toOpenAiMessages(messages: DirectChatMessage[]) {
 }
 
 function toAnthropicMessages(messages: DirectChatMessage[]) {
-  return messages
-    .filter((m) => m.role !== "system")
-    .map((msg) => {
-      if (!msg.images || msg.images.length === 0 || msg.role !== "user") {
-        return { role: msg.role, content: msg.content };
-      }
-      const blocks: Array<Record<string, unknown>> = [];
-      for (const img of msg.images) {
+  const out: Array<{ role: "user" | "assistant"; content: string | Array<Record<string, unknown>> }> = [];
+  for (const msg of messages) {
+    if (msg.role === "system") continue;
+    const role: "user" | "assistant" = msg.role === "assistant" ? "assistant" : "user";
+    const hasImages = Boolean(msg.images && msg.images.length > 0 && role === "user");
+    const blocks: Array<Record<string, unknown>> = [];
+    if (hasImages) {
+      for (const img of msg.images!) {
         const commaIdx = img.dataUrl.indexOf(",");
         const base64Data = commaIdx > 0 ? img.dataUrl.slice(commaIdx + 1) : "";
         if (base64Data) {
@@ -463,8 +463,29 @@ function toAnthropicMessages(messages: DirectChatMessage[]) {
         }
       }
       blocks.push({ type: "text", text: msg.content });
-      return { role: msg.role, content: blocks };
+    }
+
+    const prev = out[out.length - 1];
+    if (prev && prev.role === role) {
+      if (typeof prev.content === "string" && !hasImages) {
+        prev.content = `${prev.content}\n\n${msg.content}`;
+      } else {
+        const prevBlocks =
+          typeof prev.content === "string"
+            ? [{ type: "text", text: prev.content }]
+            : prev.content;
+        const nextBlocks = hasImages ? blocks : [{ type: "text", text: msg.content }];
+        prev.content = [...prevBlocks, ...nextBlocks];
+      }
+      continue;
+    }
+
+    out.push({
+      role,
+      content: hasImages ? blocks : msg.content,
     });
+  }
+  return out;
 }
 
 function toGeminiPayload(messages: DirectChatMessage[]) {
@@ -474,30 +495,34 @@ function toGeminiPayload(messages: DirectChatMessage[]) {
     .join("\n\n")
     .trim();
 
-  const contents = messages
-    .filter((m) => m.role !== "system")
-    .map((msg) => {
-      const parts: Array<Record<string, unknown>> = [];
-      if (msg.images && msg.images.length > 0 && msg.role === "user") {
-        for (const img of msg.images) {
-          const commaIdx = img.dataUrl.indexOf(",");
-          const base64Data = commaIdx > 0 ? img.dataUrl.slice(commaIdx + 1) : "";
-          if (base64Data) {
-            parts.push({
-              inlineData: {
-                mimeType: img.mimeType,
-                data: base64Data,
-              },
-            });
-          }
+  const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
+  for (const msg of messages) {
+    if (msg.role === "system") continue;
+    const role: "user" | "model" = msg.role === "assistant" ? "model" : "user";
+    const parts: Array<Record<string, unknown>> = [];
+    if (msg.images && msg.images.length > 0 && role === "user") {
+      for (const img of msg.images) {
+        const commaIdx = img.dataUrl.indexOf(",");
+        const base64Data = commaIdx > 0 ? img.dataUrl.slice(commaIdx + 1) : "";
+        if (base64Data) {
+          parts.push({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: base64Data,
+            },
+          });
         }
       }
-      parts.push({ text: msg.content });
-      return {
-        role: msg.role === "assistant" ? "model" : "user",
-        parts,
-      };
-    });
+    }
+    parts.push({ text: msg.content });
+
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...parts);
+    } else {
+      contents.push({ role, parts });
+    }
+  }
 
   return {
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
@@ -704,9 +729,10 @@ function extractOpenAiChunkText(parsed: Record<string, unknown>): string {
 
 function extractGeminiText(parsed: Record<string, unknown>): string {
   const candidates = parsed.candidates as
-    | Array<{ content?: { parts?: Array<{ text?: string }> } }>
+    | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
     | undefined;
   return (candidates?.[0]?.content?.parts ?? [])
+    .filter((p) => p?.thought !== true)
     .map((p) => (typeof p?.text === "string" ? p.text : ""))
     .join("");
 }
@@ -949,13 +975,14 @@ export async function runDirectChatWithFailover(params: {
 
   let lastError: unknown = null;
   for (const candidate of resolved.keysToUse) {
-    try {
-      const baseUrl = candidate.customBaseUrl?.trim()
-        ? resolved.effectiveProviderId === "cloudflare"
-          ? normalizeCloudflareBaseUrl(candidate.customBaseUrl)
-          : cleanBaseUrl(candidate.customBaseUrl)
-        : resolved.baseUrl;
-      const reply = await executeSingleAttempt({
+    let emittedAnyDelta = false;
+    const baseUrl = candidate.customBaseUrl?.trim()
+      ? resolved.effectiveProviderId === "cloudflare"
+        ? normalizeCloudflareBaseUrl(candidate.customBaseUrl)
+        : cleanBaseUrl(candidate.customBaseUrl)
+      : resolved.baseUrl;
+    const runAttempt = (useStream: boolean) =>
+      executeSingleAttempt({
         providerId: resolved.effectiveProviderId,
         wireFormat: resolved.wireFormat,
         baseUrl,
@@ -963,10 +990,15 @@ export async function runDirectChatWithFailover(params: {
         apiKey: candidate.apiKey,
         model: resolved.effectiveModel,
         messages: params.messages,
-        stream: params.stream,
+        stream: useStream,
         signal: params.signal,
-        onDelta: params.onDelta,
+        onDelta: (chunk) => {
+          if (chunk) emittedAnyDelta = true;
+          params.onDelta?.(chunk);
+        },
       });
+    try {
+      const reply = await runAttempt(params.stream);
       params.onKeySuccess?.(candidate.id);
       return {
         reply,
@@ -975,6 +1007,27 @@ export async function runDirectChatWithFailover(params: {
       };
     } catch (err) {
       if (err instanceof DirectStreamAbortedError) throw err;
+      // If SSE returned empty output / interrupted before any text arrived, retry once non-streaming on the same key.
+      if (
+        params.stream &&
+        !emittedAnyDelta &&
+        err instanceof DirectTransportError &&
+        err.code === "timeout" &&
+        err.httpStatus === null
+      ) {
+        try {
+          const fallbackReply = await runAttempt(false);
+          params.onKeySuccess?.(candidate.id);
+          return {
+            reply: fallbackReply,
+            keyIdUsed: candidate.id,
+            usedFallback: resolved.usedFallback,
+          };
+        } catch (fallbackErr) {
+          if (fallbackErr instanceof DirectStreamAbortedError) throw fallbackErr;
+          err = fallbackErr;
+        }
+      }
       lastError = err;
       if (err instanceof DirectTransportError) {
         if (err.code === "auth_failed" || err.code === "rate_limited") {
