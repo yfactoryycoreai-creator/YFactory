@@ -56,7 +56,6 @@ import {
   Layers,
   ListChecks,
   LoaderCircle,
-  Menu,
   MessageSquare,
   Mic,
   MicOff,
@@ -3793,26 +3792,6 @@ ${candidate}` : candidate));
         <div className="chat-header-top">
           <button
             type="button"
-            className="chat-icon-button"
-            onClick={() => {
-              setMenu(null);
-              setNavDrawerOpen(true);
-              void refreshConvs();
-            }}
-            aria-label={
-              isArChat
-                ? "فتح القائمة"
-                : isFrChat
-                  ? "Ouvrir le menu"
-                  : "Open navigation drawer"
-            }
-            data-testid="button-chat-drawer-menu"
-          >
-            <Menu size={20} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
             className="chat-icon-button chat-back"
             onClick={() => {
               if (convsOpen) setConvsOpen(false);
@@ -3893,6 +3872,20 @@ ${candidate}` : candidate));
                 {activeAgentTaskCount > 0 && (
                   <span className="chat-tasks-badge">{activeAgentTaskCount}</span>
                 )}
+              </button>
+              <button
+                type="button"
+                className="chat-icon-button"
+                onClick={() => {
+                  setMenu(null);
+                  setNavDrawerOpen(true);
+                  void refreshConvs();
+                }}
+                aria-label={t("chat:history")}
+                title={ui.convsTitle}
+                data-testid="button-chat-history"
+              >
+                <History aria-hidden="true" />
               </button>
               <button
                 type="button"
