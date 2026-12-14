@@ -8,6 +8,7 @@ import {
   type ChangeEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   ArrowLeft,
@@ -65,6 +66,8 @@ export type ProjectsWorkspaceProps = {
   ) => Promise<ProjectRecord>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onOpenConversation: (convId: string) => void;
+  onOpenConvMenu?: (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => void;
+  moreOptsLabel?: string;
   onStartProjectConversation: (project: ProjectRecord, promptText: string) => void;
   onOpenModelPicker: () => void;
 };
@@ -134,19 +137,30 @@ const MemoProjectCard = memo(function MemoProjectCard({
 type ProjectConvRowProps = {
   conv: ChatConversationSummary;
   timeLabel: string;
+  moreOptsLabel: string;
   onOpen: (convId: string) => void;
+  onOpenMenu?: (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => void;
 };
 
 const MemoProjectConvRow = memo(function MemoProjectConvRow({
   conv,
   timeLabel,
+  moreOptsLabel,
   onOpen,
+  onOpenMenu,
 }: ProjectConvRowProps) {
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       className="yf-proj-conv-row"
       onClick={() => onOpen(conv.id)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen(conv.id);
+        }
+      }}
       data-testid={`project-conv-${conv.id}`}
     >
       <span className="yf-proj-conv-icon" aria-hidden="true">
@@ -159,7 +173,23 @@ const MemoProjectConvRow = memo(function MemoProjectConvRow({
         )}
       </span>
       <span className="yf-proj-conv-time">{timeLabel}</span>
-    </button>
+      {onOpenMenu && (
+        <button
+          type="button"
+          className="yf-proj-conv-more"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenMenu(e, conv.id);
+          }}
+          aria-label={moreOptsLabel}
+          data-testid={`project-conv-more-${conv.id}`}
+        >
+          <MoreVertical size={16} aria-hidden="true" />
+        </button>
+      )}
+    </div>
   );
 });
 
@@ -219,6 +249,8 @@ export default function ProjectsWorkspace({
   onUpdateProject,
   onDeleteProject,
   onOpenConversation,
+  onOpenConvMenu,
+  moreOptsLabel,
   onStartProjectConversation,
   onOpenModelPicker,
 }: ProjectsWorkspaceProps) {
@@ -783,7 +815,12 @@ export default function ProjectsWorkspace({
                       key={conv.id}
                       conv={conv}
                       timeLabel={formatRelTime(conv.updatedAt)}
+                      moreOptsLabel={
+                        moreOptsLabel ??
+                        tr("خيارات إضافية", "Plus d'options", "More options")
+                      }
                       onOpen={onOpenConversation}
+                      onOpenMenu={onOpenConvMenu}
                     />
                   ))}
                 </div>

@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
@@ -283,11 +285,18 @@ type BeforeInstallPromptEvent = Event & {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 };
 
+type MenuAnchorRect = {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+};
+
 type FloatingMenuState =
-  | { kind: "user"; messageId: string; top: number; left: number }
-  | { kind: "assistant"; messageId: string; top: number; left: number }
-  | { kind: "header"; top: number; left: number }
-  | { kind: "conv"; convId: string; top: number; left: number }
+  | { kind: "user"; messageId: string; top: number; left: number; anchorRect?: MenuAnchorRect }
+  | { kind: "assistant"; messageId: string; top: number; left: number; anchorRect?: MenuAnchorRect }
+  | { kind: "header"; top: number; left: number; anchorRect?: MenuAnchorRect }
+  | { kind: "conv"; convId: string; top: number; left: number; anchorRect?: MenuAnchorRect }
   | null;
 
 type ConfirmDeleteState =
@@ -348,7 +357,12 @@ const MemoConversationRow = memo(function MemoConversationRow({
       <button
         type="button"
         className="chat-conv-more"
-        onClick={(e) => onOpenMenu(e, conv.id)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenMenu(e, conv.id);
+        }}
         aria-label={moreOptsLabel}
       >
         <MoreVertical size={17} aria-hidden="true" />
@@ -465,18 +479,38 @@ function relTime(ts: number, ui: ChatUiStrings): string {
   return ui.daysAgo(Math.floor(hr / 24));
 }
 
+function clampMenuToViewport(
+  anchor: MenuAnchorRect,
+  w: number,
+  h: number,
+  rtl: boolean,
+): { top: number; left: number } {
+  const margin = 10;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const prefLeft = rtl ? anchor.left : anchor.right - w;
+  const left = Math.max(margin, Math.min(prefLeft, Math.max(margin, vw - w - margin)));
+  const fitsBelow = vh - anchor.bottom >= h + 12;
+  const rawTop = fitsBelow ? anchor.bottom + 6 : anchor.top - h - 6;
+  const top = Math.max(margin, Math.min(rawTop, Math.max(margin, vh - h - margin)));
+  return { top, left };
+}
+
 function calcMenuPos(
   el: HTMLElement,
   w: number,
   h: number,
   rtl: boolean,
-): { top: number; left: number } {
+): { top: number; left: number; anchorRect: MenuAnchorRect } {
   const r = el.getBoundingClientRect();
-  const pref = rtl ? r.left : r.right - w;
-  const left = Math.max(10, Math.min(pref, window.innerWidth - w - 10));
-  const fits = window.innerHeight - r.bottom >= h + 12;
-  const top = fits ? r.bottom + 6 : Math.max(10, r.top - h - 6);
-  return { top, left };
+  const anchorRect: MenuAnchorRect = {
+    top: r.top,
+    bottom: r.bottom,
+    left: r.left,
+    right: r.right,
+  };
+  const { top, left } = clampMenuToViewport(anchorRect, w, h, rtl);
+  return { top, left, anchorRect };
 }
 
 function toStored(list: ChatMessage[]): StoredChatMessage[] {
@@ -1684,6 +1718,26 @@ export default function ChatScreen({
     ta.style.overflowY = ta.scrollHeight > 152 ? "auto" : "hidden";
   }, [draft]);
 
+  useLayoutEffect(() => {
+    if (!menu?.anchorRect || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const next = clampMenuToViewport(
+      menu.anchorRect,
+      rect.width,
+      rect.height,
+      isRtl,
+    );
+    if (
+      Math.abs(next.top - menu.top) > 1 ||
+      Math.abs(next.left - menu.left) > 1
+    ) {
+      setMenu((prev) =>
+        prev ? { ...prev, top: next.top, left: next.left } : prev,
+      );
+    }
+  }, [menu, isRtl]);
+
   useEffect(() => {
     if (!menu) return;
     const onDown = (e: PointerEvent) => {
@@ -1693,13 +1747,28 @@ export default function ChatScreen({
       setMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenu(null);
+      }
     };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) {
+        return;
+      }
+      setMenu(null);
+    };
+    const onResize = () => setMenu(null);
     document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, { capture: true });
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, { capture: true });
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", onResize);
     };
   }, [menu]);
 
@@ -3223,6 +3292,7 @@ ${candidate}` : candidate));
     fmt: "pdf" | "markdown" | "docx",
   ) => {
     setMenu(null);
+    setNavDrawerOpen(false);
     if (cid === activeIdRef.current) {
       runExport(fmt, convTitle || ui.untitled, messages);
       return;
@@ -3324,7 +3394,13 @@ ${candidate}` : candidate));
   const openUserMenu = (e: ReactMouseEvent<HTMLElement>, m: ChatMessage) => {
     if (sending) return;
     const p = calcMenuPos(e.currentTarget, 196, 152, isRtl);
-    setMenu({ kind: "user", messageId: m.id, top: p.top, left: p.left });
+    setMenu({
+      kind: "user",
+      messageId: m.id,
+      top: p.top,
+      left: p.left,
+      anchorRect: p.anchorRect,
+    });
   };
 
   const openAsstMenu = (
@@ -3332,21 +3408,43 @@ ${candidate}` : candidate));
     m: ChatMessage,
   ) => {
     const p = calcMenuPos(e.currentTarget, 212, 276, isRtl);
-    setMenu({ kind: "assistant", messageId: m.id, top: p.top, left: p.left });
+    setMenu({
+      kind: "assistant",
+      messageId: m.id,
+      top: p.top,
+      left: p.left,
+      anchorRect: p.anchorRect,
+    });
   };
 
   const openHeadMenu = (e: ReactMouseEvent<HTMLButtonElement>) => {
     const p = calcMenuPos(e.currentTarget, 224, 396, isRtl);
-    setMenu({ kind: "header", top: p.top, left: p.left });
+    setMenu({
+      kind: "header",
+      top: p.top,
+      left: p.left,
+      anchorRect: p.anchorRect,
+    });
   };
 
   const openConvMenu = (
     e: ReactMouseEvent<HTMLButtonElement>,
     cid: string,
   ) => {
+    e.preventDefault();
     e.stopPropagation();
-    const p = calcMenuPos(e.currentTarget, 216, 356, isRtl);
-    setMenu({ kind: "conv", convId: cid, top: p.top, left: p.left });
+    const p = calcMenuPos(e.currentTarget, 216, 360, isRtl);
+    setMenu((prev) =>
+      prev?.kind === "conv" && prev.convId === cid
+        ? null
+        : {
+            kind: "conv",
+            convId: cid,
+            top: p.top,
+            left: p.left,
+            anchorRect: p.anchorRect,
+          },
+    );
   };
 
   const isArChat = locale.startsWith("ar");
@@ -3572,6 +3670,8 @@ ${candidate}` : candidate));
             setChatView("chat");
             void openConv(convId, modelsRef.current);
           }}
+          onOpenConvMenu={handleOpenConvMenuStable}
+          moreOptsLabel={ui.moreOpts}
           onStartProjectConversation={handleStartProjectConversation}
           onOpenModelPicker={() => setPickerOpen(true)}
         />
@@ -5320,13 +5420,17 @@ ${candidate}` : candidate));
         </div>
       </SmoothBottomSheet>
 
-      {menu && (
-        <div
-          ref={menuRef}
-          className="chat-floating-menu"
-          role="menu"
-          style={{ top: menu.top, left: menu.left }}
-        >
+      {menu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="chat-floating-menu"
+            role="menu"
+            dir={isRtl ? "rtl" : "ltr"}
+            data-testid="chat-floating-menu"
+            style={{ top: menu.top, left: menu.left }}
+          >
           {menu.kind === "user" && menuMsg && (
             <>
               <button
@@ -5580,6 +5684,7 @@ ${candidate}` : candidate));
                 role="menuitem"
                 onClick={() => {
                   setMenu(null);
+                  setNavDrawerOpen(false);
                   setTextModal({
                     kind: "rename",
                     convId: menuConv.id,
@@ -5595,6 +5700,7 @@ ${candidate}` : candidate));
                 role="menuitem"
                 onClick={() => {
                   setMenu(null);
+                  setNavDrawerOpen(false);
                   setProjectPickerTarget({
                     convId: menuConv.id,
                     currentProjectId: menuConv.projectId ?? null,
@@ -5634,6 +5740,7 @@ ${candidate}` : candidate));
                 className="is-danger"
                 onClick={() => {
                   setMenu(null);
+                  setNavDrawerOpen(false);
                   setDelConfirm({
                     kind: "conv",
                     convId: menuConv.id,
@@ -5646,8 +5753,9 @@ ${candidate}` : candidate));
               </button>
             </>
           )}
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
 
       {delConfirm && (
         <div
