@@ -27,6 +27,33 @@ service cloud.firestore {
                && !('plaintext' in data);
       }
 
+      function isValidProjectDoc(data) {
+        return data.keys().hasOnly([
+                 'name',
+                 'description',
+                 'instructions',
+                 'files',
+                 'createdAt',
+                 'updatedAt',
+                 'serverUpdatedAt'
+               ])
+               && data.name is string
+               && data.name.size() > 0
+               && data.name.size() <= 120
+               && data.description is string
+               && data.description.size() <= 1000
+               && data.instructions is string
+               && data.instructions.size() <= 35000
+               && data.files is list
+               && data.files.size() <= 20
+               && (!('createdAt' in data) || data.createdAt is number)
+               && (!('updatedAt' in data) || data.updatedAt is number)
+               && (!('serverUpdatedAt' in data) || data.serverUpdatedAt is timestamp)
+               && !('apiKey' in data)
+               && !('secret' in data)
+               && !('plaintext' in data);
+      }
+
       allow read: if ownsUser() && hasNoLegacyProviderKeys(resource.data);
       allow create, update: if ownsUser()
                             && hasNoLegacyProviderKeys(request.resource.data);
@@ -56,12 +83,22 @@ service cloud.firestore {
         allow create, update: if ownsUser() && isValidE2eeVaultDoc(request.resource.data);
       }
 
+      // Direct Firestore chat projects sync (custom instructions + project files).
+      match /projects/{projectId} {
+        allow read, delete: if ownsUser();
+        allow create, update: if ownsUser() && isValidProjectDoc(request.resource.data);
+      }
+
       // Direct Firestore chat conversations sync.
       match /conversations/{conversationId} {
         allow read, delete: if ownsUser();
         allow create, update: if ownsUser()
                               && request.resource.data.title is string
-                              && request.resource.data.messages is list;
+                              && request.resource.data.messages is list
+                              && (!('projectId' in request.resource.data)
+                                  || request.resource.data.projectId == null
+                                  || (request.resource.data.projectId is string
+                                      && request.resource.data.projectId.size() <= 128));
       }
 
       // Direct browser connection & ping diagnostics history.

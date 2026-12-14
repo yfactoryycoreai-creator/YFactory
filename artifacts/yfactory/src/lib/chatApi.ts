@@ -127,6 +127,7 @@ export type ChatConversationSummary = {
   id: string;
   title: string;
   pinned: boolean;
+  projectId: string | null;
   projectName: string | null;
   modelProvider: string | null;
   modelKeyId: string | null;
@@ -145,6 +146,7 @@ export type ChatConversationSearchResult = {
   id: string;
   title: string;
   pinned: boolean;
+  projectId: string | null;
   projectName: string | null;
   messageCount: number;
   snippet: string;
@@ -532,6 +534,7 @@ function summaryFromData(id: string, data: DocumentData): ChatConversationSummar
     id,
     title: sanitizeTitle(data.title, "New chat"),
     pinned: data.pinned === true,
+    projectId: sanitizeOptionalString(data.projectId, 128),
     projectName: sanitizeOptionalString(data.projectName, MAX_PROJECT_NAME_LENGTH),
     modelProvider: sanitizeOptionalString(data.modelProvider, 64),
     modelKeyId: sanitizeOptionalString(data.modelKeyId, 128),
@@ -622,6 +625,7 @@ export async function searchChatConversationsApi(
       id: summary.id,
       title: summary.title,
       pinned: summary.pinned,
+      projectId: summary.projectId,
       projectName: summary.projectName,
       messageCount: summary.messageCount,
       snippet: matchedMessageText
@@ -657,6 +661,7 @@ export async function createChatConversation(
   input: {
     title?: string;
     pinned?: boolean;
+    projectId?: string | null;
     projectName?: string | null;
     modelProvider?: string | null;
     modelKeyId?: string | null;
@@ -678,6 +683,7 @@ export async function createChatConversation(
   const payload: Record<string, unknown> = {
     title,
     pinned: input.pinned === true,
+    projectId: sanitizeOptionalString(input.projectId, 128),
     projectName: sanitizeOptionalString(input.projectName, MAX_PROJECT_NAME_LENGTH),
     modelProvider: sanitizeOptionalString(input.modelProvider, 64),
     modelKeyId: sanitizeOptionalString(input.modelKeyId, 128),
@@ -703,6 +709,7 @@ export async function updateChatConversation(
   patch: {
     title?: string;
     pinned?: boolean;
+    projectId?: string | null;
     projectName?: string | null;
     modelProvider?: string | null;
     modelKeyId?: string | null;
@@ -724,6 +731,9 @@ export async function updateChatConversation(
   };
   if (patch.title !== undefined) updates.title = sanitizeTitle(patch.title);
   if (patch.pinned !== undefined) updates.pinned = patch.pinned === true;
+  if (patch.projectId !== undefined) {
+    updates.projectId = sanitizeOptionalString(patch.projectId, 128);
+  }
   if (patch.projectName !== undefined) {
     updates.projectName = sanitizeOptionalString(patch.projectName, MAX_PROJECT_NAME_LENGTH);
   }
