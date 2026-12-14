@@ -1,5 +1,10 @@
 import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, Link2, X } from "lucide-react";
+import {
+  CodeVideoPlayerCard,
+  CodeVideoStreamingCard,
+} from "@/components/code-video-player-card";
+import type { CodeVideoMediaAsset } from "@/lib/codeVideo";
 import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
 import {
   splitIntoFadeWordParts,
@@ -14,6 +19,7 @@ type ChatMarkdownProps = {
   streaming?: boolean;
   locale?: string;
   onCopyLink?: (url: string) => void;
+  codeVideoAssets?: CodeVideoMediaAsset[];
 };
 
 type MarkdownBlock =
@@ -444,6 +450,8 @@ type MemoMarkdownChunkProps = {
   isActive: boolean;
   copyLabel: string;
   copiedLabel: string;
+  locale: string;
+  codeVideoAssets?: CodeVideoMediaAsset[];
   onLinkPress: (url: string, label: string) => void;
 };
 
@@ -459,6 +467,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
   isActive,
   copyLabel,
   copiedLabel,
+  locale,
+  codeVideoAssets,
   onLinkPress,
 }: MemoMarkdownChunkProps) {
   const blocks = useMemo(() => parseBlocks(raw), [raw]);
@@ -469,7 +479,27 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
         const key = `md-${chunkIndex}-${blockIndex}`;
         const fadeActive = isActive && blockIndex === blocks.length - 1;
         switch (block.type) {
-          case "code":
+          case "code": {
+            const langLower = block.language.trim().toLowerCase();
+            if (langLower === "yfactory-video") {
+              if (block.open) {
+                return (
+                  <CodeVideoStreamingCard
+                    key={key}
+                    rawPartial={block.code}
+                    locale={locale}
+                  />
+                );
+              }
+              return (
+                <CodeVideoPlayerCard
+                  key={key}
+                  rawJson={block.code}
+                  locale={locale}
+                  mediaAssets={codeVideoAssets}
+                />
+              );
+            }
             return (
               <CodeBlock
                 key={key}
@@ -480,6 +510,7 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                 isStreamingOpen={fadeActive && Boolean(block.open)}
               />
             );
+          }
           case "math":
             return (
               <div className="chat-md-math-block" dir="ltr" key={key}>
@@ -607,6 +638,7 @@ export default function ChatMarkdown({
   streaming = false,
   locale = "en",
   onCopyLink,
+  codeVideoAssets,
 }: ChatMarkdownProps) {
   const [activeLink, setActiveLink] = useState<{
     url: string;
@@ -681,6 +713,8 @@ export default function ChatMarkdown({
           isActive={segment.isActive}
           copyLabel={copyLabel}
           copiedLabel={copiedLabel}
+          locale={locale}
+          codeVideoAssets={codeVideoAssets}
           onLinkPress={handleLinkPress}
         />
       ))}

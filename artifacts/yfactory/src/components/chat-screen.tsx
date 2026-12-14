@@ -89,6 +89,7 @@ import ChatAgentCard, {
   type ChatAgentCardState,
 } from "@/components/chat-agent-card";
 import ChatMarkdown from "@/components/chat-markdown";
+import type { CodeVideoMediaAsset } from "@/lib/codeVideo";
 import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
@@ -238,7 +239,11 @@ import { getChatUiStrings, type ChatUiStrings } from "@/lib/chatUiStrings";
 import { isRtlLanguage } from "@/lib/languages";
 import { loadVaultKeys, type VaultKey } from "@/lib/apiKeyVault";
 import { SmoothStreamPacer } from "@/lib/streaming/smoothStreamPacer";
-import type { StoryRecord } from "@/lib/stories";
+import {
+  subscribeToStoryImages,
+  type StoryImageRecord,
+  type StoryRecord,
+} from "@/lib/stories";
 
 type ChatScreenProps = {
   onBack: () => void;
@@ -404,6 +409,58 @@ function makeMsgId(): string {
   return `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function collectConversationCodeVideoAssets(
+  list: ChatMessage[],
+  storyImages: StoryImageRecord[] = [],
+): CodeVideoMediaAsset[] {
+  const assets: CodeVideoMediaAsset[] = [];
+  let attIdx = 0;
+  let genIdx = 0;
+
+  for (const msg of list) {
+    if (msg.previewImages && msg.previewImages.length > 0) {
+      for (const url of msg.previewImages) {
+        if (!url) continue;
+        assets.push({
+          id: `attachment:${attIdx}`,
+          url,
+          source: "attachment",
+        });
+        attIdx += 1;
+      }
+    }
+    if (msg.generatedImages && msg.generatedImages.length > 0) {
+      for (const img of msg.generatedImages) {
+        if (!img.url) continue;
+        assets.push({
+          id: `generated:${genIdx}`,
+          url: img.url,
+          label: img.provider,
+          source: "generated",
+        });
+        genIdx += 1;
+      }
+    }
+  }
+
+  if (storyImages.length > 0) {
+    let storyIdx = 0;
+    for (const scene of storyImages) {
+      const url = scene.imageUrl || scene.url;
+      if (!url) continue;
+      assets.push({
+        id: `story:${storyIdx}`,
+        url,
+        label: `Scene ${(scene.sequence ?? scene.index ?? storyIdx) + 1}`,
+        source: "story",
+      });
+      storyIdx += 1;
+    }
+  }
+
+  return assets;
+}
+
 function buildCtx(
   list: ChatMessage[],
   story: StoryRecord | null,
@@ -411,6 +468,7 @@ function buildCtx(
   lastImages?: ChatImageAttachment[],
   lastFileSuffix?: string,
   activeProject?: ProjectRecord | null,
+  storyImages?: StoryImageRecord[],
 ): ChatMessageInput[] {
   const effective = resolveEffectivePermissions(permissions);
   const projectCtx = buildProjectSystemContext(activeProject ?? null);
@@ -446,6 +504,16 @@ function buildCtx(
   const baseSys = buildPermissionAwareSystemPrompt(permissions, activeStory);
   const storySuffix = activeStory ? buildStorySystemPrompt(activeStory) : "";
 
+  let codeVideoMediaHint = "";
+  if (effective.canCodeVideo) {
+    const assets = collectConversationCodeVideoAssets(list, storyImages);
+    const totalCount = assets.length + (lastImages?.length ?? 0);
+    if (totalCount > 0) {
+      const refs = assets.slice(0, 12).map((a, idx) => `image:${idx} (${a.id})`);
+      codeVideoMediaHint = `Available media assets for \`\`\`yfactory-video image layers/backgrounds: ${refs.join(", ")}. Reference them using "src": "image:0", "attachment:0", "generated:0", or "story:0".`;
+    }
+  }
+
   const extraScopes: SkillScope[] = [];
   if (effective.canImage) extraScopes.push("image");
   if (effective.canStories) extraScopes.push("stories");
@@ -455,6 +523,7 @@ function buildCtx(
 
   const systemContent = [
     baseSys,
+    codeVideoMediaHint,
     projectCtx.systemBlock,
     storySuffix,
     directive,
@@ -736,6 +805,23 @@ export default function ChatScreen({
   const lastPasteHandledAtRef = useRef<number>(0);
 
   const [attachedStory, setAttachedStory] = useState<StoryRecord | null>(null);
+  const [attachedStoryImages, setAttachedStoryImages] = useState<StoryImageRecord[]>([]);
+  useEffect(() => {
+    if (!user?.uid || !attachedStory?.id) {
+      setAttachedStoryImages([]);
+      return;
+    }
+    return subscribeToStoryImages(
+      user.uid,
+      attachedStory.id,
+      (imgs) => setAttachedStoryImages(imgs),
+      () => setAttachedStoryImages([]),
+    );
+  }, [user?.uid, attachedStory?.id]);
+  const conversationCodeVideoAssets = useMemo(
+    () => collectConversationCodeVideoAssets(messages, attachedStoryImages),
+    [messages, attachedStoryImages],
+  );
   const [permissions, setPermissions] = useState<ChatPermissions>(
     () => ({ ...DEFAULT_CHAT_PERMISSIONS }),
   );
@@ -2259,6 +2345,7 @@ ${candidate}` : candidate));
       imgs,
       fileSuffix,
       projectAtSend,
+      attachedStoryImages,
     );
     if (
       reqMsgs.length === 0 ||
@@ -4544,6 +4631,7 @@ ${candidate}` : candidate));
                                 streaming={isStr}
                                 locale={locale}
                                 onCopyLink={() => showToast(ui.copied)}
+                                codeVideoAssets={conversationCodeVideoAssets}
                               />
                             )}
                             {msg.generatedFiles &&
