@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildFullUserMessageForModel,
+  createPastedContentItem,
+  detectLikelyCode,
+  extractLargeInsertedPaste,
+  PASTED_CONTENT_CHAR_THRESHOLD,
+  PASTED_CONTENT_LINE_THRESHOLD,
+  shouldConvertToPastedCard,
+} from './pastedContent';
+import {
+  buildPermissionAwareSystemPrompt,
+  DEFAULT_CHAT_PERMISSIONS,
+  extractAgentCommand,
+  isCommandPermitted,
+  resolveEffectivePermissions,
+} from './chatAgent';
+
+test('shouldConvertToPastedCard triggers at >= 1200 chars or >= 18 lines', () => {
+  assert.equal(shouldConvertToPastedCard('short text'), false);
+  assert.equal(
+    shouldConvertToPastedCard('a'.repeat(PASTED_CONTENT_CHAR_THRESHOLD - 1)),
+    false,
+  );
+  assert.equal(
+    shouldConvertToPastedCard('a'.repeat(PASTED_CONTENT_CHAR_THRESHOLD)),
+    true,
+  );
+  assert.equal(
+    shouldConvertToPastedCard(
+      Array.from({ length: PASTED_CONTENT_LINE_THRESHOLD - 1 }, (_, i) => `L${i}`).join('\n'),
+    ),
+    false,
+  );
+  assert.equal(
+    shouldConvertToPastedCard(
+      Array.from({ length: PASTED_CONTENT_LINE_THRESHOLD }, (_, i) => `L${i}`).join('\n'),
+    ),
+    true,
+  );
+});
+
+test('extractLargeInsertedPaste catches Android mobile clipboard insertions without truncating', () => {
+  const largeBlock = Array.from({ length: 25 }, (_, i) => `const line${i} = ${i};`).join('\n');
+  const prev = 'Please review:  thanks';
+  const next = `Please review: ${largeBlock} thanks`;
+
+  const extracted = extractLargeInsertedPaste(prev, next);
+  assert.ok(extracted);
+  assert.equal(extracted.pastedText, largeBlock);
+  assert.equal(extracted.remainingText, 'Please review:  thanks');
+
+  assert.equal(extractLargeInsertedPaste('hello', 'hello world'), null);
+});
+
+test('buildFullUserMessageForModel preserves 100% untruncated content from multiple TXT cards', () => {
+  const hugeA = 'A'.repeat(25_000);
+  const hugeB = 'B'.repeat(40_000);
+  const cardA = createPastedContentItem(hugeA);
+  const cardB = createPastedContentItem(hugeB);
+
+  const combined = buildFullUserMessageForModel('Compare these two files', [cardA, cardB]);
+  assert.ok(combined.includes('Compare these two files'));
+  assert.ok(combined.includes(hugeA));
+  assert.ok(combined.includes(hugeB));
+  assert.ok(combined.length > 65_000);
+
+  const pasteOnly = buildFullUserMessageForModel('', [cardA]);
+  assert.ok(pasteOnly.includes(hugeA));
+});
+
+test('detectLikelyCode distinguishes code from prose', () => {
+  const tsCode = [
+    'import { collection, getDocs } from "firebase/firestore";',
+    'export async function loadItems() {',
+    '  const snap = await getDocs(collection(db, "items"));',
+    '  return snap.docs.map((d) => d.data());',
+    '}',
+  ].join('\n');
+  assert.equal(detectLikelyCode(tsCode), true);
+  assert.equal(
+    detectLikelyCode('Bonjour, voici un texte normal en français pour tester la détection.'),
+    false,
+  );
+});
+
+test('permission system strictly gates tools when AI Agent is OFF and unlocks all when ON', () => {
+  const allOff = resolveEffectivePermissions(DEFAULT_CHAT_PERMISSIONS);
+  assert.equal(allOff.fullAgent, false);
+  assert.equal(allOff.canImage, false);
+  assert.equal(allOff.canStories, false);
+  assert.equal(allOff.canConnectors, false);
+  assert.equal(allOff.canVideoEdit, false);
+  assert.equal(allOff.canCodeVideo, false);
+
+  const imageActionReply =
+    'Sure!\n```yfactory-action\n{"type":"generate_image","prompt":"golden sunset","count":1}\n```';
+  const blocked = extractAgentCommand(imageActionReply, allOff, 'draw a sunset', null);
+  assert.equal(blocked.command, null);
+  assert.equal(blocked.cleanText, 'Sure!');
+
+  const imageOnly = resolveEffectivePermissions({
+    ...DEFAULT_CHAT_PERMISSIONS,
+    image: true,
+  });
+  const allowedImage = extractAgentCommand(imageActionReply, imageOnly, 'draw a sunset', null);
+  assert.equal(allowedImage.command?.type, 'generate_image');
+  assert.equal(
+    isCommandPermitted(
+      {
+        type: 'story_setup',
+        storyId: null,
+        storyName: 'Test',
+        script: 'Scene 1',
+        targetCount: 5,
+        aspectRatio: '16:9',
+        characterTraits: [],
+        keepOneProvider: true,
+        startGeneration: false,
+      },
+      imageOnly,
+    ),
+    false,
+  );
+
+  const masterOn = resolveEffectivePermissions({
+    ...DEFAULT_CHAT_PERMISSIONS,
+    agent: true,
+  });
+  assert.equal(masterOn.fullAgent, true);
+  assert.equal(masterOn.canImage, true);
+  assert.equal(masterOn.canStories, true);
+  assert.equal(masterOn.canConnectors, true);
+  assert.equal(masterOn.canVideoEdit, true);
+  assert.equal(masterOn.canCodeVideo, true);
+
+  const promptAllOff = buildPermissionAwareSystemPrompt(DEFAULT_CHAT_PERMISSIONS, null);
+  assert.ok(promptAllOff.includes('DISABLED TOOLS'));
+  assert.ok(promptAllOff.includes('Generate image (OFF'));
+  assert.ok(promptAllOff.includes('My Stories (OFF'));
+  assert.ok(promptAllOff.includes('Connectors / MCP (OFF'));
+
+  const promptVideo = buildPermissionAwareSystemPrompt(
+    { ...DEFAULT_CHAT_PERMISSIONS, videoEdit: true, codeVideo: true },
+    null,
+  );
+  assert.ok(promptVideo.includes('Video Edit (SCHEDULED FOR NEXT RELEASE)'));
+  assert.ok(promptVideo.includes('Code Video (SCHEDULED FOR NEXT RELEASE)'));
+});
