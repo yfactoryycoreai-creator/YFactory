@@ -99,11 +99,14 @@ const DrawerConvRow = memo(function DrawerConvRow({
       <button
         type="button"
         className="yf-drawer-conv-more"
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
+          e.preventDefault();
           e.stopPropagation();
           onOpenMenu(e, conv.id);
         }}
         aria-label={moreOptsLabel}
+        data-testid={`drawer-conv-more-${conv.id}`}
       >
         <MoreVertical size={16} aria-hidden="true" />
       </button>
