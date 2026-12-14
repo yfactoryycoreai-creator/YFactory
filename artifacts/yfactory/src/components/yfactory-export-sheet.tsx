@@ -108,6 +108,7 @@ export default function YFactoryExportSheetHost() {
   const [resolved, setResolved] = useState<ResolvedExportState | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
   const [copiedNow, setCopiedNow] = useState(false);
   const [sharingNow, setSharingNow] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -141,6 +142,18 @@ export default function YFactoryExportSheetHost() {
     }
     const url = URL.createObjectURL(resolved.blob);
     setImagePreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [resolved]);
+
+  useEffect(() => {
+    if (!resolved || !resolved.mimeType.startsWith("video/")) {
+      setVideoPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(resolved.blob);
+    setVideoPreviewUrl(url);
     return () => {
       URL.revokeObjectURL(url);
     };
@@ -344,7 +357,23 @@ export default function YFactoryExportSheetHost() {
                 </div>
               )}
 
-              {!imagePreviewUrl && resolved.textPreview && (
+              {videoPreviewUrl && (
+                <div className="yf-export-preview-box">
+                  <span className="yf-export-preview-label">{copy.preview}</span>
+                  <div className="yf-export-preview-image-wrap">
+                    <video
+                      src={videoPreviewUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="yf-export-preview-video"
+                      data-testid="video-export-preview"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!imagePreviewUrl && !videoPreviewUrl && resolved.textPreview && (
                 <div className="yf-export-preview-box">
                   <span className="yf-export-preview-label">{copy.preview}</span>
                   <pre className="yf-export-preview-text" dir="auto">

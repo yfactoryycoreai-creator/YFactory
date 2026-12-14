@@ -146,5 +146,6 @@ test('permission system strictly gates tools when AI Agent is OFF and unlocks al
     null,
   );
   assert.ok(promptVideo.includes('Video Edit (SCHEDULED FOR NEXT RELEASE)'));
-  assert.ok(promptVideo.includes('Code Video (SCHEDULED FOR NEXT RELEASE)'));
+  assert.ok(promptVideo.includes('Code Video (ENABLED'));
+  assert.ok(promptVideo.includes('yfactory-video'));
 });

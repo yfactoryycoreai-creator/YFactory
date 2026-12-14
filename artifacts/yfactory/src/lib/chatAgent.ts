@@ -281,10 +281,23 @@ export function buildPermissionAwareSystemPrompt(
 
   if (effective.canCodeVideo) {
     enabledTools.push(
-      `- Code Video (SCHEDULED FOR NEXT RELEASE): The user has toggled Code Video permission ON. YFactory does NOT use paid/heavy AI video generation models — video workflows are code-based (programmatic/Remotion-style) and editing-based only. If the user asks to render a code-based video in this release, explain cleanly in their language that YFactory's Code Video engine is scheduled for the next release (you may still write code snippets or storyboard specs in chat if helpful).`,
+      [
+        `- Code Video (ENABLED — 100% browser-side HTML5 Canvas engine; NEVER suggest paid/cloud AI video generators):`,
+        `  When the user asks to create a video, reel, short, motion graphic, explainer, slideshow, or code animation, reply briefly in their language and emit ONE fenced \`\`\`yfactory-video JSON block matching this schema:`,
+        `  {"title":"Short Title","aspectRatio":"9:16","fps":30,"palette":{"primary":"#f0b24a","accent":"#ffd584","text":"#f4f4f5","mutedText":"#a1a1aa","surface":"#202024","background":"#141416"},"background":{"type":"gradient","colors":["#141416","#1d1c24"],"angle":145,"animate":true},"scenes":[{"id":"s1","durationSec":3.5,"transitionIn":"fade","layers":[{"type":"badge","text":"TAG","x":0.5,"y":0.16,"animation":"scale-pop"},{"type":"text","text":"Headline","x":0.5,"y":0.44,"fontSize":52,"fontWeight":800,"animation":"fade-up"},{"type":"subtitle","text":"Caption text"}]}]}`,
+        `  Supported aspectRatio: "9:16" (default reels/shorts), "16:9", "1:1".`,
+        `  Supported background.type: "solid" | "gradient" | "grid" | "particles" | "image" (with src).`,
+        `  Supported transitionIn: "fade" | "slide-up" | "slide-left" | "zoom" | "wipe" | "none".`,
+        `  Supported layer types (normalized x,y,width,height in 0..1):`,
+        `  * "text": text, x, y, maxWidth, fontSize (16-96), fontWeight (400-800), color, align ("auto"|"left"|"center"|"right"), animation ("fade-up"|"typewriter"|"scale-pop"|"slide-in"|"highlight-box"), delaySec, pill (boolean). Supports Arabic RTL & English LTR naturally.`,
+        `  * "image": src ("image:0", "attachment:0", "generated:0", "story:0", or image URL), x, y, width, height, radius, fit ("cover"|"contain"), kenBurns ("zoom-in"|"zoom-out"|"pan-left"|"pan-right"), dim (0..0.8), animation.`,
+        `  * "shape" (rect|circle|pill|ring), "badge" (text,x,y), "divider" (x,y,width), "progress-bar" (value: "video"|"scene"|0..1), "code-card" (title,language,code,highlightLines,animation), "chart" (chartType:"bar"|"counter", title, items:[{label,value,max,unit}]), "subtitle" (text,startSec,endSec).`,
+        `  * Optional procedural canvas layer {"type":"script","code":"..."} or scene "customScript" using pure Canvas 2D draw(ctx,{t,progress,width,height,palette}) with no DOM/window/fetch.`,
+        `  Keep scenes punchy (3–6 scenes, 2.5–5s each) with clean spacing so text never overlaps. Output strictly valid JSON inside \`\`\`yfactory-video with no comments.`,
+      ].join('\n'),
     );
   } else {
-    disabledTools.push('Code Video (OFF — scheduled for next release; never route to paid AI video models)');
+    disabledTools.push('Code Video (OFF — do NOT emit yfactory-video blocks; never route to paid AI video models)');
   }
 
   if (enabledTools.length > 0) {
