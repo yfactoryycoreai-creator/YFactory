@@ -658,16 +658,38 @@ export async function createAndPersistChatFile(input: {
   };
 }
 
-export function triggerFileDownload(file: File, existingUrl?: string): void {
-  const url = existingUrl || URL.createObjectURL(file);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = file.name;
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  if (!existingUrl) {
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-  }
+export function triggerFileDownload(file: File, _existingUrl?: string): void {
+  const extMatch = /\.([a-z0-9]{1,8})$/i.exec(file.name);
+  const ext = (extMatch?.[1] || "bin").toLowerCase();
+  const base = file.name.replace(/\.[^.]+$/, "") || "yfactory-file";
+  const mime = file.type || "application/octet-stream";
+  const isTextLike =
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    ["md", "txt", "json", "csv", "html", "xml", "js", "ts", "py", "css"].includes(ext);
+
+  void import("./yfactoryExportBus").then(({ openYFactoryExportSheet }) => {
+    openYFactoryExportSheet({
+      title: file.name,
+      baseFilename: base,
+      extension: ext,
+      formatBadge: ext.toUpperCase().slice(0, 5),
+      mimeType: mime,
+      prepare: async () => {
+        if (isTextLike) {
+          const text = await file.text();
+          return {
+            blob: file,
+            mimeType: mime,
+            textPreview: text.slice(0, 12000),
+            copyableText: text,
+          };
+        }
+        return {
+          blob: file,
+          mimeType: mime,
+        };
+      },
+    });
+  });
 }

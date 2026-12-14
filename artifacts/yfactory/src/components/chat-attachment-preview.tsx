@@ -372,22 +372,46 @@ export default function ChatAttachmentPreview({
 
   const handleDownload = async () => {
     try {
-      let href = downloadUrl || mediaUrl;
-      if (!href && attachment.url && getIdToken) {
-        const attId = extractAttachmentIdFromMeta(attachment);
-        if (attId) {
-          const t = await requestAttachmentAccessTicket(await getIdToken(), attId);
-          href = t.downloadUrl;
-        }
-      }
-      if (!href) return;
-      const a = document.createElement("a");
-      a.href = href;
-      a.download = attachment.name || "attachment";
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const attName = attachment.name || "attachment";
+      const extMatch = /\.([a-z0-9]{1,8})$/i.exec(attName);
+      const ext = (extMatch?.[1] || (isImage ? "png" : textContent ? "txt" : "bin")).toLowerCase();
+      const base = attName.replace(/\.[^.]+$/, "") || "yfactory-attachment";
+      const mime = attachment.mimeType || (isImage ? "image/png" : "application/octet-stream");
+
+      const { openYFactoryExportSheet } = await import("@/lib/yfactoryExportBus");
+      openYFactoryExportSheet({
+        title: attName,
+        baseFilename: base,
+        extension: ext,
+        formatBadge: ext.toUpperCase().slice(0, 5),
+        mimeType: mime,
+        prepare: async () => {
+          if (attachment.localFile) {
+            return {
+              blob: attachment.localFile,
+              mimeType: attachment.localFile.type || mime,
+              ...(textContent ? { textPreview: textContent.slice(0, 12000), copyableText: textContent } : {}),
+            };
+          }
+          let href = downloadUrl || mediaUrl;
+          if (!href && attachment.url && getIdToken) {
+            const attId = extractAttachmentIdFromMeta(attachment);
+            if (attId) {
+              const t = await requestAttachmentAccessTicket(await getIdToken(), attId);
+              href = t.downloadUrl;
+            }
+          }
+          if (!href) throw new Error("Attachment unavailable");
+          const resp = await fetch(href);
+          if (!resp.ok) throw new Error("Download failed");
+          const blob = await resp.blob();
+          return {
+            blob,
+            mimeType: blob.type || mime,
+            ...(textContent ? { textPreview: textContent.slice(0, 12000), copyableText: textContent } : {}),
+          };
+        },
+      });
     } catch {
       // ignore
     }

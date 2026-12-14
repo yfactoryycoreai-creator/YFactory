@@ -1,28 +1,75 @@
+import {
+  buildUniqueExportFilename,
+  openYFactoryExportSheet,
+  type YFactoryPreparedExport,
+} from "./yfactoryExportBus";
+import { buildFullUserMessageForModel, type PastedContentItem } from "./pastedContent";
+
 export type ExportMessageItem = {
   role: 'user' | 'assistant';
   text: string;
   modelName?: string;
+  pastedContents?: PastedContentItem[];
+  attachments?: Array<{ name?: string; kind?: string }>;
 };
 
-function sanitizeFilename(raw: string, ext: string): string {
-  const base = raw
-    .replace(/[\\/:*?"<>|\r\n]+/g, ' ')
-    .replace(/\s+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-  return `${base || 'yfactory-chat'}.${ext}`;
+export function resolveExportMessageText(msg: ExportMessageItem): string {
+  const withPastes =
+    msg.pastedContents && msg.pastedContents.length > 0
+      ? buildFullUserMessageForModel(msg.text || '', msg.pastedContents)
+      : (msg.text || '');
+  const trimmed = withPastes.trim();
+  if (trimmed) return trimmed;
+  if (msg.attachments && msg.attachments.length > 0) {
+    const names = msg.attachments
+      .map((a) => a.name?.trim() || a.kind || 'attachment')
+      .filter(Boolean);
+    if (names.length > 0) {
+      return `[Attachments: ${names.join(', ')}]`;
+    }
+  }
+  return '';
 }
 
-function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = 'noopener';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+function normalizeExportMessages(messages: ExportMessageItem[]): Array<{
+  role: 'user' | 'assistant';
+  text: string;
+  modelName?: string;
+}> {
+  return messages
+    .map((m) => ({
+      role: m.role,
+      text: resolveExportMessageText(m),
+      modelName: m.modelName,
+    }))
+    .filter((m) => m.text.length > 0);
+}
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+function buildSummaryLines(
+  messages: Array<{ role: 'user' | 'assistant'; text: string; modelName?: string }>,
+  labels: { user: string; assistant: string },
+): string[] {
+  return messages.slice(0, 6).map((msg) => {
+    const sender =
+      msg.role === 'user'
+        ? labels.user
+        : msg.modelName
+          ? `${labels.assistant} (${msg.modelName})`
+          : labels.assistant;
+    const flat = msg.text.replace(/\s+/g, ' ').trim();
+    const snippet = flat.length > 140 ? `${flat.slice(0, 140)}…` : flat;
+    return `${sender}: ${snippet}`;
+  });
+}
+
+function sanitizeFilename(raw: string, ext: string): string {
+  return buildUniqueExportFilename(raw || 'yfactory-chat', ext);
 }
 
 function containsArabicOrRtl(text: string): boolean {
@@ -34,8 +81,9 @@ export function buildConversationPlainText(
   messages: ExportMessageItem[],
   labels: { user: string; assistant: string },
 ): string {
+  const normalized = normalizeExportMessages(messages);
   const parts: string[] = [title, ''];
-  for (const msg of messages) {
+  for (const msg of normalized) {
     const sender = msg.role === 'user'
       ? labels.user
       : msg.modelName
@@ -48,14 +96,15 @@ export function buildConversationPlainText(
   return parts.join('\n').trim();
 }
 
-export function exportAsMarkdown(
+export function buildMarkdownExport(
   title: string,
   messages: ExportMessageItem[],
   labels: { user: string; assistant: string },
-): void {
+): YFactoryPreparedExport {
+  const normalized = normalizeExportMessages(messages);
   const dateStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
   const lines: string[] = [`# ${title}`, '', `> Exported from YFactory AI · ${dateStr}`, ''];
-  for (const msg of messages) {
+  for (const msg of normalized) {
     const heading = msg.role === 'user'
       ? `## ${labels.user}`
       : msg.modelName
@@ -63,9 +112,36 @@ export function exportAsMarkdown(
         : `## ${labels.assistant}`;
     lines.push(heading, '', msg.text.trim(), '', '---', '');
   }
-  const content = '\uFEFF' + lines.join('\n');
+  const body = lines.join('\n');
+  const content = '\uFEFF' + body;
   const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
-  triggerDownload(blob, sanitizeFilename(title, 'md'));
+  const plainText = buildConversationPlainText(title, normalized, labels);
+  return {
+    blob,
+    filename: sanitizeFilename(title, 'md'),
+    mimeType: 'text/markdown;charset=utf-8',
+    textPreview: body.slice(0, 12000),
+    copyableText: body,
+    summaryMeta: {
+      messageCount: normalized.length,
+      wordCount: countWords(plainText),
+    },
+  };
+}
+
+export function exportAsMarkdown(
+  title: string,
+  messages: ExportMessageItem[],
+  labels: { user: string; assistant: string },
+): void {
+  openYFactoryExportSheet({
+    title,
+    baseFilename: title || 'yfactory-chat',
+    extension: 'md',
+    formatBadge: 'MD',
+    mimeType: 'text/markdown;charset=utf-8',
+    prepare: () => buildMarkdownExport(title, messages, labels),
+  });
 }
 
 /* ==================== Pure-TS Standards-Compliant DOCX Generator ==================== */
@@ -224,11 +300,12 @@ function docxParagraph(
   return `<w:p>${pPr}<w:r>${rPr}<w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r></w:p>`;
 }
 
-export function exportAsDocx(
+export function buildDocxExport(
   title: string,
   messages: ExportMessageItem[],
   labels: { user: string; assistant: string },
-): void {
+): YFactoryPreparedExport {
+  const normalized = normalizeExportMessages(messages);
   const paragraphs: string[] = [];
   paragraphs.push(
     docxParagraph(title, { bold: true, sizeHalfPt: 34, colorHex: '1F2937', spaceAfter: 140 }),
@@ -240,7 +317,7 @@ export function exportAsDocx(
     ),
   );
 
-  for (const msg of messages) {
+  for (const msg of normalized) {
     const sender = msg.role === 'user'
       ? labels.user
       : msg.modelName
@@ -330,10 +407,38 @@ export function exportAsDocx(
     { name: 'word/document.xml', data: encoder.encode(documentXml) },
   ]);
 
-  const blob = new Blob([zipBytes.buffer as ArrayBuffer], {
-    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  const mimeType =
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const blob = new Blob([zipBytes.buffer as ArrayBuffer], { type: mimeType });
+  const plainText = buildConversationPlainText(title, normalized, labels);
+
+  return {
+    blob,
+    filename: sanitizeFilename(title, 'docx'),
+    mimeType,
+    copyableText: plainText,
+    summaryMeta: {
+      messageCount: normalized.length,
+      wordCount: countWords(plainText),
+      detailLines: buildSummaryLines(normalized, labels),
+    },
+  };
+}
+
+export function exportAsDocx(
+  title: string,
+  messages: ExportMessageItem[],
+  labels: { user: string; assistant: string },
+): void {
+  openYFactoryExportSheet({
+    title,
+    baseFilename: title || 'yfactory-chat',
+    extension: 'docx',
+    formatBadge: 'DOCX',
+    mimeType:
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    prepare: () => buildDocxExport(title, messages, labels),
   });
-  triggerDownload(blob, sanitizeFilename(title, 'docx'));
 }
 
 /* ==================== Real Binary PDF Generator (Native Arabic Shaping via Canvas) ==================== */
@@ -488,11 +593,12 @@ function wrapCanvasText(
   return lines.length ? lines : [''];
 }
 
-export function exportAsPdf(
+export function buildPdfExport(
   title: string,
   messages: ExportMessageItem[],
   labels: { user: string; assistant: string },
-): void {
+): YFactoryPreparedExport {
+  const normalized = normalizeExportMessages(messages);
   const pageWidth = 1240;
   const pageHeight = 1754;
   const marginX = 88;
@@ -505,8 +611,7 @@ export function exportAsPdf(
   measureCanvas.height = 100;
   const mctx = measureCanvas.getContext('2d');
   if (!mctx) {
-    exportAsMarkdown(title, messages, labels);
-    return;
+    return buildMarkdownExport(title, normalized, labels);
   }
 
   const lines: PdfRenderLine[] = [];
@@ -557,7 +662,7 @@ export function exportAsPdf(
     spaceAfter: 28,
   });
 
-  for (const msg of messages) {
+  for (const msg of normalized) {
     const sender = msg.role === 'user'
       ? labels.user
       : msg.modelName
@@ -673,5 +778,33 @@ export function exportAsPdf(
   finalizePage(pages.length + 1);
   const pdfBytes = buildPdfFromJpegs(pages);
   const blob = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-  triggerDownload(blob, sanitizeFilename(title, 'pdf'));
+  const plainText = buildConversationPlainText(title, normalized, labels);
+
+  return {
+    blob,
+    filename: sanitizeFilename(title, 'pdf'),
+    mimeType: 'application/pdf',
+    copyableText: plainText,
+    summaryMeta: {
+      messageCount: normalized.length,
+      pageCount: pages.length,
+      wordCount: countWords(plainText),
+      detailLines: buildSummaryLines(normalized, labels),
+    },
+  };
+}
+
+export function exportAsPdf(
+  title: string,
+  messages: ExportMessageItem[],
+  labels: { user: string; assistant: string },
+): void {
+  openYFactoryExportSheet({
+    title,
+    baseFilename: title || 'yfactory-chat',
+    extension: 'pdf',
+    formatBadge: 'PDF',
+    mimeType: 'application/pdf',
+    prepare: () => buildPdfExport(title, messages, labels),
+  });
 }

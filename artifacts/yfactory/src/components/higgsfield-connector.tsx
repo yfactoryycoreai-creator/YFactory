@@ -395,19 +395,27 @@ export default function HiggsfieldConnector({
     setDownloading(true);
     setError("");
     try {
-      const resp = await fetch(selectedScene.url);
-      if (!resp.ok) throw new Error("download_failed");
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      const ext = blob.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
-      a.download = `yfactory-higgsfield-scene.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setNotice(ui.downloadedOk);
+      const { buildUniqueExportFilename, openYFactoryExportSheet } = await import(
+        "@/lib/yfactoryExportBus"
+      );
+      openYFactoryExportSheet({
+        title: "Higgsfield Scene",
+        baseFilename: "yfactory-higgsfield-scene",
+        extension: "png",
+        formatBadge: "PNG",
+        mimeType: "image/png",
+        prepare: async () => {
+          const resp = await fetch(selectedScene.url);
+          if (!resp.ok) throw new Error("download_failed");
+          const blob = await resp.blob();
+          const ext = blob.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+          return {
+            blob,
+            filename: buildUniqueExportFilename("yfactory-higgsfield-scene", ext),
+            mimeType: blob.type || "image/png",
+          };
+        },
+      });
     } catch {
       window.open(selectedScene.url, "_blank", "noopener,noreferrer");
     } finally {

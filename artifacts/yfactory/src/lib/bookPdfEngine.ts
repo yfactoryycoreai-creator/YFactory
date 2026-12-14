@@ -1855,22 +1855,37 @@ export async function exportDirectBookPdf(
   }
 
   const pdfBlob = buildMultiPagePdfBinary(rendered, book.title, book.authorName);
+  const { buildUniqueExportFilename, openYFactoryExportSheet } = await import(
+    "./yfactoryExportBus"
+  );
   const safeSlug =
     book.title
       .trim()
       .replace(/[^\p{L}\p{N}_-]+/gu, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 60) || "yfactory-book";
-  const fileName = `${safeSlug}.pdf`;
+  const fileName = buildUniqueExportFilename(safeSlug, "pdf");
 
-  const dlUrl = URL.createObjectURL(pdfBlob);
-  const link = document.createElement("a");
-  link.href = dlUrl;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+  openYFactoryExportSheet({
+    title: book.title || "YFactory Book",
+    baseFilename: safeSlug,
+    extension: "pdf",
+    formatBadge: "PDF",
+    mimeType: "application/pdf",
+    prepare: () => ({
+      blob: pdfBlob,
+      filename: fileName,
+      mimeType: "application/pdf",
+      summaryMeta: {
+        pageCount: resolvedPages.length,
+        detailLines: [
+          book.title ? `Title: ${book.title}` : "YFactory Book",
+          ...(book.authorName ? [`Author: ${book.authorName}`] : []),
+          `Pages: ${resolvedPages.length}`,
+        ],
+      },
+    }),
+  });
 
   return {
     pageCount: resolvedPages.length,

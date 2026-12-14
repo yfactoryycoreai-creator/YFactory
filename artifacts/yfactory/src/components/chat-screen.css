@@ -4508,11 +4508,15 @@
   border-radius: 28px;
   background: #1b1b1e;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22), inset 0 1px rgba(255, 255, 255, 0.04);
-  transition: border-color 160ms ease, border-radius 180ms ease;
+  transition: border-color 160ms ease, box-shadow 160ms ease, border-radius 180ms ease;
 }
 
 .chat-composer:focus-within {
-  border-color: color-mix(in srgb, var(--chat-amber) 45%, rgba(255, 255, 255, 0.16));
+  border-color: color-mix(in srgb, var(--chat-amber) 55%, rgba(255, 255, 255, 0.16));
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.24),
+    0 0 0 2px color-mix(in srgb, var(--chat-amber) 18%, transparent),
+    inset 0 1px rgba(255, 255, 255, 0.04);
 }
 
 .chat-composer.has-pasted-cards {
@@ -4551,17 +4555,26 @@
   flex: 1;
   min-width: 0;
   width: 100%;
+  height: auto;
   field-sizing: content;
   min-height: 42px;
   max-height: 152px;
+  overflow-y: auto;
   resize: none;
   padding: 9px 4px;
   border: 0;
-  outline: 0;
+  outline: none;
+  box-shadow: none;
   color: var(--chat-text);
   background: transparent;
   font-size: 16px;
   line-height: 1.45;
+}
+
+.chat-composer textarea:focus,
+.chat-composer textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .chat-composer-trailing {
@@ -5160,5 +5173,64 @@
   border-color: var(--chat-line);
   background: rgba(0, 0, 0, 0.04);
 }
+
+/* ==================== Contextual Clipboard Paste Chip ==================== */
+
+.chat-composer-clipboard-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 4px 2px;
+  min-width: 0;
+}
+
+.chat-composer-clipboard-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  max-width: 100%;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--chat-amber) 34%, rgba(255, 255, 255, 0.1));
+  background: color-mix(in srgb, var(--chat-amber) 10%, rgba(255, 255, 255, 0.03));
+  color: color-mix(in srgb, var(--chat-amber) 88%, var(--chat-text));
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.chat-composer-clipboard-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--chat-amber) 17%, rgba(255, 255, 255, 0.05));
+  border-color: color-mix(in srgb, var(--chat-amber) 56%, transparent);
+}
+
+.chat-composer-clipboard-chip:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.chat-composer-clipboard-chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+:root[data-theme="light"] .chat-composer:focus-within {
+  border-color: color-mix(in srgb, var(--chat-amber) 70%, var(--chat-line));
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.08),
+    0 0 0 2px color-mix(in srgb, var(--chat-amber) 22%, transparent);
+}
+
+:root[data-theme="light"] .chat-composer-clipboard-chip {
+  background: color-mix(in srgb, var(--chat-amber) 14%, var(--chat-raised));
+  border-color: color-mix(in srgb, var(--chat-amber) 42%, var(--chat-line));
+  color: #8a5a00;
+}
+
 
 

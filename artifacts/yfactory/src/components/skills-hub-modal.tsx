@@ -338,14 +338,21 @@ export default function SkillsHubModal({
     const custom = allSkills.filter((s) => !s.isBuiltIn);
     const payload = JSON.stringify({ version: 1, skills: custom }, null, 2);
     const blob = new Blob([payload], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "yfactory-skills.json";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    void import("@/lib/yfactoryExportBus").then(({ openYFactoryExportSheet }) => {
+      openYFactoryExportSheet({
+        title: "YFactory Custom Skills",
+        baseFilename: "yfactory-skills",
+        extension: "json",
+        formatBadge: "JSON",
+        mimeType: "application/json",
+        prepare: () => ({
+          blob,
+          mimeType: "application/json",
+          textPreview: payload.slice(0, 12000),
+          copyableText: payload,
+        }),
+      });
+    });
   };
 
   const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
