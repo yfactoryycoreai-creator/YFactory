@@ -22,6 +22,7 @@ import ConfirmActionDialog, {
 import StoryImageLightbox from '@/components/story-image-lightbox';
 import StorySceneText from '@/components/story-scene-text';
 import StorySettingsPanel from '@/components/story-settings-panel';
+import { useModalHistory } from '@/hooks/use-modal-history';
 import {
   createStory,
   createStoryZipDownloadToken,
@@ -241,6 +242,8 @@ function StoryFactory({
   const [generatingStoryImages, setGeneratingStoryImages] = useState(false);
   const [imageAction, setImageAction] = useState<string | null>(null);
   const [lightboxImageId, setLightboxImageId] = useState<string | null>(null);
+  useModalHistory(createDialogOpen, () => setCreateDialogOpen(false));
+  useModalHistory(Boolean(lightboxImageId), () => setLightboxImageId(null));
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [zipProgress, setZipProgress] = useState<{ completed: number; total: number } | null>(null);
   const [resumingScenes, setResumingScenes] = useState(false);

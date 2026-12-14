@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import {
   callMcpServerToolApi,
@@ -873,7 +873,7 @@ export default function ConnectorsHubModal({
   const isRtl = isRtlLanguage(locale);
 
   return (
-    <DraggableBottomSheet
+    <SmoothBottomSheet
       open={open}
       title={locale.startsWith("ar") ? "الموصّلات" : "Connectors"}
       dir={isRtl ? "rtl" : "ltr"}
@@ -888,6 +888,6 @@ export default function ConnectorsHubModal({
         getIdToken={getIdToken}
         onClose={onClose}
       />
-    </DraggableBottomSheet>
+    </SmoothBottomSheet>
   );
 }

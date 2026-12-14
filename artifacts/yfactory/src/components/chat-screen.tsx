@@ -1,6 +1,8 @@
 import {
+  memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -8,6 +10,8 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type MutableRefObject,
+  type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -85,7 +89,8 @@ import ChatMarkdown from "@/components/chat-markdown";
 import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
-import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
+import { useModalHistory } from "@/hooks/use-modal-history";
 import PastedContentModal from "@/components/pasted-content-modal";
 import ChatVoiceOverlay from "@/components/chat-voice-overlay";
 import {
@@ -282,9 +287,85 @@ type TextModalState =
   | null;
 
 const MODEL_STORE_KEY = "yfactory.chat.selectedModel";
+const MODEL_NAME_STORE_KEY = "yfactory.chat.selectedModelName";
 const CONV_STORE_KEY = "yfactory.chat.activeConversationId";
 const MAX_CTX = 40;
 
+type MemoConversationRowProps = {
+  conv: ChatConversationSummary;
+  isActive: boolean;
+  timeLabel: string;
+  moreOptsLabel: string;
+  onOpen: (convId: string) => void;
+  onOpenMenu: (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => void;
+};
+
+const MemoConversationRow = memo(function MemoConversationRow({
+  conv,
+  isActive,
+  timeLabel,
+  moreOptsLabel,
+  onOpen,
+  onOpenMenu,
+}: MemoConversationRowProps) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className={`chat-conv-row ${isActive ? "is-active" : ""}`}
+      onClick={() => onOpen(conv.id)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen(conv.id);
+        }
+      }}
+    >
+      <span className="chat-conv-icon" aria-hidden="true">
+        <MessageSquare size={16} />
+      </span>
+      <div className="chat-conv-info">
+        <strong dir="auto">{conv.title}</strong>
+        {conv.projectName && (
+          <span className="chat-conv-project">{conv.projectName}</span>
+        )}
+      </div>
+      <span className="chat-conv-time">{timeLabel}</span>
+      <button
+        type="button"
+        className="chat-conv-more"
+        onClick={(e) => onOpenMenu(e, conv.id)}
+        aria-label={moreOptsLabel}
+      >
+        <MoreVertical size={17} aria-hidden="true" />
+      </button>
+    </div>
+  );
+});
+
+type MemoMessageRowProps = {
+  msg: ChatMessage;
+  isStreaming: boolean;
+  isEditing: boolean;
+  editText: string;
+  isCopied: boolean;
+  isSpeaking: boolean;
+  sending: boolean;
+  locale: string;
+  genCacheSize: number;
+  renderRef: MutableRefObject<
+    (msg: ChatMessage, isStr: boolean, isEd: boolean) => ReactNode
+  >;
+};
+
+const MemoMessageRow = memo(function MemoMessageRow({
+  msg,
+  isStreaming,
+  isEditing,
+  renderRef,
+}: MemoMessageRowProps) {
+  return <>{renderRef.current(msg, isStreaming, isEditing)}</>;
+});
 
 function modelKey(entry: ChatModelOption): string {
   return `${entry.provider}:${entry.id}:${entry.modelName}`;
@@ -480,7 +561,13 @@ export default function ChatScreen({
   const ui = getChatUiStrings(locale);
 
   const [draft, setDraft] = useState("");
-  const [composerFocused, setComposerFocused] = useState(false);
+  const [cachedModelName, setCachedModelName] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(MODEL_NAME_STORE_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -858,6 +945,14 @@ export default function ChatScreen({
         const matched = nextModels.find((x) => modelKey(x) === savedM);
         const chosen = matched ?? nextModels[0];
         setSelModelKey(chosen ? modelKey(chosen) : "");
+        if (chosen?.modelName) {
+          setCachedModelName(chosen.modelName);
+          try {
+            window.localStorage.setItem(MODEL_NAME_STORE_KEY, chosen.modelName);
+          } catch {
+            // ignore
+          }
+        }
         setSetupKey(sk ? { provider: sk.provider, id: sk.id } : null);
         setFailCode("");
       } catch (err) {
@@ -876,17 +971,74 @@ export default function ChatScreen({
     };
   }, [getIdToken, openConv]);
 
-  const selModel = models.find((x) => modelKey(x) === selModelKey);
-  const byProvider = [
-    ...models
-      .reduce((map, entry) => {
-        const g = map.get(entry.provider) ?? [];
-        g.push(entry);
-        map.set(entry.provider, g);
-        return map;
-      }, new Map<string, ChatModelOption[]>())
-      .entries(),
-  ];
+  // Lock --app-vh to visualViewport.height so the composer stays pinned above the mobile keyboard
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const root = document.documentElement;
+    const syncViewportHeight = () => {
+      const vv = window.visualViewport;
+      const nextHeight = Math.round(vv ? vv.height : window.innerHeight);
+      if (nextHeight > 120) {
+        root.style.setProperty("--app-vh", `${nextHeight}px`);
+      }
+      if (vv && vv.offsetTop > 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+    syncViewportHeight();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", syncViewportHeight);
+    vv?.addEventListener("scroll", syncViewportHeight);
+    window.addEventListener("resize", syncViewportHeight);
+    return () => {
+      vv?.removeEventListener("resize", syncViewportHeight);
+      vv?.removeEventListener("scroll", syncViewportHeight);
+      window.removeEventListener("resize", syncViewportHeight);
+      root.style.removeProperty("--app-vh");
+    };
+  }, []);
+
+  // Sync non-sheet chat overlays with browser history for Android edge back-swipe
+  useModalHistory(convsOpen, () => setConvsOpen(false));
+  useModalHistory(linkModalOpen, () => setLinkModalOpen(false));
+  useModalHistory(Boolean(lightboxUrl), () => setLightboxUrl(null));
+  useModalHistory(Boolean(previewAttachment), () => setPreviewAttachment(null));
+  useModalHistory(Boolean(previewPastedItem), () => setPreviewPastedItem(null));
+  useModalHistory(storyPickerOpen, () => setStoryPickerOpen(false));
+  useModalHistory(voiceOverlayOpen, () => setVoiceOverlayOpen(false));
+  useModalHistory(Boolean(textModal), () => setTextModal(null));
+  useModalHistory(Boolean(delConfirm), () => setDelConfirm(null));
+
+  const selModel = useMemo(
+    () => models.find((x) => modelKey(x) === selModelKey),
+    [models, selModelKey],
+  );
+  const byProvider = useMemo(() => {
+    const providerMap = new Map<
+      string,
+      Map<string, { entry: ChatModelOption; keyCount: number }>
+    >();
+    for (const entry of models) {
+      let modelMap = providerMap.get(entry.provider);
+      if (!modelMap) {
+        modelMap = new Map();
+        providerMap.set(entry.provider, modelMap);
+      }
+      const dedupeId = entry.modelName.trim().toLowerCase();
+      const existing = modelMap.get(dedupeId);
+      if (existing) {
+        existing.keyCount += 1;
+        if (modelKey(entry) === selModelKey) {
+          existing.entry = entry;
+        }
+      } else {
+        modelMap.set(dedupeId, { entry, keyCount: 1 });
+      }
+    }
+    return [...providerMap.entries()].map(
+      ([prov, modelMap]) => [prov, [...modelMap.values()]] as const,
+    );
+  }, [models, selModelKey]);
 
   const persistMsgs = useCallback(
     async (
@@ -1233,9 +1385,11 @@ export default function ChatScreen({
   const handleModelSelect = (entry: ChatModelOption) => {
     const k = modelKey(entry);
     setSelModelKey(k);
+    setCachedModelName(entry.modelName);
     setPickerOpen(false);
     try {
       window.localStorage.setItem(MODEL_STORE_KEY, k);
+      window.localStorage.setItem(MODEL_NAME_STORE_KEY, entry.modelName);
     } catch {
       // ignore
     }
@@ -3052,42 +3206,41 @@ ${candidate}` : candidate));
     ? convTitle || ui.untitled
     : t("chat:title");
 
-  const renderConvRow = (conv: ChatConversationSummary) => (
-    <div
-      key={conv.id}
-      role="button"
-      tabIndex={0}
-      className={
-        `chat-conv-row ${conv.id === activeConvId ? "is-active" : ""}`
-      }
-      onClick={() => void openConv(conv.id, models)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          void openConv(conv.id, models);
-        }
-      }}
-    >
-      <span className="chat-conv-icon" aria-hidden="true">
-        <MessageSquare size={16} />
-      </span>
-      <div className="chat-conv-info">
-        <strong dir="auto">{conv.title}</strong>
-        {conv.projectName && (
-          <span className="chat-conv-project">{conv.projectName}</span>
-        )}
-      </div>
-      <span className="chat-conv-time">{relTime(conv.updatedAt, ui)}</span>
-      <button
-        type="button"
-        className="chat-conv-more"
-        onClick={(e) => openConvMenu(e, conv.id)}
-        aria-label={ui.moreOpts}
-      >
-        <MoreVertical size={17} aria-hidden="true" />
-      </button>
-    </div>
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const openConvMenuRef = useRef(openConvMenu);
+  openConvMenuRef.current = openConvMenu;
+
+  const handleOpenConvById = useCallback(
+    (convId: string) => {
+      void openConv(convId, modelsRef.current);
+    },
+    [openConv],
   );
+
+  const handleOpenConvMenuStable = useCallback(
+    (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => {
+      openConvMenuRef.current(e, convId);
+    },
+    [],
+  );
+
+  const renderConvRow = (conv: ChatConversationSummary) => (
+    <MemoConversationRow
+      key={conv.id}
+      conv={conv}
+      isActive={conv.id === activeConvId}
+      timeLabel={relTime(conv.updatedAt, ui)}
+      moreOptsLabel={ui.moreOpts}
+      onOpen={handleOpenConvById}
+      onOpenMenu={handleOpenConvMenuStable}
+    />
+  );
+
+  const renderMessageRowRef = useRef<
+    (msg: ChatMessage, isStr: boolean, isEd: boolean) => ReactNode
+  >(() => null);
+  const genFileCacheSize = Object.keys(genFileCache).length;
 
   return (
     <section
@@ -3264,7 +3417,16 @@ ${candidate}` : candidate));
                   aria-hidden="true"
                 />
                 <span className="chat-model-trigger-name" dir="ltr">
-                  {selModel ? selModel.modelName : t("chat:noUsableModel")}
+                  {selModel
+                    ? selModel.modelName
+                    : modelsBusy
+                      ? cachedModelName ||
+                        (isArChat
+                          ? "جارٍ تحميل النموذج..."
+                          : isFrChat
+                            ? "Chargement du modèle..."
+                            : "Loading model...")
+                      : t("chat:noUsableModel")}
                 </span>
               </span>
               <span className="chat-model-trigger-right">
@@ -3483,11 +3645,9 @@ ${candidate}` : candidate));
               </div>
             ) : (
               <div className="chat-messages">
-                {messages.map((msg) => {
-                  const isStr = sending && streamId === msg.id;
-                  const isEd = editId === msg.id;
-
-                  if (msg.role === "user") {
+                {(() => {
+                  renderMessageRowRef.current = (msg, isStr, isEd) => {
+                    if (msg.role === "user") {
                     return (
                       <article
                         className="chat-message chat-user-message"
@@ -4099,7 +4259,27 @@ ${candidate}` : candidate));
                       })()}
                     </article>
                   );
-                })}
+                  };
+                  return messages.map((msg) => {
+                    const isStr = sending && streamId === msg.id;
+                    const isEd = editId === msg.id;
+                    return (
+                      <MemoMessageRow
+                        key={msg.id}
+                        msg={msg}
+                        isStreaming={isStr}
+                        isEditing={isEd}
+                        editText={isEd ? editText : ""}
+                        isCopied={copiedId === msg.id}
+                        isSpeaking={speakId === msg.id}
+                        sending={sending}
+                        locale={locale}
+                        genCacheSize={genFileCacheSize}
+                        renderRef={renderMessageRowRef}
+                      />
+                    );
+                  });
+                })()}
               </div>
             )}
           </section>
@@ -4492,38 +4672,10 @@ ${candidate}` : candidate));
               )}
             </div>
 
-            {composerFocused && !sending && (
-              <div className="chat-composer-clipboard-bar">
-                <button
-                  type="button"
-                  className="chat-composer-clipboard-chip"
-                  disabled={clipboardBusy}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => void handlePasteFromClipboard()}
-                  data-testid="button-chat-paste-clipboard-chip"
-                >
-                  <ClipboardPaste size={15} aria-hidden="true" />
-                  <span>
-                    {isArChat
-                      ? "لصق صورة أو نص من الحافظة"
-                      : isFrChat
-                        ? "Coller image / presse-papiers"
-                        : "Paste image / clipboard"}
-                  </span>
-                </button>
-              </div>
-            )}
-
             <form
               className={`chat-composer ${
                 pastedCards.length > 0 ? "has-pasted-cards" : ""
               }`}
-              onFocus={() => setComposerFocused(true)}
-              onBlur={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                  setComposerFocused(false);
-                }
-              }}
               onSubmit={onSubmitForm}
               data-testid="form-chat-composer"
             >
@@ -4777,7 +4929,7 @@ ${candidate}` : candidate));
         </div>
       )}
 
-      <DraggableBottomSheet
+      <SmoothBottomSheet
         open={pickerOpen}
         title={ui.chooseModel}
         dir={isRtl ? "rtl" : "ltr"}
@@ -4812,16 +4964,21 @@ ${candidate}` : candidate));
             byProvider.map(([prov, entries]) => (
               <div className="chat-model-provider-group" key={prov}>
                 <h3 className="chat-model-provider-title" dir="ltr">
-                  {entries[0]?.providerName ?? prov}
+                  {entries[0]?.entry.providerName ?? prov}
                 </h3>
                 <div className="chat-model-option-list">
-                  {entries.map((entry) => {
-                    const k = modelKey(entry);
-                    const on = k === selModelKey;
+                  {entries.map(({ entry, keyCount }) => {
+                    const dedupeKey = `${entry.provider}:${entry.modelName.trim().toLowerCase()}`;
+                    const on = Boolean(
+                      selModel &&
+                        selModel.provider === entry.provider &&
+                        selModel.modelName.trim().toLowerCase() ===
+                          entry.modelName.trim().toLowerCase(),
+                    );
                     return (
                       <button
                         type="button"
-                        key={k}
+                        key={dedupeKey}
                         className={`chat-model-option-row ${
                           on ? "is-selected" : ""
                         }`}
@@ -4829,11 +4986,22 @@ ${candidate}` : candidate));
                         role="radio"
                         aria-checked={on}
                       >
-                        <span
-                          className="chat-model-option-name"
-                          dir="ltr"
-                        >
-                          {entry.modelName}
+                        <span className="chat-model-option-main">
+                          <span
+                            className="chat-model-option-name"
+                            dir="ltr"
+                          >
+                            {entry.modelName}
+                          </span>
+                          {keyCount > 1 && (
+                            <span className="chat-model-keys-pill">
+                              {isArChat
+                                ? `${keyCount} مفاتيح`
+                                : isFrChat
+                                  ? `${keyCount} clés`
+                                  : `${keyCount} keys`}
+                            </span>
+                          )}
                         </span>
                         <span
                           className={`chat-model-radio ${
@@ -4851,7 +5019,7 @@ ${candidate}` : candidate));
             ))
           )}
         </div>
-      </DraggableBottomSheet>
+      </SmoothBottomSheet>
 
       {menu && (
         <div
@@ -5331,7 +5499,7 @@ ${candidate}` : candidate));
         </div>
       )}
 
-      <DraggableBottomSheet
+      <SmoothBottomSheet
         open={sheetOpen}
         title={t("chat:addToConversation")}
         dir={isRtl ? "rtl" : "ltr"}
@@ -5353,7 +5521,7 @@ ${candidate}` : candidate));
             </button>
           ))}
         </div>
-      </DraggableBottomSheet>
+      </SmoothBottomSheet>
 
       {linkModalOpen && (
         <div
@@ -5429,7 +5597,7 @@ ${candidate}` : candidate));
             )
           : null;
         return (
-          <DraggableBottomSheet
+          <SmoothBottomSheet
             open={summarySheet !== null}
             title={
               summarySheet?.title ??
@@ -5537,12 +5705,12 @@ ${candidate}` : candidate));
                 })}
               </div>
             )}
-          </DraggableBottomSheet>
+          </SmoothBottomSheet>
         );
       })()}
 
       {/* Kimi-Style "All Files / كل الملفات" Draggable Bottom Sheet */}
-      <DraggableBottomSheet
+      <SmoothBottomSheet
         open={allFilesSheetOpen}
         title={isArChat ? "كل ملفات المحادثة" : isFrChat ? "Tous les fichiers" : "All Conversation Files"}
         dir={isRtl ? "rtl" : "ltr"}
@@ -5643,9 +5811,9 @@ ${candidate}` : candidate));
             </div>
           );
         })()}
-      </DraggableBottomSheet>
+      </SmoothBottomSheet>
 
-      <DraggableBottomSheet
+      <SmoothBottomSheet
         open={sourcesSheet !== null}
         title={
           sourcesSheet
@@ -5695,7 +5863,7 @@ ${candidate}` : candidate));
             ))}
           </div>
         )}
-      </DraggableBottomSheet>
+      </SmoothBottomSheet>
 
       <AgentTaskDrawer
         open={tasksDrawerOpen}

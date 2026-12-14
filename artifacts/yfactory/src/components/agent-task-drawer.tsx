@@ -9,7 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AgentSectionTarget, AgentTaskItem } from "@/lib/agentTasksApi";
-import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import "./agent-task-drawer.css";
 
@@ -114,7 +114,7 @@ export default function AgentTaskDrawer({
   };
 
   return (
-    <DraggableBottomSheet
+    <SmoothBottomSheet
       open={open}
       title={`${ui.title} (${tasks.length})`}
       dir={isRtl ? "rtl" : "ltr"}
@@ -283,6 +283,6 @@ export default function AgentTaskDrawer({
             })
           )}
       </div>
-    </DraggableBottomSheet>
+    </SmoothBottomSheet>
   );
 }

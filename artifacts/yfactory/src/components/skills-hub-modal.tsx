@@ -2,11 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import {
   BookOpen,
   Check,
-  Code2,
   Copy,
   Download,
   Globe2,
-  GraduationCap,
   Image as ImageIcon,
   LoaderCircle,
   MessageCircle,
@@ -18,10 +16,9 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import {
-  buildSkillsSystemDirective,
   getLocalizedSkillDesc,
   getLocalizedSkillName,
   useYFactorySkills,
@@ -35,8 +32,6 @@ const ALL_SCOPES: ReadonlyArray<SkillScope> = [
   "image",
   "chat",
   "stories",
-  "code",
-  "students",
 ];
 
 function getCopy(lang: string) {
@@ -44,7 +39,7 @@ function getCopy(lang: string) {
     return {
       title: "مركز المهارات الشامل (YFactory Skills)",
       subtitle:
-        "أنشئ وفعّل مهارات ذكاء اصطناعي مخصّصة تعمل تلقائياً عبر جميع أقسام التطبيق (الصور، الشات، قصصي، البرمجة، والطلاب).",
+        "أنشئ وفعّل مهارات ذكاء اصطناعي مخصّصة تعمل تلقائياً عبر أقسام التطبيق (الصور، الدردشة، وقصصي).",
       newSkill: "إنشاء مهارة جديدة",
       editSkill: "تعديل المهارة",
       backList: "العودة للمهارات",
@@ -58,7 +53,7 @@ function getCopy(lang: string) {
       importJson: "استيراد",
       duplicate: "نسخ كمهارة مخصّصة",
       nameLbl: "اسم المهارة",
-      namePh: "مثلاً: خبير قصص تاريخية، أسلوب تصوير ليلي، مراجع React...",
+      namePh: "مثلاً: خبير قصص تاريخية، أسلوب تصوير ليلي...",
       descLbl: "وصف قصير (اختياري)",
       descPh: "ماذا تفعل هذه المهارة ومتى تُستخدم؟",
       scopesLbl: "الأقسام التي تعمل فيها المهارة:",
@@ -79,15 +74,15 @@ function getCopy(lang: string) {
         image: "الصور",
         chat: "الدردشة",
         stories: "قصصي",
-        code: "البرمجة",
-        students: "الطلاب",
+        code: "الكل",
+        students: "الكل",
       } as Record<SkillScope, string>,
     };
   }
   return {
     title: "Universal YFactory Skills Hub",
     subtitle:
-      "Create and toggle custom AI skills that automatically power every workspace across YFactory (Image, Chat, My Stories, Code, and Students).",
+      "Create and toggle custom AI skills that automatically power your workspaces across YFactory (Image, Chat, and My Stories).",
     newSkill: "New Skill",
     editSkill: "Edit Skill",
     backList: "Back to Skills",
@@ -122,8 +117,8 @@ function getCopy(lang: string) {
       image: "Image",
       chat: "Chat",
       stories: "My Stories",
-      code: "Code",
-      students: "Students",
+      code: "All (Global)",
+      students: "All (Global)",
     } as Record<SkillScope, string>,
   };
 }
@@ -136,10 +131,6 @@ function ScopeIcon({ scope }: { scope: SkillScope }) {
       return <MessageCircle size={13} aria-hidden="true" />;
     case "stories":
       return <BookOpen size={13} aria-hidden="true" />;
-    case "code":
-      return <Code2 size={13} aria-hidden="true" />;
-    case "students":
-      return <GraduationCap size={13} aria-hidden="true" />;
     default:
       return <Globe2 size={13} aria-hidden="true" />;
   }
@@ -223,28 +214,6 @@ export default function SkillsHubModal({
       return hay.includes(q);
     });
   }, [allSkills, scopeTab, searchQ]);
-
-  const handleCopyCodeSkillsForIde = async () => {
-    const dir = buildSkillsSystemDirective("code");
-    if (!dir) {
-      setError(
-        locale.startsWith("ar")
-          ? "فعّل مهارة برمجة واحدة على الأقل أولاً لنسخها للـ IDE."
-          : "Activate at least one Code or Global skill first.",
-      );
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(dir);
-      setNotice(
-        locale.startsWith("ar")
-          ? "تم نسخ تعليمات مهارات البرمجة للحافظة (جاهزة لـ VS Code / IDE)!"
-          : "Copied active Code Skills to clipboard for VS Code / IDE!",
-      );
-    } catch {
-      setError("Could not copy to clipboard.");
-    }
-  };
 
   if (!open) return null;
 
@@ -484,16 +453,6 @@ export default function SkillsHubModal({
               >
                 <Upload size={13} />
               </button>
-              {(scopeTab === "code" || inline) && (
-                <button
-                  type="button"
-                  className="ysb-btn"
-                  onClick={() => void handleCopyCodeSkillsForIde()}
-                >
-                  <Copy size={13} />
-                  <span>{locale.startsWith("ar") ? "نسخ للـ IDE" : "Copy IDE"}</span>
-                </button>
-              )}
               {activeIds.length > 0 && (
                 <button
                   type="button"
@@ -723,7 +682,7 @@ export default function SkillsHubModal({
   }
 
   return (
-    <DraggableBottomSheet
+    <SmoothBottomSheet
       open={open}
       title={ui.title}
       dir={isRtl ? "rtl" : "ltr"}
@@ -734,7 +693,7 @@ export default function SkillsHubModal({
       onClose={onClose}
     >
       {panelContent}
-    </DraggableBottomSheet>
+    </SmoothBottomSheet>
   );
 }
 

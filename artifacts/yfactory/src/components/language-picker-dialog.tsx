@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
-import DraggableBottomSheet from '@/components/draggable-bottom-sheet';
+import SmoothBottomSheet from '@/components/smooth-bottom-sheet';
 import {
   getAvailableLanguages,
   isRtlLanguage,
@@ -225,7 +225,7 @@ export default function LanguagePickerDialog({
   };
 
   return (
-    <DraggableBottomSheet
+    <SmoothBottomSheet
       open={open}
       title={ui.title}
       dir={isRtl ? 'rtl' : 'ltr'}
@@ -319,6 +319,6 @@ export default function LanguagePickerDialog({
           })
         )}
       </div>
-    </DraggableBottomSheet>
+    </SmoothBottomSheet>
   );
 }

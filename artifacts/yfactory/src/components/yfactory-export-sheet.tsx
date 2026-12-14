@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Share2,
 } from "lucide-react";
-import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import {
   buildUniqueExportFilename,
@@ -277,7 +277,7 @@ export default function YFactoryExportSheetHost() {
 
   return (
     <>
-      <DraggableBottomSheet
+      <SmoothBottomSheet
         open={request !== null}
         title={copy.sheetTitle}
         subtitle={request?.title}
@@ -422,7 +422,7 @@ export default function YFactoryExportSheetHost() {
             </>
           )}
         </div>
-      </DraggableBottomSheet>
+      </SmoothBottomSheet>
 
       {toastMsg && (
         <div
