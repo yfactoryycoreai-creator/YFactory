@@ -1,3 +1,5 @@
+import { sanitizeConversationHistory } from "./chatMessageUtils.ts";
+
 export type DirectWireFormat = "openai" | "gemini" | "anthropic";
 
 export type DirectImageAttachment = {
@@ -973,6 +975,10 @@ export async function runDirectChatWithFailover(params: {
     openRouterKeys: params.openRouterKeys,
   });
 
+  const sanitizedMessages = sanitizeConversationHistory(params.messages);
+  const outgoingMessages =
+    sanitizedMessages.length > 0 ? sanitizedMessages : params.messages;
+
   let lastError: unknown = null;
   for (const candidate of resolved.keysToUse) {
     let emittedAnyDelta = false;
@@ -989,7 +995,7 @@ export async function runDirectChatWithFailover(params: {
         chatPath: resolved.chatPath,
         apiKey: candidate.apiKey,
         model: resolved.effectiveModel,
-        messages: params.messages,
+        messages: outgoingMessages,
         stream: useStream,
         signal: params.signal,
         onDelta: (chunk) => {

@@ -372,7 +372,25 @@ export function buildPermissionAwareSystemPrompt(
     lines.push(buildCodeVideoActiveOverridePrompt());
   }
 
+  if (effective.canVideoEdit && effective.canCodeVideo) {
+    lines.push(buildCombinedVideoToolsDisambiguationPrompt());
+  }
+
   return lines.join('\n');
+}
+
+/**
+ * Clarifies tool selection when both Video Edit Studio (`yfactory-edit`) and
+ * Code Video (`yfactory-video`) are toggled ON simultaneously so models never
+ * emit conflicting blocks or fail validation.
+ */
+export function buildCombinedVideoToolsDisambiguationPrompt(): string {
+  return [
+    `COMBINED VIDEO TOOLS GUIDANCE (BOTH VIDEO EDIT & CODE VIDEO ACTIVE):`,
+    `- Use \`\`\`yfactory-edit when the user wants to edit, trim, cut, adjust speed, apply filters, change aspect ratio, or add captions/overlays to existing video clips or images.`,
+    `- Use \`\`\`yfactory-video when the user wants to create a new animated video, reel, short, slideshow, or motion graphic from scratch.`,
+    `- Emit ONLY the block that matches the user's request (do not emit conflicting blocks unless the user explicitly asks for both).`,
+  ].join('\n');
 }
 
 export function buildYFactoryChatSystemPrompt(

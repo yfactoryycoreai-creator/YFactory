@@ -156,6 +156,7 @@ import {
 } from "@/lib/agentTasksApi";
 import {
   buildCodeVideoActiveOverridePrompt,
+  buildCombinedVideoToolsDisambiguationPrompt,
   buildPermissionAwareSystemPrompt,
   buildVideoEditActiveOverridePrompt,
   DEFAULT_CHAT_PERMISSIONS,
@@ -180,7 +181,7 @@ import {
   deleteChatConversation,
   getChatConversation,
   listChatConversations,
-  loadChatModels,
+  loadChatModelsWithVault,
   searchChatConversationsApi,
   streamChatCompletion,
   updateChatConversation,
@@ -202,10 +203,13 @@ import {
   extractRealSourcesFromText,
   getStepStatusLabel,
   isSafeExternalUrl,
+  sanitizeConversationHistory,
   stripStreamingActionBlocks,
   summarizeExecutionSteps,
   type ChatProgressStep,
 } from "@/lib/chatMessageUtils";
+import type { BrowserVaultKeyMetadata } from "@/lib/e2eeBrowserVault";
+import { getModelReadiness } from "@/lib/modelKeyResolver";
 import {
   buildFullUserMessageForModel,
   createPastedContentItem,
@@ -485,16 +489,20 @@ function buildCtx(
   const effective = resolveEffectivePermissions(permissions);
   const projectCtx = buildProjectSystemContext(activeProject ?? null);
 
-  const base: ChatMessageInput[] = list
+  const rawTurns = list
     .map((m) => ({
       role: m.role,
       content:
         m.role === "user"
           ? buildFullUserMessageForModel(m.text, m.pastedContents)
           : m.text,
+      progressSteps: m.progressSteps,
     }))
-    .filter((m) => m.content.trim().length > 0)
-    .slice(-MAX_CTX);
+    .slice(-MAX_CTX * 2);
+
+  const base: ChatMessageInput[] = sanitizeConversationHistory(rawTurns).slice(
+    -MAX_CTX,
+  );
 
   if (base.length > 0) {
     const last = base[base.length - 1]!;
@@ -555,6 +563,9 @@ function buildCtx(
       : "",
     effective.canCodeVideo && trailingBlocks.length > 0
       ? buildCodeVideoActiveOverridePrompt()
+      : "",
+    effective.canVideoEdit && effective.canCodeVideo && trailingBlocks.length > 0
+      ? buildCombinedVideoToolsDisambiguationPrompt()
       : "",
   ]
     .filter(Boolean)
@@ -810,6 +821,8 @@ export default function ChatScreen({
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ChatModelOption[]>([]);
+  const [vaultKeys, setVaultKeys] = useState<BrowserVaultKeyMetadata[]>([]);
+  const [readinessTick, setReadinessTick] = useState(0);
   const [selModelKey, setSelModelKey] = useState("");
   const [setupKey, setSetupKey] = useState<
     Pick<VaultKey, "provider" | "id"> | null
@@ -1154,10 +1167,41 @@ export default function ChatScreen({
             createdAt: m.createdAt,
           })),
         );
-        if (d.modelProvider && d.modelKeyId && d.modelName) {
-          const sk = `${d.modelProvider}:${d.modelKeyId}:${d.modelName}`;
-          if (availModels.some((x) => modelKey(x) === sk)) {
-            setSelModelKey(sk);
+        if (d.modelName) {
+          const normProv = (d.modelProvider ?? "").trim().toLowerCase();
+          const normName = d.modelName.trim().toLowerCase();
+          const exactSk =
+            d.modelProvider && d.modelKeyId
+              ? `${d.modelProvider}:${d.modelKeyId}:${d.modelName}`
+              : "";
+          const exactMatch = exactSk
+            ? availModels.find((x) => modelKey(x) === exactSk)
+            : undefined;
+          const sameProviderMatch =
+            exactMatch ??
+            (normProv
+              ? availModels.find(
+                  (x) =>
+                    x.provider.trim().toLowerCase() === normProv &&
+                    x.modelName.trim().toLowerCase() === normName &&
+                    x.keyStatus === "ready",
+                ) ??
+                availModels.find(
+                  (x) =>
+                    x.provider.trim().toLowerCase() === normProv &&
+                    x.modelName.trim().toLowerCase() === normName,
+                )
+              : undefined);
+          const anyOwnerMatch =
+            sameProviderMatch ??
+            availModels.find(
+              (x) =>
+                x.modelName.trim().toLowerCase() === normName &&
+                x.keyStatus === "ready",
+            ) ??
+            availModels.find((x) => x.modelName.trim().toLowerCase() === normName);
+          if (anyOwnerMatch) {
+            setSelModelKey(modelKey(anyOwnerMatch));
           }
         }
         try {
@@ -1185,6 +1229,20 @@ export default function ChatScreen({
     [getIdToken, showToast, ui.saveErr],
   );
 
+  const refreshVaultReadiness = useCallback(async () => {
+    if (!getIdToken) return;
+    try {
+      const tok = await getIdToken();
+      const { models: nextModels, vaultKeys: nextVaultKeys } =
+        await loadChatModelsWithVault(tok);
+      setModels(nextModels);
+      setVaultKeys(nextVaultKeys);
+      setReadinessTick((t) => t + 1);
+    } catch {
+      // keep existing snapshot on transient read failure
+    }
+  }, [getIdToken]);
+
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -1192,12 +1250,14 @@ export default function ChatScreen({
       try {
         if (!getIdToken) throw new ChatApiError("auth_failed");
         const tok = await getIdToken();
-        const [nextModels, savedConvs] = await Promise.all([
-          loadChatModels(tok),
+        const [modelBundle, savedConvs] = await Promise.all([
+          loadChatModelsWithVault(tok),
           listChatConversations(tok).catch(
             () => [] as ChatConversationSummary[],
           ),
         ]);
+        const nextModels = modelBundle.models;
+        const nextVaultKeys = modelBundle.vaultKeys;
         const sk =
           nextModels.length === 0
             ? (await loadVaultKeys(tok)).find((k) =>
@@ -1207,6 +1267,7 @@ export default function ChatScreen({
         if (!active) return;
 
         setModels(nextModels);
+        setVaultKeys(nextVaultKeys);
         setConvs(savedConvs);
 
         let savedM = "";
@@ -1218,7 +1279,10 @@ export default function ChatScreen({
           savedM = "";
         }
         const matched = nextModels.find((x) => modelKey(x) === savedM);
-        const chosen = matched ?? nextModels[0];
+        const chosen =
+          matched ??
+          nextModels.find((x) => x.keyStatus === "ready") ??
+          nextModels[0];
         setSelModelKey(chosen ? modelKey(chosen) : "");
         if (chosen?.modelName) {
           setCachedModelName(chosen.modelName);
@@ -1233,6 +1297,7 @@ export default function ChatScreen({
       } catch (err) {
         if (active) {
           setModels([]);
+          setVaultKeys([]);
           setSelModelKey("");
           setSetupKey(null);
           setFailCode(err instanceof ChatApiError ? err.code : "timeout");
@@ -1319,6 +1384,29 @@ export default function ChatScreen({
     () => models.find((x) => modelKey(x) === selModelKey),
     [models, selModelKey],
   );
+  const selModelReadiness = useMemo(() => {
+    void readinessTick;
+    if (!selModel) return getModelReadiness(vaultKeys, null);
+    return getModelReadiness(vaultKeys, {
+      provider: selModel.provider,
+      keyId: selModel.id,
+      modelName: selModel.modelName,
+    });
+  }, [vaultKeys, selModel, readinessTick]);
+
+  useEffect(() => {
+    if (
+      selModelReadiness.readiness !== "cooldown" ||
+      !selModelReadiness.retryAfterSec
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setReadinessTick((t) => t + 1);
+    }, selModelReadiness.retryAfterSec * 1000 + 150);
+    return () => window.clearTimeout(timer);
+  }, [selModelReadiness.readiness, selModelReadiness.retryAfterSec]);
+
   const byProvider = useMemo(() => {
     const providerMap = new Map<
       string,
@@ -1334,7 +1422,13 @@ export default function ChatScreen({
       const existing = modelMap.get(dedupeId);
       if (existing) {
         existing.keyCount += 1;
-        if (modelKey(entry) === selModelKey) {
+        const entryIsSelected = modelKey(entry) === selModelKey;
+        const entryIsReady = entry.keyStatus === "ready";
+        const existingIsReady = existing.entry.keyStatus === "ready";
+        if (
+          (entryIsReady && !existingIsReady) ||
+          (entryIsSelected && (entryIsReady || !existingIsReady))
+        ) {
           existing.entry = entry;
         }
       } else {
@@ -1696,6 +1790,7 @@ export default function ChatScreen({
     setSelModelKey(k);
     setCachedModelName(entry.modelName);
     setPickerOpen(false);
+    void refreshVaultReadiness();
     try {
       window.localStorage.setItem(MODEL_STORE_KEY, k);
       window.localStorage.setItem(MODEL_NAME_STORE_KEY, entry.modelName);
@@ -2388,6 +2483,7 @@ ${candidate}` : candidate));
     imgs?: ChatImageAttachment[],
     fileSuffix?: string,
     projectOverride?: ProjectRecord | null,
+    opts?: { allowCooldownFallback?: boolean },
   ): Promise<string | null> => {
     if (sending) return null;
     if (models.length === 0 || !selModel) {
@@ -2529,6 +2625,7 @@ ${candidate}` : candidate));
           keyId: selModel.id,
           modelName: selModel.modelName,
           messages: reqMsgs,
+          allowCooldownFallback: opts?.allowCooldownFallback,
         },
         {
           signal: ctrl.signal,
@@ -2932,6 +3029,7 @@ ${candidate}` : candidate));
         setSending(false);
         setStreamId(null);
       }
+      void refreshVaultReadiness();
       if (parsedCmd && isStillActiveSession()) {
         await executeAgentCommand(aid, parsedCmd, finalMsgs, effectiveAtSend);
       }
@@ -3444,14 +3542,24 @@ ${candidate}` : candidate));
     const idx = messages.findIndex((m) => m.id === aid);
     if (idx <= 0) return;
     const target = messages[idx];
-    const base = messages.slice(0, idx);
+    let userIdx = -1;
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "user") {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return;
+    const base = messages.slice(0, userIdx + 1);
     const prevUser = base[base.length - 1];
     if (!prevUser || prevUser.role !== "user") return;
     if (target?.generatedImages && target.generatedImages.length > 0) {
       await runDirectImageAgent(base, prevUser.text);
       return;
     }
-    await runStream(base);
+    await runStream(base, undefined, undefined, undefined, {
+      allowCooldownFallback: true,
+    });
   };
 
   const retryLast = async () => {
@@ -3469,7 +3577,9 @@ ${candidate}` : candidate));
       await runDirectImageAgent(base, messages[idx]!.text);
       return;
     }
-    await runStream(base);
+    await runStream(base, undefined, undefined, undefined, {
+      allowCooldownFallback: true,
+    });
   };
 
   const startEdit = (msg: ChatMessage) => {
@@ -3790,14 +3900,26 @@ ${candidate}` : candidate));
 
   const statusCls = modelsBusy
     ? "is-loading"
-    : selModel
-      ? "is-ready"
-      : "is-unavailable";
+    : !selModel
+      ? "is-unavailable"
+      : selModelReadiness.readiness === "ready"
+        ? "is-ready"
+        : selModelReadiness.readiness === "cooldown"
+          ? "is-cooldown"
+          : "is-unavailable";
   const statusLbl = modelsBusy
     ? ui.modelLoading
-    : selModel
-      ? ui.modelReady
-      : ui.modelOff;
+    : !selModel
+      ? ui.modelOff
+      : selModelReadiness.readiness === "ready"
+        ? ui.modelReady
+        : selModelReadiness.readiness === "cooldown"
+          ? isArChat
+            ? `تهدئة (${selModelReadiness.retryAfterSec ?? 1}ث)`
+            : isFrChat
+              ? `Pause (${selModelReadiness.retryAfterSec ?? 1}s)`
+              : `Cooldown (${selModelReadiness.retryAfterSec ?? 1}s)`
+          : ui.modelOff;
 
   const filteredConvs = convs.filter((c) => {
     const q = convSearch.trim().toLocaleLowerCase();
@@ -4576,7 +4698,7 @@ ${candidate}` : candidate));
                                   locale,
                                 )
                               : summary.headline;
-                          return (
+                          const triggerBtn = (
                             <button
                               type="button"
                               className={`yf-kimi-step-trigger is-${summary.status}`}
@@ -4651,6 +4773,24 @@ ${candidate}` : candidate));
                               />
                             </button>
                           );
+                          if (summary.status === "failed" && !isStr && !msg.stopped) {
+                            return (
+                              <div className="yf-step-trigger-row">
+                                {triggerBtn}
+                                <button
+                                  type="button"
+                                  className="yf-failed-retry-btn"
+                                  disabled={sending}
+                                  onClick={() => void regenerateMsg(msg.id)}
+                                  data-testid={`button-retry-failed-${msg.id}`}
+                                >
+                                  <RotateCcw size={13} aria-hidden="true" />
+                                  <span>{ui.retry}</span>
+                                </button>
+                              </div>
+                            );
+                          }
+                          return triggerBtn;
                         })()}
 
                         {(msg.text.trim().length > 0 ||

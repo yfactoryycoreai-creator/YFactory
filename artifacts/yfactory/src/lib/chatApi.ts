@@ -17,16 +17,21 @@ import { firestore } from "@/lib/firebase";
 import { findCatalogProvider } from "@/lib/browserProviderCatalog";
 import {
   clearBrowserKeyFailure,
+  listAllBrowserVaultKeysWithSecrets,
   listBrowserVaultKeys,
-  listDecryptedBrowserProviderKeys,
   recordBrowserKeyFailure,
   requireSignedInUid,
+  type BrowserVaultKeyMetadata,
 } from "@/lib/e2eeBrowserVault";
 import {
   DirectStreamAbortedError,
   DirectTransportError,
   runDirectChatWithFailover,
 } from "@/lib/directAiTransport";
+import {
+  resolveActiveKeyForModel,
+  type VaultKeyStatus,
+} from "@/lib/modelKeyResolver";
 import {
   countTextLines,
   loadPastedContentLocally,
@@ -39,6 +44,8 @@ export type ChatModelOption = {
   id: string;
   providerName: string;
   modelName: string;
+  keyStatus?: VaultKeyStatus;
+  cooldownUntil?: number;
 };
 export type ChatRole = "system" | "user" | "assistant";
 
@@ -215,10 +222,9 @@ function mapDirectError(err: unknown): ChatApiError | ChatStreamAbortedError {
   return new ChatApiError("timeout", fallbackDetail);
 }
 
-export async function loadChatModels(
-  _idToken: string,
-): Promise<ChatModelOption[]> {
-  const keys = await listBrowserVaultKeys();
+export function buildChatModelOptionsFromVault(
+  keys: ReadonlyArray<BrowserVaultKeyMetadata>,
+): ChatModelOption[] {
   const options: ChatModelOption[] = [];
   const seen = new Set<string>();
 
@@ -235,37 +241,118 @@ export async function loadChatModels(
         id: key.id,
         providerName,
         modelName,
+        keyStatus: key.status,
+        ...(key.cooldownUntil ? { cooldownUntil: key.cooldownUntil } : {}),
       });
     }
   }
   return options;
 }
 
-async function resolveKeysForChat(provider: string, preferredKeyId: string) {
-  const normalized = provider.trim().toLowerCase();
-  const [providerKeys, openRouterKeys] = await Promise.all([
-    listDecryptedBrowserProviderKeys([normalized], {
-      preferredKeyId,
-      includeCooldown: false,
-    }),
-    normalized === "openrouter"
-      ? Promise.resolve([])
-      : listDecryptedBrowserProviderKeys(["openrouter"], {
-          includeCooldown: false,
-        }),
-  ]);
+export async function loadChatModelsWithVault(
+  _idToken: string,
+): Promise<{
+  models: ChatModelOption[];
+  vaultKeys: BrowserVaultKeyMetadata[];
+}> {
+  const vaultKeys = await listBrowserVaultKeys();
+  return {
+    models: buildChatModelOptionsFromVault(vaultKeys),
+    vaultKeys,
+  };
+}
+
+export async function loadChatModels(
+  _idToken: string,
+): Promise<ChatModelOption[]> {
+  const { models } = await loadChatModelsWithVault(_idToken);
+  return models;
+}
+
+async function resolveKeysForChat(
+  provider: string,
+  preferredKeyId: string,
+  modelName: string,
+  options: { allowCooldownFallback?: boolean } = {},
+) {
+  const allVaultKeys = await listAllBrowserVaultKeysWithSecrets();
+  const now = Date.now();
+  const resolution = resolveActiveKeyForModel(
+    allVaultKeys,
+    {
+      provider,
+      keyId: preferredKeyId,
+      modelName,
+    },
+    {
+      now,
+      requireSecret: true,
+      allowCooldownFallback: options.allowCooldownFallback ?? false,
+    },
+  );
+
+  // Extract OpenRouter fallback keys (for CORS-blocked providers) from the same fresh vault read
+  const openRouterResolution =
+    resolution.resolvedProvider === "openrouter"
+      ? null
+      : resolveActiveKeyForModel(
+          allVaultKeys,
+          {
+            provider: "openrouter",
+            modelName,
+          },
+          {
+            now,
+            requireSecret: true,
+            allowCooldownFallback: options.allowCooldownFallback ?? false,
+          },
+        );
+
+  const openRouterKeys = (openRouterResolution?.activeKeys ?? [])
+    .filter((k) => Boolean(k.value))
+    .map((k) => ({
+      id: k.id,
+      apiKey: k.value!,
+      customBaseUrl: k.customBaseUrl ?? null,
+    }));
+
+  if (resolution.activeKeys.length === 0) {
+    if (resolution.readiness === "cooldown") {
+      throw new ChatApiError(
+        "rate_limited",
+        resolution.reason ??
+          `Your ${resolution.resolvedProvider || provider} key is temporarily cooling down (retry in ${resolution.retryAfterSec ?? 1}s).`,
+        429,
+      );
+    }
+    if (resolution.failingKeys.length > 0) {
+      throw new ChatApiError(
+        "auth_failed",
+        resolution.reason ??
+          `Your ${resolution.resolvedProvider || provider} API key failed authentication or decryption. Check or re-save it in Settings -> API Keys.`,
+        401,
+      );
+    }
+    // Allow CORS-blocked providers with an active OpenRouter fallback to proceed into resolveDirectProviderRoute
+    if (openRouterKeys.length === 0) {
+      throw new ChatApiError(
+        "missing_key",
+        resolution.reason ??
+          `No active API keys configured for ${resolution.resolvedProvider || provider}.`,
+      );
+    }
+  }
 
   return {
-    keys: providerKeys.map((k) => ({
-      id: k.id,
-      apiKey: k.value,
-      customBaseUrl: k.customBaseUrl ?? null,
-    })),
-    openRouterKeys: openRouterKeys.map((k) => ({
-      id: k.id,
-      apiKey: k.value,
-      customBaseUrl: k.customBaseUrl ?? null,
-    })),
+    resolvedProvider: resolution.resolvedProvider || provider.trim().toLowerCase(),
+    keys: resolution.activeKeys
+      .filter((k) => Boolean(k.value))
+      .map((k) => ({
+        id: k.id,
+        apiKey: k.value!,
+        customBaseUrl: k.customBaseUrl ?? null,
+      })),
+    openRouterKeys,
   };
 }
 
@@ -276,15 +363,18 @@ export async function sendChatCompletion(
     keyId: string;
     modelName: string;
     messages: ChatMessageInput[];
+    allowCooldownFallback?: boolean;
   },
 ): Promise<string> {
   try {
-    const { keys, openRouterKeys } = await resolveKeysForChat(
+    const { resolvedProvider, keys, openRouterKeys } = await resolveKeysForChat(
       input.provider,
       input.keyId,
+      input.modelName,
+      { allowCooldownFallback: input.allowCooldownFallback },
     );
     const result = await runDirectChatWithFailover({
-      providerId: input.provider,
+      providerId: resolvedProvider,
       model: input.modelName,
       messages: input.messages,
       keys,
@@ -310,6 +400,7 @@ export async function streamChatCompletion(
     keyId: string;
     modelName: string;
     messages: ChatMessageInput[];
+    allowCooldownFallback?: boolean;
   },
   options: {
     signal?: AbortSignal;
@@ -317,12 +408,14 @@ export async function streamChatCompletion(
   },
 ): Promise<string> {
   try {
-    const { keys, openRouterKeys } = await resolveKeysForChat(
+    const { resolvedProvider, keys, openRouterKeys } = await resolveKeysForChat(
       input.provider,
       input.keyId,
+      input.modelName,
+      { allowCooldownFallback: input.allowCooldownFallback },
     );
     const result = await runDirectChatWithFailover({
-      providerId: input.provider,
+      providerId: resolvedProvider,
       model: input.modelName,
       messages: input.messages,
       keys,
