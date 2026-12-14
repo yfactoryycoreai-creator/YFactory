@@ -143,16 +143,20 @@ test('permission system strictly gates tools when AI Agent is OFF and unlocks al
   assert.ok(promptAllOff.includes('Code Video (OFF'));
   assert.ok(!promptAllOff.includes('ACTIVE CAPABILITY OVERRIDE'));
 
-  // Video Edit toggled ALONE keeps its temporary next-release notice while Code Video stays OFF
+  // Video Edit toggled ALONE enables Video Edit Studio while Code Video stays OFF
   const promptVideoEditOnly = buildPermissionAwareSystemPrompt(
     { ...DEFAULT_CHAT_PERMISSIONS, videoEdit: true },
     null,
   );
-  assert.ok(promptVideoEditOnly.includes('Video Edit (SCHEDULED FOR NEXT RELEASE)'));
+  assert.ok(promptVideoEditOnly.includes('Video Edit (ENABLED'));
+  assert.ok(promptVideoEditOnly.includes('```yfactory-edit'));
+  assert.ok(
+    promptVideoEditOnly.includes('ACTIVE CAPABILITY OVERRIDE — VIDEO EDIT STUDIO IS ENABLED RIGHT NOW'),
+  );
   assert.ok(promptVideoEditOnly.includes('Code Video (OFF'));
-  assert.ok(!promptVideoEditOnly.includes('ACTIVE CAPABILITY OVERRIDE'));
+  assert.ok(!promptVideoEditOnly.includes('SCHEDULED FOR NEXT RELEASE'));
 
-  // Code Video ON must explicitly enable Code Video with ZERO contradictory disabled/next-release video notices
+  // Code Video ON must explicitly enable Code Video with ZERO next-release notices
   const promptCodeVideoOnly = buildPermissionAwareSystemPrompt(
     { ...DEFAULT_CHAT_PERMISSIONS, codeVideo: true },
     null,
@@ -161,15 +165,18 @@ test('permission system strictly gates tools when AI Agent is OFF and unlocks al
   assert.ok(promptCodeVideoOnly.includes('ACTIVE CAPABILITY OVERRIDE — CODE VIDEO IS ENABLED RIGHT NOW'));
   assert.ok(promptCodeVideoOnly.includes('```yfactory-video'));
   assert.ok(!promptCodeVideoOnly.includes('SCHEDULED FOR NEXT RELEASE'));
-  assert.ok(!promptCodeVideoOnly.includes('Video Edit (OFF'));
   assert.ok(!promptCodeVideoOnly.includes('Code Video (OFF'));
 
-  // Master AI Agent ON must unlock Code Video with ZERO contradictory video refusal notices
+  // Master AI Agent ON must unlock both Video Edit and Code Video with ZERO refusal notices
   const promptMasterAgent = buildPermissionAwareSystemPrompt(
     { ...DEFAULT_CHAT_PERMISSIONS, agent: true },
     null,
   );
+  assert.ok(promptMasterAgent.includes('Video Edit (ENABLED'));
   assert.ok(promptMasterAgent.includes('Code Video (ENABLED'));
+  assert.ok(
+    promptMasterAgent.includes('ACTIVE CAPABILITY OVERRIDE — VIDEO EDIT STUDIO IS ENABLED RIGHT NOW'),
+  );
   assert.ok(promptMasterAgent.includes('ACTIVE CAPABILITY OVERRIDE — CODE VIDEO IS ENABLED RIGHT NOW'));
   assert.ok(!promptMasterAgent.includes('SCHEDULED FOR NEXT RELEASE'));
   assert.ok(!promptMasterAgent.includes('Video Edit (OFF'));

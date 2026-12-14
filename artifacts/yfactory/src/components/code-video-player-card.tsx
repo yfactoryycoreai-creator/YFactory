@@ -117,7 +117,7 @@ function getCodeVideoCopy(locale: string): CodeVideoCopy {
       audioAmbient: "خلفية هادئة",
       audioCustom: "ملف صوتي",
       audioClear: "إزالة الصوت",
-      videoEditHook: "مونتاج الفيديو · الإصدار القادم",
+      videoEditHook: "تحرير في الاستوديو",
       scenesCount: (n) => `${n} مشاهد`,
       exportDetailDuration: (s) => `المدة: ${s}`,
       exportDetailResolution: (w, h) => `الدقة: ${w}×${h}`,
@@ -154,7 +154,7 @@ function getCodeVideoCopy(locale: string): CodeVideoCopy {
       audioAmbient: "Ambiance",
       audioCustom: "Audio local",
       audioClear: "Retirer l’audio",
-      videoEditHook: "Montage vidéo · Prochaine version",
+      videoEditHook: "Éditer en studio",
       scenesCount: (n) => `${n} scènes`,
       exportDetailDuration: (s) => `Durée : ${s}`,
       exportDetailResolution: (w, h) => `Résolution : ${w}×${h}`,
@@ -190,7 +190,7 @@ function getCodeVideoCopy(locale: string): CodeVideoCopy {
     audioAmbient: "Ambient",
     audioCustom: "Audio File",
     audioClear: "Remove audio",
-    videoEditHook: "Video Edit · Next Release",
+    videoEditHook: "Edit in Studio",
     scenesCount: (n) => `${n} scenes`,
     exportDetailDuration: (s) => `Duration: ${s}`,
     exportDetailResolution: (w, h) => `Resolution: ${w}×${h}`,
@@ -887,7 +887,7 @@ export const CodeVideoPlayerCard = memo(function CodeVideoPlayerCard({
 
                 <button
                   type="button"
-                  className="yf-cv-btn yf-cv-btn-muted"
+                  className={`yf-cv-btn ${onSendToVideoEdit ? "yf-cv-btn-secondary" : "yf-cv-btn-muted"}`}
                   disabled={!onSendToVideoEdit}
                   onClick={() => {
                     if (onSendToVideoEdit && effectiveSpec) {
