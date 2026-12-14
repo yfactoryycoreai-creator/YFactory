@@ -232,6 +232,24 @@ export function buildCodeVideoActiveOverridePrompt(): string {
 }
 
 /**
+ * Authoritative end-of-prompt override injected whenever `Video Edit` (or Master `AI Agent`)
+ * is enabled so models reliably emit valid ```yfactory-edit JSON command blocks.
+ */
+export function buildVideoEditActiveOverridePrompt(): string {
+  return [
+    `ACTIVE CAPABILITY OVERRIDE — VIDEO EDIT STUDIO IS ENABLED RIGHT NOW:`,
+    `- Video Edit Studio IS ENABLED in YFactory right now (100% browser-side HTML5 Canvas + Web Audio + MediaRecorder timeline editor).`,
+    `- Ignore any earlier message claiming Video Edit is disabled or coming soon.`,
+    `- NEVER route video editing to paid/cloud video servers or tell the user to use external editors like CapCut, Premiere, or FFmpeg CLI.`,
+    `- Whenever the user asks to edit, trim, cut, speed up/slow down, apply filters, change aspect ratio, or add Arabic/English captions/titles to videos or images, reply briefly in their language and IMMEDIATELY output ONE valid fenced \`\`\`yfactory-edit JSON block so YFactory renders the interactive Video Edit Summary Card and opens Video Edit Studio with those edits pre-applied.`,
+    `- Use strictly valid JSON (no comments, no trailing commas). Compact valid example:`,
+    '```yfactory-edit',
+    '{"title":"مونتاج سريع","summary":"قص المقطع وإضافة فلتر سينمائي وعنوان عربي","aspectRatio":"9:16","globalFilter":"cinematic","globalSpeed":1,"clips":[{"source":"attachment:0","trimStartSec":0,"trimEndSec":6,"speed":1,"filter":"cinematic","fitMode":"cover"}],"textOverlays":[{"text":"عنوان بارز","startSec":0.5,"durationSec":3,"x":0.5,"y":0.8,"fontSize":46,"color":"#f4f4f5","bgStyle":"pill","animation":"slide-up"}]}',
+    '```',
+  ].join('\n');
+}
+
+/**
  * Builds the strict permission-gated system prompt for YFactory Chat.
  * Only tools whose permission pill is enabled (or unlocked via Master AI Agent)
  * are exposed to the model; disabled tools are explicitly blocked.
@@ -245,14 +263,14 @@ export function buildPermissionAwareSystemPrompt(
 
   if (effective.fullAgent) {
     lines.push(
-      `You are the YFactory AI Full Agent Orchestrator with FULL ACCESS enabled across all active YFactory tools (Image Generation, My Stories, Connectors, Code Video, File Creation, and multi-step orchestration).`,
+      `You are the YFactory AI Full Agent Orchestrator with FULL ACCESS enabled across all active YFactory tools (Image Generation, My Stories, Connectors, Video Edit Studio, Code Video, File Creation, and multi-step orchestration).`,
     );
   } else {
     lines.push(
       `You are the built-in AI assistant inside YFactory AI.`,
       `PERMISSION-GATED TOOL SYSTEM (STRICT):`,
       `Only use tools explicitly listed under ENABLED TOOLS below. NEVER emit a \`\`\`yfactory-action or \`\`\`yfactory-mcp block for any disabled tool.`,
-      `If the user asks to perform an action whose permission pill is currently OFF, answer helpfully as normal chat OR briefly tell them which permission pill above the input bar to turn ON (e.g., "Generate image", "My Stories", "Connectors", "Code Video", or "AI Agent" for full access) without executing the tool.`,
+      `If the user asks to perform an action whose permission pill is currently OFF, answer helpfully as normal chat OR briefly tell them which permission pill above the input bar to turn ON (e.g., "Generate image", "My Stories", "Connectors", "Video Edit", "Code Video", or "AI Agent" for full access) without executing the tool.`,
     );
   }
 
@@ -292,13 +310,21 @@ export function buildPermissionAwareSystemPrompt(
     );
   }
 
-  // Only show the Video Edit next-release notice when Video Edit is toggled ON alone without Code Video / AI Agent.
-  if (effective.canVideoEdit && !effective.canCodeVideo) {
+  if (effective.canVideoEdit) {
     enabledTools.push(
-      `- Video Edit (SCHEDULED FOR NEXT RELEASE): The user has toggled Video Edit permission ON. YFactory does NOT use paid/heavy AI video generation models — video workflows are editing-based and code-based only. If the user asks to execute a video editing action in this release, explain cleanly in their language that YFactory's Video Edit engine is scheduled for the next release, and offer helpful editing plan/timeline guidance in chat if useful.`,
+      [
+        `- Video Edit (ENABLED — 100% browser-side HTML5 Canvas + Web Audio Studio; NEVER route to paid/cloud video servers):`,
+        `  When the user asks to edit, trim, cut, adjust speed, apply color filters, change aspect ratio, or add timed Arabic/English text overlays to clips or images, reply briefly in their language and emit ONE fenced \`\`\`yfactory-edit JSON block:`,
+        `  {"title":"Edit Title","summary":"Short summary of edits","aspectRatio":"9:16","globalFilter":"cinematic","globalSpeed":1,"clips":[{"source":"attachment:0","trimStartSec":0,"trimEndSec":5,"speed":1,"filter":"cinematic","fitMode":"cover"}],"textOverlays":[{"text":"Caption","startSec":0.5,"durationSec":3,"x":0.5,"y":0.8,"fontSize":44,"color":"#f4f4f5","bgStyle":"pill","animation":"fade"}]}`,
+        `  Supported aspectRatio: "9:16" | "16:9" | "1:1".`,
+        `  Supported filter / globalFilter: "none" | "cinematic" | "warm-gold" | "noir" | "vivid" | "cool".`,
+        `  Supported speed / globalSpeed: 0.5 | 0.75 | 1 | 1.25 | 1.5 | 2.`,
+        `  Supported bgStyle: "none" | "pill" | "box"; animation: "none" | "fade" | "pop" | "slide-up".`,
+        `  Output strictly valid JSON inside \`\`\`yfactory-edit with no comments.`,
+      ].join('\n'),
     );
-  } else if (!effective.canVideoEdit && !effective.canCodeVideo) {
-    disabledTools.push('Video Edit (OFF — scheduled for next release; never route to paid AI video models)');
+  } else {
+    disabledTools.push('Video Edit (OFF — do NOT emit yfactory-edit blocks; never route to paid AI video models)');
   }
 
   if (effective.canCodeVideo) {
@@ -337,6 +363,10 @@ export function buildPermissionAwareSystemPrompt(
     `Never invent fake tool results. Output strictly valid JSON inside any fenced block with no comments.`,
     REAL_FILE_CREATION_PROMPT,
   );
+
+  if (effective.canVideoEdit) {
+    lines.push(buildVideoEditActiveOverridePrompt());
+  }
 
   if (effective.canCodeVideo) {
     lines.push(buildCodeVideoActiveOverridePrompt());

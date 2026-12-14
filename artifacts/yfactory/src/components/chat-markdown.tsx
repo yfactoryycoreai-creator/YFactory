@@ -4,11 +4,14 @@ import {
   CodeVideoPlayerCard,
   CodeVideoStreamingCard,
 } from "@/components/code-video-player-card";
+import { VideoEditSummaryCard } from "@/components/videoEdit";
 import {
   isFallbackCodeVideoJson,
   isLikelyStreamingCodeVideoJson,
+  type CodeVideoClipDescriptor,
   type CodeVideoMediaAsset,
 } from "@/lib/codeVideo";
+import type { AiVideoEditPlan } from "@/lib/videoEdit";
 import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
 import {
   splitIntoFadeWordParts,
@@ -25,6 +28,8 @@ type ChatMarkdownProps = {
   onCopyLink?: (url: string) => void;
   codeVideoAssets?: CodeVideoMediaAsset[];
   allowCodeVideoJsonFallback?: boolean;
+  onSendCodeVideoToEdit?: (clip: CodeVideoClipDescriptor) => void;
+  onOpenVideoEditPlan?: (plan: AiVideoEditPlan) => void;
 };
 
 type MarkdownBlock =
@@ -458,6 +463,8 @@ type MemoMarkdownChunkProps = {
   locale: string;
   codeVideoAssets?: CodeVideoMediaAsset[];
   allowCodeVideoJsonFallback?: boolean;
+  onSendCodeVideoToEdit?: (clip: CodeVideoClipDescriptor) => void;
+  onOpenVideoEditPlan?: (plan: AiVideoEditPlan) => void;
   onLinkPress: (url: string, label: string) => void;
 };
 
@@ -476,6 +483,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
   locale,
   codeVideoAssets,
   allowCodeVideoJsonFallback = false,
+  onSendCodeVideoToEdit,
+  onOpenVideoEditPlan,
   onLinkPress,
 }: MemoMarkdownChunkProps) {
   const blocks = useMemo(() => parseBlocks(raw), [raw]);
@@ -488,6 +497,20 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
         switch (block.type) {
           case "code": {
             const langLower = block.language.trim().toLowerCase();
+            const isExplicitVideoEditFence =
+              langLower === "yfactory-edit" ||
+              langLower === "yfactory_edit" ||
+              langLower === "video-edit";
+            if (isExplicitVideoEditFence && !block.open) {
+              return (
+                <VideoEditSummaryCard
+                  key={key}
+                  rawJson={block.code}
+                  locale={locale}
+                  onOpenInStudio={onOpenVideoEditPlan}
+                />
+              );
+            }
             const isExplicitVideoFence =
               langLower === "yfactory-video" ||
               langLower === "yfactory_video" ||
@@ -514,6 +537,7 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                   rawJson={block.code}
                   locale={locale}
                   mediaAssets={codeVideoAssets}
+                  onSendToVideoEdit={onSendCodeVideoToEdit}
                 />
               );
             }
@@ -657,6 +681,8 @@ export default function ChatMarkdown({
   onCopyLink,
   codeVideoAssets,
   allowCodeVideoJsonFallback = false,
+  onSendCodeVideoToEdit,
+  onOpenVideoEditPlan,
 }: ChatMarkdownProps) {
   const [activeLink, setActiveLink] = useState<{
     url: string;
@@ -734,6 +760,8 @@ export default function ChatMarkdown({
           locale={locale}
           codeVideoAssets={codeVideoAssets}
           allowCodeVideoJsonFallback={allowCodeVideoJsonFallback}
+          onSendCodeVideoToEdit={onSendCodeVideoToEdit}
+          onOpenVideoEditPlan={onOpenVideoEditPlan}
           onLinkPress={handleLinkPress}
         />
       ))}

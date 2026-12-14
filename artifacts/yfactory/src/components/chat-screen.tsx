@@ -91,8 +91,15 @@ import ChatAgentCard, {
 import ChatMarkdown from "@/components/chat-markdown";
 import {
   normalizeCodeVideoFences,
+  type CodeVideoClipDescriptor,
   type CodeVideoMediaAsset,
 } from "@/lib/codeVideo";
+import { VideoEditStudioModal, getVideoEditCopy } from "@/components/videoEdit";
+import {
+  buildProjectFromAiEditPlan,
+  type AiVideoEditPlan,
+  type VideoEditStudioSeed,
+} from "@/lib/videoEdit";
 import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
@@ -150,6 +157,7 @@ import {
 import {
   buildCodeVideoActiveOverridePrompt,
   buildPermissionAwareSystemPrompt,
+  buildVideoEditActiveOverridePrompt,
   DEFAULT_CHAT_PERMISSIONS,
   extractAgentCommand,
   extractAiFileCreationRequests,
@@ -509,12 +517,18 @@ function buildCtx(
   const storySuffix = activeStory ? buildStorySystemPrompt(activeStory) : "";
 
   let codeVideoMediaHint = "";
-  if (effective.canCodeVideo) {
+  if (effective.canCodeVideo || effective.canVideoEdit) {
     const assets = collectConversationCodeVideoAssets(list, storyImages);
     const totalCount = assets.length + (lastImages?.length ?? 0);
     if (totalCount > 0) {
       const refs = assets.slice(0, 12).map((a, idx) => `image:${idx} (${a.id})`);
-      codeVideoMediaHint = `Available media assets for \`\`\`yfactory-video image layers/backgrounds: ${refs.join(", ")}. Reference them using "src": "image:0", "attachment:0", "generated:0", or "story:0".`;
+      const targetBlocks = [
+        effective.canCodeVideo ? "```yfactory-video" : "",
+        effective.canVideoEdit ? "```yfactory-edit" : "",
+      ]
+        .filter(Boolean)
+        .join(" / ");
+      codeVideoMediaHint = `Available media assets for ${targetBlocks}: ${refs.join(", ")}. Reference them using "src" or "source": "image:0", "attachment:0", "generated:0", or "story:0".`;
     }
   }
 
@@ -536,6 +550,9 @@ function buildCtx(
     baseSys,
     ...trailingBlocks,
     codeVideoMediaHint,
+    effective.canVideoEdit && trailingBlocks.length > 0
+      ? buildVideoEditActiveOverridePrompt()
+      : "",
     effective.canCodeVideo && trailingBlocks.length > 0
       ? buildCodeVideoActiveOverridePrompt()
       : "",
@@ -832,6 +849,43 @@ export default function ChatScreen({
   const conversationCodeVideoAssets = useMemo(
     () => collectConversationCodeVideoAssets(messages, attachedStoryImages),
     [messages, attachedStoryImages],
+  );
+  const [videoEditStudioOpen, setVideoEditStudioOpen] = useState(false);
+  const [videoEditStudioSeed, setVideoEditStudioSeed] =
+    useState<VideoEditStudioSeed | null>(null);
+  const videoEditCopy = useMemo(() => getVideoEditCopy(locale), [locale]);
+
+  const openEmptyVideoEditStudio = useCallback(() => {
+    setVideoEditStudioSeed({
+      title: videoEditCopy.studioTitlePlaceholder,
+      aspectRatio: "9:16",
+    });
+    setVideoEditStudioOpen(true);
+  }, [videoEditCopy.studioTitlePlaceholder]);
+
+  const handleSendCodeVideoToEdit = useCallback(
+    (clip: CodeVideoClipDescriptor) => {
+      setVideoEditStudioSeed({
+        title: clip.title,
+        aspectRatio: clip.aspectRatio,
+        codeVideoClip: clip,
+        codeVideoMediaAssets: conversationCodeVideoAssets,
+      });
+      setVideoEditStudioOpen(true);
+    },
+    [conversationCodeVideoAssets],
+  );
+
+  const handleOpenVideoEditPlan = useCallback(
+    (plan: AiVideoEditPlan) => {
+      const initialProject = buildProjectFromAiEditPlan(
+        plan,
+        conversationCodeVideoAssets,
+      );
+      setVideoEditStudioSeed({ initialProject });
+      setVideoEditStudioOpen(true);
+    },
+    [conversationCodeVideoAssets],
   );
   const [permissions, setPermissions] = useState<ChatPermissions>(
     () => ({ ...DEFAULT_CHAT_PERMISSIONS }),
@@ -4653,6 +4707,8 @@ ${candidate}` : candidate));
                                 onCopyLink={() => showToast(ui.copied)}
                                 codeVideoAssets={conversationCodeVideoAssets}
                                 allowCodeVideoJsonFallback={effectivePermissions.canCodeVideo}
+                                onSendCodeVideoToEdit={handleSendCodeVideoToEdit}
+                                onOpenVideoEditPlan={handleOpenVideoEditPlan}
                               />
                             )}
                             {msg.generatedFiles &&
@@ -5310,6 +5366,18 @@ ${candidate}` : candidate));
                       : "Code Video"}
                 </span>
               </button>
+              {effectivePermissions.canVideoEdit && (
+                <button
+                  type="button"
+                  className="chat-mode-pill is-active"
+                  onClick={openEmptyVideoEditStudio}
+                  disabled={sending}
+                  data-testid="button-chat-open-video-studio"
+                >
+                  <Scissors size={13} aria-hidden="true" />
+                  <span>{videoEditCopy.openStudioQuickBtn}</span>
+                </button>
+              )}
               {effectivePermissions.canStories && (
                 <button
                   type="button"
@@ -5546,6 +5614,13 @@ ${candidate}` : candidate));
         locale={locale}
         getIdToken={getIdToken}
         onClose={() => setPreviewAttachment(null)}
+      />
+
+      <VideoEditStudioModal
+        open={videoEditStudioOpen}
+        locale={locale}
+        seed={videoEditStudioSeed}
+        onClose={() => setVideoEditStudioOpen(false)}
       />
 
       <PastedContentModal

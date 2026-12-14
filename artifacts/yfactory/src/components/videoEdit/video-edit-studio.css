@@ -1,0 +1,731 @@
+/* ============================================================================
+ * YFactory Video Edit Studio — Mobile-First Dark Charcoal (#0c0c0e / #141416)
+ * + Warm Gold (#efb14a) Palette, Full RTL/LTR, >= 40px Tap Targets
+ * ============================================================================ */
+
+.yf-ve-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  background: #0c0c0e;
+  color: #f4f4f5;
+  overscroll-behavior: contain;
+  overflow: hidden;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Top Studio Header — Compact Single Row */
+.yf-ve-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #141416;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+  min-w: 0;
+}
+
+.yf-ve-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: #f4f4f5;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.yf-ve-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.yf-ve-icon-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.yf-ve-title-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #f4f4f5;
+  font-size: 16px;
+  font-weight: 600;
+  outline: none;
+  text-overflow: ellipsis;
+}
+
+.yf-ve-title-input:focus {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(239, 177, 74, 0.45);
+}
+
+.yf-ve-ar-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e4e4e7;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.yf-ve-export-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: none;
+  background: #efb14a;
+  color: #141416;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 140ms ease, opacity 140ms ease;
+}
+
+.yf-ve-export-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.yf-ve-export-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Preview Stage */
+.yf-ve-stage {
+  flex: 1 1 auto;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 12px 6px;
+  position: relative;
+  overflow: hidden;
+  background: #0c0c0e;
+}
+
+.yf-ve-canvas-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.yf-ve-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.yf-ve-empty-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 20px;
+  max-width: 300px;
+}
+
+.yf-ve-empty-stage h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f4f4f5;
+}
+
+.yf-ve-empty-stage p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #a1a1aa;
+}
+
+/* Transport Controls Row */
+.yf-ve-transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: #141416;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+}
+
+.yf-ve-play-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 999px;
+  border: none;
+  background: #efb14a;
+  color: #141416;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.yf-ve-play-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.yf-ve-timecode {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #d4d4d8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.yf-ve-scrubber {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  accent-color: #efb14a;
+  cursor: pointer;
+}
+
+.yf-ve-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.yf-ve-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e4e4e7;
+  cursor: pointer;
+}
+
+/* 3-Track Visual Timeline */
+.yf-ve-timeline-wrap {
+  background: #101012;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+  display: flex;
+  min-height: 154px;
+  max-height: 176px;
+  overflow: hidden;
+}
+
+.yf-ve-lane-labels {
+  width: 56px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #141416;
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 24px;
+}
+
+.yf-ve-lane-label {
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #a1a1aa;
+  padding: 0 4px;
+  text-align: center;
+}
+
+.yf-ve-timeline-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  position: relative;
+  -webkit-overflow-scrolling: touch;
+}
+
+.yf-ve-timeline-canvas {
+  position: relative;
+  min-width: 100%;
+  height: 152px;
+}
+
+.yf-ve-ruler {
+  position: relative;
+  height: 24px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #141416;
+  cursor: pointer;
+  user-select: none;
+}
+
+.yf-ve-ruler-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.14);
+  padding-inline-start: 4px;
+  font-size: 10px;
+  line-height: 22px;
+  color: #71717a;
+  pointer-events: none;
+}
+
+.yf-ve-lane {
+  position: relative;
+  height: 42px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.yf-ve-clip {
+  position: absolute;
+  top: 4px;
+  height: 34px;
+  border-radius: 8px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f4f4f5;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: #232329;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.yf-ve-clip.is-video {
+  background: linear-gradient(180deg, #27272e 0%, #1e1e24 100%);
+}
+
+.yf-ve-clip.is-code-video {
+  background: linear-gradient(180deg, #2d261a 0%, #1f1b14 100%);
+  border-color: rgba(239, 177, 74, 0.35);
+}
+
+.yf-ve-clip.is-overlay {
+  background: rgba(239, 177, 74, 0.18);
+  border-color: rgba(239, 177, 74, 0.4);
+  color: #fde6b0;
+}
+
+.yf-ve-clip.is-audio {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+}
+
+.yf-ve-clip.is-selected {
+  border-color: #efb14a;
+  box-shadow: 0 0 0 1px rgba(239, 177, 74, 0.55);
+}
+
+.yf-ve-clip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.yf-ve-clip-dur {
+  font-size: 10px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* Golden Playhead Needle */
+.yf-ve-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #efb14a;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.yf-ve-playhead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px 3px 6px 6px;
+  background: #efb14a;
+}
+
+/* Bottom Contextual Tool Dock */
+.yf-ve-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #141416;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  overflow-x: auto;
+  flex-shrink: 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.yf-ve-tool-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 58px;
+  min-height: 48px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e4e4e7;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.yf-ve-tool-btn.is-primary {
+  background: rgba(239, 177, 74, 0.16);
+  border-color: rgba(239, 177, 74, 0.42);
+  color: #f6c978;
+}
+
+.yf-ve-tool-btn.is-danger {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.yf-ve-tool-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+/* Bottom Sheet Controls inside Studio */
+.yf-ve-sheet-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0 8px;
+}
+
+.yf-ve-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.yf-ve-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #d4d4d8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.yf-ve-text-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #1b1b1f;
+  color: #f4f4f5;
+  font-size: 16px;
+  outline: none;
+}
+
+.yf-ve-text-input:focus {
+  border-color: #efb14a;
+}
+
+.yf-ve-range {
+  width: 100%;
+  height: 36px;
+  accent-color: #efb14a;
+}
+
+.yf-ve-pill-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.yf-ve-option-pill {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e4e4e7;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yf-ve-option-pill.is-active {
+  background: rgba(239, 177, 74, 0.2);
+  border-color: #efb14a;
+  color: #fde6b0;
+}
+
+.yf-ve-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.yf-ve-swatch {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+}
+
+.yf-ve-swatch.is-active {
+  border-color: #efb14a;
+  box-shadow: 0 0 0 2px rgba(239, 177, 74, 0.5);
+}
+
+.yf-ve-sheet-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f4f5;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yf-ve-sheet-btn.is-primary {
+  border: none;
+  background: #efb14a;
+  color: #141416;
+  font-weight: 700;
+}
+
+.yf-ve-sheet-btn.is-muted {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.yf-ve-sheet-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #a1a1aa;
+  line-height: 1.45;
+}
+
+/* Export Progress Overlay */
+.yf-ve-export-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(12, 12, 14, 0.84);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.yf-ve-export-card {
+  width: 100%;
+  max-width: 340px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.yf-ve-export-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.yf-ve-export-bar-fill {
+  height: 100%;
+  background: #efb14a;
+  transition: width 120ms linear;
+}
+
+.yf-ve-toast {
+  position: absolute;
+  top: 62px;
+  inset-inline: 16px;
+  margin-inline: auto;
+  max-width: 340px;
+  z-index: 25;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(20, 20, 22, 0.94);
+  border: 1px solid rgba(239, 177, 74, 0.45);
+  color: #fde6b0;
+  font-size: 13px;
+  text-align: center;
+}
+
+/* Chat AI Video Edit Summary Card */
+.yf-ve-summary-card {
+  margin: 10px 0;
+  border-radius: 14px;
+  border: 1px solid rgba(239, 177, 74, 0.3);
+  background: #141416;
+  color: #f4f4f5;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.yf-ve-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yf-ve-summary-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #efb14a;
+  background: rgba(239, 177, 74, 0.14);
+  padding: 4px 9px;
+  border-radius: 999px;
+}
+
+.yf-ve-summary-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f4f4f5;
+  word-break: break-word;
+}
+
+.yf-ve-summary-desc {
+  margin: 0;
+  font-size: 13px;
+  color: #a1a1aa;
+  line-height: 1.45;
+}
+
+.yf-ve-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.yf-ve-summary-chip {
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e4e4e7;
+}
+
+.yf-ve-summary-overlays {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.yf-ve-summary-overlay-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #d4d4d8;
+}
+
+.yf-ve-summary-open-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: none;
+  background: #efb14a;
+  color: #141416;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.yf-ve-hidden-input {
+  display: none;
+}
