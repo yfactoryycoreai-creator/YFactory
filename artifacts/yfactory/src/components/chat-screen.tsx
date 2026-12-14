@@ -47,12 +47,14 @@ import {
   FileVideo,
   Video,
   Folder,
+  FolderKanban,
   FolderPlus,
   History,
   Image,
   Layers,
   ListChecks,
   LoaderCircle,
+  Menu,
   MessageSquare,
   Mic,
   MicOff,
@@ -90,6 +92,18 @@ import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
 import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
+import ChatNavDrawer, { type ChatNavView } from "@/components/chat-nav-drawer";
+import ProjectsWorkspace from "@/components/projects-workspace";
+import ProjectPickerSheet from "@/components/project-picker-sheet";
+import {
+  buildProjectSystemContext,
+  createProject as createProjectRecord,
+  deleteProject as deleteProjectRecord,
+  listProjects,
+  readLocalProjects,
+  updateProject as updateProjectRecord,
+  type ProjectRecord,
+} from "@/lib/projectsStore";
 import { useModalHistory } from "@/hooks/use-modal-history";
 import PastedContentModal from "@/components/pasted-content-modal";
 import ChatVoiceOverlay from "@/components/chat-voice-overlay";
@@ -381,8 +395,10 @@ function buildCtx(
   permissions: ChatPermissions,
   lastImages?: ChatImageAttachment[],
   lastFileSuffix?: string,
+  activeProject?: ProjectRecord | null,
 ): ChatMessageInput[] {
   const effective = resolveEffectivePermissions(permissions);
+  const projectCtx = buildProjectSystemContext(activeProject ?? null);
 
   const base: ChatMessageInput[] = list
     .map((m) => ({
@@ -401,8 +417,12 @@ function buildCtx(
       if (lastFileSuffix) {
         last.content = `${last.content}${lastFileSuffix}`;
       }
-      if (lastImages && lastImages.length > 0) {
-        last.images = lastImages;
+      const mergedImages = [
+        ...(lastImages ?? []),
+        ...projectCtx.referenceImages,
+      ].slice(0, 4);
+      if (mergedImages.length > 0) {
+        last.images = mergedImages;
       }
     }
   }
@@ -418,7 +438,13 @@ function buildCtx(
   const directive = buildSkillsSystemDirective(primaryScope, extraScopes);
   const connCtx = effective.canConnectors ? buildMcpChatSystemContext() : "";
 
-  const systemContent = [baseSys, storySuffix, directive, connCtx]
+  const systemContent = [
+    baseSys,
+    projectCtx.systemBlock,
+    storySuffix,
+    directive,
+    connCtx,
+  ]
     .filter(Boolean)
     .join("\n\n");
 
@@ -601,7 +627,27 @@ export default function ChatScreen({
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [convTitle, setConvTitle] = useState("");
   const [convPinned, setConvPinned] = useState(false);
+  const [convProjectId, setConvProjectId] = useState<string | null>(null);
   const [convProject, setConvProject] = useState<string | null>(null);
+  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
+  const [chatView, setChatView] = useState<ChatNavView>("chat");
+  const [activeProjectHubId, setActiveProjectHubId] = useState<string | null>(null);
+  const [projects, setProjects] = useState<ProjectRecord[]>(() =>
+    readLocalProjects(user?.uid),
+  );
+  const [projectPickerTarget, setProjectPickerTarget] = useState<{
+    convId: string | null;
+    currentProjectId: string | null;
+  } | null>(null);
+  const convProjectIdRef = useRef<string | null>(null);
+  convProjectIdRef.current = convProjectId;
+  const convProjectRef = useRef<string | null>(null);
+  convProjectRef.current = convProject;
+  const edgeSwipeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ChatModelOption[]>([]);
@@ -860,7 +906,10 @@ export default function ChatScreen({
         activeIdRef.current = d.id;
         setConvTitle(d.title);
         setConvPinned(d.pinned);
+        setConvProjectId(d.projectId ?? null);
         setConvProject(d.projectName);
+        setChatView("chat");
+        setConvsOpen(false);
         setMessages(
           d.messages.map((m) => ({
             id: m.id,
@@ -998,8 +1047,39 @@ export default function ChatScreen({
     };
   }, []);
 
+  // Sync projects from localStorage + Firestore
+  useEffect(() => {
+    let cancelled = false;
+    setProjects(readLocalProjects(user?.uid));
+    void listProjects(user?.uid).then((list) => {
+      if (!cancelled) setProjects(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid]);
+
+  const activeChatProject = useMemo(() => {
+    if (convProjectId) {
+      return projects.find((p) => p.id === convProjectId) ?? null;
+    }
+    if (convProject) {
+      const needle = convProject.trim().toLocaleLowerCase();
+      return projects.find((p) => p.name.trim().toLocaleLowerCase() === needle) ?? null;
+    }
+    return null;
+  }, [projects, convProjectId, convProject]);
+
   // Sync non-sheet chat overlays with browser history for Android edge back-swipe
   useModalHistory(convsOpen, () => setConvsOpen(false));
+  useModalHistory(chatView === "projects", () => {
+    setActiveProjectHubId(null);
+    setChatView("chat");
+  });
+  useModalHistory(
+    chatView === "projects" && activeProjectHubId !== null,
+    () => setActiveProjectHubId(null),
+  );
   useModalHistory(linkModalOpen, () => setLinkModalOpen(false));
   useModalHistory(Boolean(lightboxUrl), () => setLightboxUrl(null));
   useModalHistory(Boolean(previewAttachment), () => setPreviewAttachment(null));
@@ -1065,6 +1145,8 @@ export default function ChatScreen({
             : ui.untitled;
           const created = await createChatConversation(tok, {
             title: title || ui.untitled,
+            projectId: convProjectIdRef.current,
+            projectName: convProjectRef.current,
             modelProvider: m?.provider ?? null,
             modelKeyId: m?.id ?? null,
             modelName: m?.modelName ?? null,
@@ -1075,6 +1157,7 @@ export default function ChatScreen({
             activeIdRef.current = created.id;
             setConvTitle(created.title);
             setConvPinned(created.pinned);
+            setConvProjectId(created.projectId ?? null);
             setConvProject(created.projectName);
             try {
               window.localStorage.setItem(CONV_STORE_KEY, created.id);
@@ -1412,7 +1495,7 @@ export default function ChatScreen({
       })();
     }
   };
-  const startNewChat = () => {
+  const startNewChat = (projectOverride?: ProjectRecord | null) => {
     convSessionRef.current += 1;
     activeRunIdRef.current = null;
     abortRef.current?.abort();
@@ -1430,7 +1513,12 @@ export default function ChatScreen({
     activeIdRef.current = null;
     setConvTitle("");
     setConvPinned(false);
-    setConvProject(null);
+    const nextProjId = projectOverride?.id ?? null;
+    const nextProjName = projectOverride?.name ?? null;
+    setConvProjectId(nextProjId);
+    setConvProject(nextProjName);
+    convProjectIdRef.current = nextProjId;
+    convProjectRef.current = nextProjName;
     setMessages([]);
     setDraft("");
     setAttachments([]);
@@ -1443,6 +1531,7 @@ export default function ChatScreen({
     setEditId(null);
     setMenu(null);
     setConvsOpen(false);
+    setChatView("chat");
     setShowDown(false);
     try {
       window.localStorage.removeItem(CONV_STORE_KEY);
@@ -1450,6 +1539,95 @@ export default function ChatScreen({
       // ignore
     }
   };
+
+  const handleCreateProject = useCallback(
+    async (input: { name: string; description: string }) => {
+      const created = await createProjectRecord(user?.uid, input);
+      setProjects((prev) =>
+        [created, ...prev.filter((p) => p.id !== created.id)].sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+      );
+      return created;
+    },
+    [user?.uid],
+  );
+
+  const handleUpdateProject = useCallback(
+    async (
+      projectId: string,
+      patch: Partial<Pick<ProjectRecord, "name" | "description" | "instructions" | "files">>,
+    ) => {
+      const updated = await updateProjectRecord(user?.uid, projectId, patch);
+      setProjects((prev) =>
+        [updated, ...prev.filter((p) => p.id !== updated.id)].sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+      );
+      if (convProjectIdRef.current === projectId) {
+        setConvProject(updated.name);
+        convProjectRef.current = updated.name;
+      }
+      return updated;
+    },
+    [user?.uid],
+  );
+
+  const handleDeleteProject = useCallback(
+    async (projectId: string) => {
+      await deleteProjectRecord(user?.uid, projectId);
+      setProjects((prev) => prev.filter((p) => p.id !== projectId));
+      if (convProjectIdRef.current === projectId) {
+        setConvProjectId(null);
+        setConvProject(null);
+        convProjectIdRef.current = null;
+        convProjectRef.current = null;
+      }
+      // Detach any locally loaded conversations linked to this project
+      setConvs((prev) =>
+        prev.map((c) =>
+          c.projectId === projectId
+            ? { ...c, projectId: null, projectName: null }
+            : c,
+        ),
+      );
+    },
+    [user?.uid],
+  );
+
+  const handleAssignProject = useCallback(
+    async (convId: string | null, project: ProjectRecord | null) => {
+      const nextProjectId = project?.id ?? null;
+      const nextProjectName = project?.name ?? null;
+
+      if (!convId) {
+        setConvProjectId(nextProjectId);
+        setConvProject(nextProjectName);
+        convProjectIdRef.current = nextProjectId;
+        convProjectRef.current = nextProjectName;
+        return;
+      }
+      if (!getIdToken) return;
+      try {
+        const upd = await updateChatConversation(await getIdToken(), convId, {
+          projectId: nextProjectId,
+          projectName: nextProjectName,
+        });
+        setConvs((prev) =>
+          sortConvs([upd, ...prev.filter((x) => x.id !== upd.id)]),
+        );
+        if (activeIdRef.current === convId) {
+          setConvProjectId(upd.projectId ?? null);
+          setConvProject(upd.projectName);
+          convProjectIdRef.current = upd.projectId ?? null;
+          convProjectRef.current = upd.projectName;
+        }
+      } catch {
+        showToast(ui.saveErr);
+      }
+    },
+    [getIdToken, showToast, ui.saveErr],
+  );
 
   useEffect(() => {
     const el = threadRef.current;
@@ -1574,6 +1752,11 @@ export default function ChatScreen({
       setLinkInputUrl("");
       setLinkInputErr("");
       setLinkModalOpen(true);
+    } else if (opt === "addProject") {
+      setProjectPickerTarget({
+        convId: activeConvId,
+        currentProjectId: convProjectId,
+      });
     } else if (opt === "myStories") {
       setStoryPickerOpen(true);
     } else if (opt === "connectors") {
@@ -1915,6 +2098,7 @@ ${candidate}` : candidate));
     hist: ChatMessage[],
     imgs?: ChatImageAttachment[],
     fileSuffix?: string,
+    projectOverride?: ProjectRecord | null,
   ): Promise<string | null> => {
     if (sending) return null;
     if (models.length === 0 || !selModel) {
@@ -1928,7 +2112,16 @@ ${candidate}` : candidate));
     const permissionsAtSend: ChatPermissions = { ...permissions };
     const effectiveAtSend = resolveEffectivePermissions(permissionsAtSend);
     const storyAtSend = effectiveAtSend.canStories ? attachedStory : null;
-    const reqMsgs = buildCtx(hist, storyAtSend, permissionsAtSend, imgs, fileSuffix);
+    const projectAtSend =
+      projectOverride !== undefined ? projectOverride : activeChatProject;
+    const reqMsgs = buildCtx(
+      hist,
+      storyAtSend,
+      permissionsAtSend,
+      imgs,
+      fileSuffix,
+      projectAtSend,
+    );
     if (
       reqMsgs.length === 0 ||
       reqMsgs[reqMsgs.length - 1]?.role !== "user"
@@ -2644,6 +2837,61 @@ ${candidate}` : candidate));
     return await runStream([...messages, uMsg]);
   };
 
+  const handleStartProjectConversation = (
+    project: ProjectRecord,
+    promptText: string,
+  ) => {
+    const clean = promptText.trim();
+    if (!clean) return;
+    startNewChat(project);
+    if (models.length === 0 || !selModel) {
+      setDraft(clean);
+      setFailCode("missing_key");
+      return;
+    }
+    const uMsg: ChatMessage = {
+      id: makeMsgId(),
+      role: "user",
+      text: clean,
+      createdAt: Date.now(),
+    };
+    void runStream([uMsg], undefined, undefined, project);
+  };
+
+  const handleScreenPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (navDrawerOpen || sheetOpen || pickerOpen || projectPickerTarget) return;
+    if (e.pointerType !== "touch") return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("input, textarea, pre, code, table, [data-no-drawer-swipe]")) {
+      return;
+    }
+    // Leave 0..24px for Android system edge back-swipe; accept 24px..84px from logical start edge
+    const distFromStart = isRtl ? window.innerWidth - e.clientX : e.clientX;
+    if (distFromStart >= 24 && distFromStart <= 84) {
+      edgeSwipeRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+      };
+    } else {
+      edgeSwipeRef.current = null;
+    }
+  };
+
+  const handleScreenPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    const gesture = edgeSwipeRef.current;
+    edgeSwipeRef.current = null;
+    if (!gesture || gesture.pointerId !== e.pointerId) return;
+    const dx = e.clientX - gesture.startX;
+    const dy = Math.abs(e.clientY - gesture.startY);
+    const inwardDelta = isRtl ? -dx : dx;
+    if (inwardDelta >= 56 && inwardDelta > dy * 1.6) {
+      setMenu(null);
+      setNavDrawerOpen(true);
+      void refreshConvs();
+    }
+  };
+
   const submitDraft = async () => {
     if (sending || hasProcessingAtt) return;
     const rawText = draft.trim();
@@ -3248,6 +3496,8 @@ ${candidate}` : candidate));
       dir={isRtl ? "rtl" : "ltr"}
       aria-label={t("chat:title")}
       data-testid="chat-screen"
+      onPointerDown={handleScreenPointerDown}
+      onPointerUp={handleScreenPointerUp}
     >
       {/* Hidden native inputs for Photos and Text/Code Files (Camera uses InAppCameraModal) */}
       <input
@@ -3300,8 +3550,55 @@ ${candidate}` : candidate));
         onChange={(e) => onFileInputChange(e)}
       />
 
+      {chatView === "projects" ? (
+        <ProjectsWorkspace
+          dir={isRtl ? "rtl" : "ltr"}
+          locale={locale}
+          projects={projects}
+          activeProjectId={activeProjectHubId}
+          conversations={convs}
+          selectedModel={selModel ?? null}
+          formatRelTime={(ts) => relTime(ts, ui)}
+          onOpenDrawer={() => {
+            setMenu(null);
+            setNavDrawerOpen(true);
+            void refreshConvs();
+          }}
+          onSelectProject={(projectId) => setActiveProjectHubId(projectId)}
+          onCreateProject={handleCreateProject}
+          onUpdateProject={handleUpdateProject}
+          onDeleteProject={handleDeleteProject}
+          onOpenConversation={(convId) => {
+            setChatView("chat");
+            void openConv(convId, modelsRef.current);
+          }}
+          onStartProjectConversation={handleStartProjectConversation}
+          onOpenModelPicker={() => setPickerOpen(true)}
+        />
+      ) : (
+        <>
       <header className="chat-header">
         <div className="chat-header-top">
+          <button
+            type="button"
+            className="chat-icon-button"
+            onClick={() => {
+              setMenu(null);
+              setNavDrawerOpen(true);
+              void refreshConvs();
+            }}
+            aria-label={
+              isArChat
+                ? "فتح القائمة"
+                : isFrChat
+                  ? "Ouvrir le menu"
+                  : "Open navigation drawer"
+            }
+            data-testid="button-chat-drawer-menu"
+          >
+            <Menu size={20} aria-hidden="true" />
+          </button>
+
           <button
             type="button"
             className="chat-icon-button chat-back"
@@ -3328,10 +3625,24 @@ ${candidate}` : candidate));
                   </span>
                 )}
                 {convProject && (
-                  <span className="chat-header-badge">
+                  <button
+                    type="button"
+                    className="chat-header-badge is-clickable"
+                    onClick={() => {
+                      if (activeChatProject) {
+                        setActiveProjectHubId(activeChatProject.id);
+                        setChatView("projects");
+                      } else {
+                        setProjectPickerTarget({
+                          convId: activeConvId,
+                          currentProjectId: convProjectId,
+                        });
+                      }
+                    }}
+                  >
                     <Folder size={10} aria-hidden="true" />
                     {convProject}
-                  </span>
+                  </button>
                 )}
               </div>
             )}
@@ -3342,7 +3653,7 @@ ${candidate}` : candidate));
               <button
                 type="button"
                 className="chat-icon-button"
-                onClick={startNewChat}
+                onClick={() => startNewChat()}
                 aria-label={ui.newChat}
                 title={ui.newChat}
                 data-testid="button-chat-new"
@@ -3366,20 +3677,6 @@ ${candidate}` : candidate));
                 {activeAgentTaskCount > 0 && (
                   <span className="chat-tasks-badge">{activeAgentTaskCount}</span>
                 )}
-              </button>
-              <button
-                type="button"
-                className="chat-icon-button"
-                onClick={() => {
-                  setMenu(null);
-                  setConvsOpen(true);
-                  void refreshConvs();
-                }}
-                aria-label={t("chat:history")}
-                title={ui.convsTitle}
-                data-testid="button-chat-history"
-              >
-                <History aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -3476,7 +3773,7 @@ ${candidate}` : candidate));
             <button
               type="button"
               className="chat-new-chat-cta"
-              onClick={startNewChat}
+              onClick={() => startNewChat()}
               data-testid="button-conversations-new-chat"
             >
               <Plus size={16} aria-hidden="true" />
@@ -4870,6 +5167,8 @@ ${candidate}` : candidate));
           </footer>
         </>
       )}
+        </>
+      )}
 
       <ChatStoryPicker
         open={storyPickerOpen}
@@ -5175,23 +5474,20 @@ ${candidate}` : candidate));
                   <span>{ui.rename}</span>
                 </button>
               )}
-              {activeConvId && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenu(null);
-                    setTextModal({
-                      kind: "project",
-                      convId: activeConvId,
-                      value: convProject ?? "",
-                    });
-                  }}
-                >
-                  <FolderPlus size={16} aria-hidden="true" />
-                  <span>{ui.addProject}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  setProjectPickerTarget({
+                    convId: activeConvId,
+                    currentProjectId: convProjectId,
+                  });
+                }}
+              >
+                <FolderPlus size={16} aria-hidden="true" />
+                <span>{ui.addProject}</span>
+              </button>
               <button
                 type="button"
                 role="menuitem"
@@ -5299,10 +5595,9 @@ ${candidate}` : candidate));
                 role="menuitem"
                 onClick={() => {
                   setMenu(null);
-                  setTextModal({
-                    kind: "project",
+                  setProjectPickerTarget({
                     convId: menuConv.id,
-                    value: menuConv.projectName ?? "",
+                    currentProjectId: menuConv.projectId ?? null,
                   });
                 }}
               >
@@ -5507,19 +5802,121 @@ ${candidate}` : candidate));
         testId="chat-add-sheet"
         onClose={() => setSheetOpen(false)}
       >
-        <div className="yf-add-sheet-grid" ref={sheetRef}>
-          {addSheetOptions.map(({ key, icon }) => (
+        <div className="yf-add-sheet-claude" ref={sheetRef}>
+          {/* Top row: 3 equal rounded tiles (Camera, Photos, Files) */}
+          <div className="yf-add-sheet-grid">
+            {(
+              [
+                { key: "camera", icon: <Camera size={22} aria-hidden="true" /> },
+                { key: "photos", icon: <Image size={22} aria-hidden="true" /> },
+                { key: "files", icon: <Folder size={22} aria-hidden="true" /> },
+              ] as const
+            ).map(({ key, icon }) => (
+              <button
+                type="button"
+                className="yf-add-sheet-tile"
+                key={key}
+                onClick={() => triggerSheetOption(key)}
+                data-testid={`button-chat-option-${key}`}
+              >
+                <span className="yf-add-sheet-icon">{icon}</span>
+                <span className="yf-add-sheet-label">{optionLabel(key)}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Clean vertical list rows below */}
+          <div className="yf-add-sheet-list">
             <button
               type="button"
-              className="yf-add-sheet-tile"
-              key={key}
-              onClick={() => triggerSheetOption(key)}
-              data-testid={`button-chat-option-${key}`}
+              className="yf-add-sheet-row"
+              onClick={() => triggerSheetOption("pasteClipboard")}
+              data-testid="button-chat-option-pasteClipboard"
             >
-              <span className="yf-add-sheet-icon">{icon}</span>
-              <span className="yf-add-sheet-label">{optionLabel(key)}</span>
+              <span className="yf-add-sheet-row-icon" aria-hidden="true">
+                <ClipboardPaste size={19} />
+              </span>
+              <span className="yf-add-sheet-row-label">
+                {optionLabel("pasteClipboard")}
+              </span>
+              <ChevronRight size={16} className="yf-add-sheet-row-chev rtl:rotate-180" aria-hidden="true" />
             </button>
-          ))}
+
+            <button
+              type="button"
+              className="yf-add-sheet-row"
+              onClick={() => triggerSheetOption("recordVideo")}
+              data-testid="button-chat-option-recordVideo"
+            >
+              <span className="yf-add-sheet-row-icon" aria-hidden="true">
+                <Video size={19} />
+              </span>
+              <span className="yf-add-sheet-row-label">
+                {optionLabel("recordVideo")}
+              </span>
+              <ChevronRight size={16} className="yf-add-sheet-row-chev rtl:rotate-180" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className="yf-add-sheet-row"
+              onClick={() => triggerSheetOption("addProject")}
+              data-testid="button-chat-option-addProject"
+            >
+              <span className="yf-add-sheet-row-icon" aria-hidden="true">
+                <FolderKanban size={19} />
+              </span>
+              <span className="yf-add-sheet-row-label">{ui.addProject}</span>
+              <span
+                className={`yf-add-sheet-row-value ${convProject ? "is-active" : ""}`}
+                dir="auto"
+              >
+                {convProject ||
+                  (isArChat ? "بدون" : isFrChat ? "Aucun" : "None")}
+              </span>
+              <ChevronRight size={16} className="yf-add-sheet-row-chev rtl:rotate-180" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className="yf-add-sheet-row"
+              onClick={() => triggerSheetOption("myStories")}
+              data-testid="button-chat-option-myStories"
+            >
+              <span className="yf-add-sheet-row-icon" aria-hidden="true">
+                <BookOpen size={19} />
+              </span>
+              <span className="yf-add-sheet-row-label">
+                {optionLabel("myStories")}
+              </span>
+              {attachedStory && (
+                <span className="yf-add-sheet-row-value is-active" dir="auto">
+                  {attachedStory.storyName}
+                </span>
+              )}
+              <ChevronRight size={16} className="yf-add-sheet-row-chev rtl:rotate-180" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className="yf-add-sheet-row"
+              onClick={() => triggerSheetOption("connectors")}
+              data-testid="button-chat-option-connectors"
+            >
+              <span className="yf-add-sheet-row-icon" aria-hidden="true">
+                <Puzzle size={19} />
+              </span>
+              <span className="yf-add-sheet-row-label">
+                {optionLabel("connectors")}
+              </span>
+              {connectedDevCount > 0 && (
+                <span className="yf-add-sheet-row-value is-active">
+                  {connectedDevCount}
+                </span>
+              )}
+              <ChevronRight size={16} className="yf-add-sheet-row-chev rtl:rotate-180" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </SmoothBottomSheet>
 
@@ -5920,6 +6317,55 @@ ${candidate}` : candidate));
           onOpenCodeTab={onOpenCodePage}
         />
       )}
+
+      <ChatNavDrawer
+        open={navDrawerOpen}
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        activeView={chatView}
+        projectsCount={projects.length}
+        conversations={convs}
+        loadingConvs={convsBusy}
+        activeConvId={activeConvId}
+        ui={ui}
+        userDisplayName={user?.displayName ?? ""}
+        userEmail={user?.email ?? ""}
+        userPhotoUrl={user?.photoURL ?? null}
+        formatRelTime={(ts) => relTime(ts, ui)}
+        onClose={() => setNavDrawerOpen(false)}
+        onSelectConversations={() => {
+          setChatView("chat");
+          setConvsOpen(false);
+        }}
+        onSelectProjects={() => {
+          setConvsOpen(false);
+          setActiveProjectHubId(null);
+          setChatView("projects");
+        }}
+        onSelectConversation={(convId) => {
+          setChatView("chat");
+          void openConv(convId, modelsRef.current);
+        }}
+        onOpenConvMenu={handleOpenConvMenuStable}
+        onNewConversation={() => startNewChat()}
+      />
+
+      <ProjectPickerSheet
+        open={projectPickerTarget !== null}
+        dir={isRtl ? "rtl" : "ltr"}
+        locale={locale}
+        projects={projects}
+        currentProjectId={projectPickerTarget?.currentProjectId ?? null}
+        onClose={() => setProjectPickerTarget(null)}
+        onSelect={(project) => {
+          if (!projectPickerTarget) return;
+          void handleAssignProject(projectPickerTarget.convId, project);
+        }}
+        onCreateNew={() => {
+          setActiveProjectHubId(null);
+          setChatView("projects");
+        }}
+      />
     </section>
   );
 }
