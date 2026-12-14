@@ -5343,5 +5343,232 @@
   color: #8a5a00;
 }
 
+/* ==================== Claude-Style Smooth Streaming & Editorial Layout ==================== */
+
+/* Lightweight sticky top-edge gradient fade under the header */
+.chat-thread::before {
+  content: "";
+  display: block;
+  position: sticky;
+  inset-block-start: 0;
+  block-size: 24px;
+  flex: none;
+  margin-block-end: -24px;
+  z-index: 4;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--chat-bg, #1b1b1a) 0%,
+    color-mix(in srgb, var(--chat-bg, #1b1b1a) 68%, transparent) 48%,
+    transparent 100%
+  );
+}
+
+/* Full comfortable reading width (px-4) on matte dark canvas */
+.chat-messages {
+  width: 100%;
+  max-width: 760px;
+  padding-inline: 16px;
+  padding-block: 22px 32px;
+  gap: 24px;
+}
+
+/* Borderless editorial AI response typography (Arabic & Latin prose/poetry) */
+.chat-assistant-message {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  gap: 6px;
+}
+
+.chat-assistant-body {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.chat-markdown {
+  gap: 14px;
+  font-size: calc(15.5px * var(--yf-chat-font-scale, 1));
+  line-height: 1.8;
+  letter-spacing: 0.005em;
+}
+
+.chat-md-p {
+  font-size: calc(15.5px * var(--yf-chat-font-scale, 1));
+  line-height: 1.82;
+}
+
+.chat-md-h1,
+.chat-md-h2,
+.chat-md-h3,
+.chat-md-h4 {
+  margin: 10px 0 2px;
+  color: var(--chat-text);
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.chat-md-h1 { font-size: calc(20px * var(--yf-chat-font-scale, 1)); }
+.chat-md-h2 { font-size: calc(17.5px * var(--yf-chat-font-scale, 1)); }
+.chat-md-h3 { font-size: calc(16px * var(--yf-chat-font-scale, 1)); }
+.chat-md-h4 { font-size: calc(15px * var(--yf-chat-font-scale, 1)); color: var(--chat-text); }
+
+.chat-md-list {
+  gap: 7px;
+  line-height: 1.78;
+}
+
+.chat-md-quote {
+  margin: 4px 0;
+  padding: 10px 14px;
+  border-inline-start: 2.5px solid color-mix(in srgb, var(--chat-amber) 68%, transparent);
+  border-start-end-radius: 10px;
+  border-end-end-radius: 10px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  background: rgba(255, 255, 255, 0.025);
+  line-height: 1.8;
+}
+
+/* Trailing-edge soft ink word fade-in (GPU-composited opacity only) */
+@keyframes yf-word-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .yf-stream-word {
+    animation: yf-word-fade-in 180ms ease-out both;
+  }
+
+  .chat-assistant-actions {
+    animation: yf-word-fade-in 180ms ease-out both;
+  }
+
+  .yf-title-fade {
+    animation: yf-word-fade-in 220ms ease-out both;
+  }
+
+  .chat-scroll-bottom-btn {
+    animation: yf-word-fade-in 160ms ease-out both;
+  }
+}
+
+/* Subtle warm-gold pulsing dots for 1-line thinking/tool status row */
+.yf-thinking-dots.is-gold {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.yf-thinking-dots.is-gold span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--chat-amber, #e0a94f);
+  opacity: 0.45;
+}
+
+@keyframes yf-gold-dot-pulse {
+  0%, 80%, 100% {
+    opacity: 0.3;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .yf-thinking-dots.is-gold span {
+    animation: yf-gold-dot-pulse 1.2s ease-in-out infinite;
+  }
+  .yf-thinking-dots.is-gold span:nth-child(2) {
+    animation-delay: 160ms;
+  }
+  .yf-thinking-dots.is-gold span:nth-child(3) {
+    animation-delay: 320ms;
+  }
+}
+
+/* Clean bordered interrupted notice card with one-tap Retry */
+.yf-interrupted-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-block-start: 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--chat-amber) 34%, var(--chat-line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--chat-amber) 7%, rgba(255, 255, 255, 0.02));
+  max-width: 100%;
+  min-width: 0;
+}
+
+.yf-interrupted-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--chat-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.yf-interrupted-copy svg {
+  flex: none;
+  color: var(--chat-amber);
+}
+
+.yf-interrupted-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--chat-amber) 48%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--chat-amber) 14%, transparent);
+  color: var(--chat-amber);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+
+.yf-interrupted-retry-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--chat-amber) 22%, transparent);
+  border-color: color-mix(in srgb, var(--chat-amber) 70%, transparent);
+}
+
+.yf-interrupted-retry-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.yf-interrupted-retry-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+:root[data-theme="light"] .yf-interrupted-card {
+  background: color-mix(in srgb, var(--chat-amber) 10%, var(--chat-raised));
+  border-color: color-mix(in srgb, var(--chat-amber) 42%, var(--chat-line));
+}
+
+:root[data-theme="light"] .yf-interrupted-retry-btn {
+  color: #8a5a00;
+  background: color-mix(in srgb, var(--chat-amber) 18%, var(--chat-raised));
+}
+
 
 

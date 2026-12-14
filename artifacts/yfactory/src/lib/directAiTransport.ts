@@ -895,6 +895,7 @@ async function executeSingleAttempt(params: {
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (params.signal?.aborted) throw new DirectStreamAbortedError();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);

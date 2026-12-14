@@ -120,6 +120,7 @@ export type StoredChatMessage = {
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
   progressSteps?: StoredChatProgressStep[];
+  thinkingDurationMs?: number;
   createdAt: number;
 };
 
@@ -442,6 +443,13 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
     }
     if (Array.isArray(m.progressSteps)) {
       msg.progressSteps = stripUndefined(m.progressSteps.slice(0, 24)) as StoredChatProgressStep[];
+    }
+    if (
+      typeof m.thinkingDurationMs === "number" &&
+      Number.isFinite(m.thinkingDurationMs) &&
+      m.thinkingDurationMs >= 0
+    ) {
+      msg.thinkingDurationMs = Math.round(m.thinkingDurationMs);
     }
     out.push(msg);
   }
