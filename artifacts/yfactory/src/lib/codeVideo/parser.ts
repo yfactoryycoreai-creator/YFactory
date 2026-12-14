@@ -87,7 +87,10 @@ function asOptionalNumber(value: unknown, min: number, max: number): number | un
  */
 function sanitizeRelaxedJson(raw: string): string {
   let text = raw.replace(/^\uFEFF/, "").trim();
-  if (text.startsWith("```")) {
+  const fencedMatch = /```(?:yfactory-video|yfactory_video|code-video|json)?\s*\n?([\s\S]*?)```/i.exec(text);
+  if (fencedMatch && fencedMatch[1]) {
+    text = fencedMatch[1].trim();
+  } else if (text.startsWith("```")) {
     text = text.replace(/^```[A-Za-z0-9_+#.-]*\s*\n?/, "").replace(/\n?```\s*$/, "").trim();
   }
 
@@ -640,3 +643,55 @@ export function inspectStreamingCodeVideo(rawPartial: string): StreamingCodeVide
     estimatedProgress,
   };
 }
+
+/**
+ * Detects whether an open (still-streaming) ```json code block is likely a CodeVideoSpec
+ * so the UI can show the CodeVideoStreamingCard instead of raw JSON when Code Video is active.
+ */
+export function isLikelyStreamingCodeVideoJson(rawPartial: string): boolean {
+  if (!rawPartial || !rawPartial.includes("{")) return false;
+  const hasScenes = /"scenes"\s*:\s*\[/.test(rawPartial);
+  const hasVideoMeta =
+    /"aspectRatio"\s*:/.test(rawPartial) ||
+    /"durationSec"\s*:/.test(rawPartial) ||
+    /"layers"\s*:\s*\[/.test(rawPartial) ||
+    /"transitionIn"\s*:/.test(rawPartial);
+  return hasScenes && hasVideoMeta;
+}
+
+/**
+ * Checks whether a completed ```json block (not explicitly tagged ```yfactory-video)
+ * contains a valid CodeVideoSpec (with a `scenes` array plus `aspectRatio` or `title`).
+ */
+export function isFallbackCodeVideoJson(rawJson: string): boolean {
+  if (!rawJson || !rawJson.includes("{")) return false;
+  const hasScenes = /"scenes"\s*:\s*\[/.test(rawJson);
+  const hasMeta =
+    /"aspectRatio"\s*:/.test(rawJson) ||
+    /"title"\s*:/.test(rawJson);
+  if (!hasScenes || !hasMeta) return false;
+  return parseCodeVideoSpec(rawJson).ok;
+}
+
+/**
+ * Upgrades fallback ```json (or ```yfactory_video / ```code-video) fenced blocks that contain
+ * a valid CodeVideoSpec into canonical ```yfactory-video blocks so saved conversations
+ * continue rendering CodeVideoPlayerCard even after page reload.
+ */
+export function normalizeCodeVideoFences(markdown: string): string {
+  if (!markdown || !markdown.includes("```")) return markdown;
+  return markdown.replace(
+    /```(json|yfactory_video|code-video)?[ \t]*\r?\n([\s\S]*?)```/gi,
+    (fullMatch, rawLang: string | undefined, body: string) => {
+      const lang = (rawLang ?? "").trim().toLowerCase();
+      if (lang === "yfactory_video" || lang === "code-video") {
+        return `\`\`\`yfactory-video\n${body}\`\`\``;
+      }
+      if ((lang === "json" || lang === "") && isFallbackCodeVideoJson(body)) {
+        return `\`\`\`yfactory-video\n${body}\`\`\``;
+      }
+      return fullMatch;
+    },
+  );
+}
+

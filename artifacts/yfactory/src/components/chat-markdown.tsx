@@ -4,7 +4,11 @@ import {
   CodeVideoPlayerCard,
   CodeVideoStreamingCard,
 } from "@/components/code-video-player-card";
-import type { CodeVideoMediaAsset } from "@/lib/codeVideo";
+import {
+  isFallbackCodeVideoJson,
+  isLikelyStreamingCodeVideoJson,
+  type CodeVideoMediaAsset,
+} from "@/lib/codeVideo";
 import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
 import {
   splitIntoFadeWordParts,
@@ -20,6 +24,7 @@ type ChatMarkdownProps = {
   locale?: string;
   onCopyLink?: (url: string) => void;
   codeVideoAssets?: CodeVideoMediaAsset[];
+  allowCodeVideoJsonFallback?: boolean;
 };
 
 type MarkdownBlock =
@@ -452,6 +457,7 @@ type MemoMarkdownChunkProps = {
   copiedLabel: string;
   locale: string;
   codeVideoAssets?: CodeVideoMediaAsset[];
+  allowCodeVideoJsonFallback?: boolean;
   onLinkPress: (url: string, label: string) => void;
 };
 
@@ -469,6 +475,7 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
   copiedLabel,
   locale,
   codeVideoAssets,
+  allowCodeVideoJsonFallback = false,
   onLinkPress,
 }: MemoMarkdownChunkProps) {
   const blocks = useMemo(() => parseBlocks(raw), [raw]);
@@ -481,7 +488,17 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
         switch (block.type) {
           case "code": {
             const langLower = block.language.trim().toLowerCase();
-            if (langLower === "yfactory-video") {
+            const isExplicitVideoFence =
+              langLower === "yfactory-video" ||
+              langLower === "yfactory_video" ||
+              langLower === "code-video";
+            const isJsonFallbackVideo =
+              allowCodeVideoJsonFallback &&
+              (langLower === "json" || langLower === "") &&
+              (block.open
+                ? isLikelyStreamingCodeVideoJson(block.code)
+                : isFallbackCodeVideoJson(block.code));
+            if (isExplicitVideoFence || isJsonFallbackVideo) {
               if (block.open) {
                 return (
                   <CodeVideoStreamingCard
@@ -639,6 +656,7 @@ export default function ChatMarkdown({
   locale = "en",
   onCopyLink,
   codeVideoAssets,
+  allowCodeVideoJsonFallback = false,
 }: ChatMarkdownProps) {
   const [activeLink, setActiveLink] = useState<{
     url: string;
@@ -715,6 +733,7 @@ export default function ChatMarkdown({
           copiedLabel={copiedLabel}
           locale={locale}
           codeVideoAssets={codeVideoAssets}
+          allowCodeVideoJsonFallback={allowCodeVideoJsonFallback}
           onLinkPress={handleLinkPress}
         />
       ))}

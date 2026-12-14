@@ -7,6 +7,9 @@ import {
   getCodeVideoTotalDuration,
   hasRtlText,
   inspectStreamingCodeVideo,
+  isFallbackCodeVideoJson,
+  isLikelyStreamingCodeVideoJson,
+  normalizeCodeVideoFences,
   parseCodeVideoSpec,
   resolveMediaAssetUrl,
   type CodeVideoMediaAsset,
@@ -142,3 +145,64 @@ test("hasRtlText, resolveMediaAssetUrl, and getCodeVideoDimensions behave accura
   assert.deepEqual(getCodeVideoDimensions("16:9", "1080p"), { width: 1920, height: 1080 });
   assert.deepEqual(getCodeVideoDimensions("1:1", "720p"), { width: 720, height: 720 });
 });
+
+test("parseCodeVideoSpec parses both ```yfactory-video and fallback ```json blocks matching CodeVideoSpec", () => {
+  const specJson = JSON.stringify({
+    title: "فيديو تعريفي 10 ثواني",
+    aspectRatio: "9:16",
+    fps: 30,
+    scenes: [
+      {
+        id: "s1",
+        durationSec: 5,
+        transitionIn: "fade",
+        layers: [
+          { type: "text", text: "أهلاً بك في YFactory", x: 0.5, y: 0.45, fontSize: 52 },
+          { type: "progress-bar", value: "video" },
+        ],
+      },
+      {
+        id: "s2",
+        durationSec: 5,
+        transitionIn: "slide-up",
+        layers: [
+          { type: "shape", shape: "pill", x: 0.5, y: 0.3, width: 0.4, height: 0.08 },
+          { type: "text", text: "ابدأ الآن", x: 0.5, y: 0.5, fontSize: 48 },
+        ],
+      },
+    ],
+  });
+
+  const yfactoryFenced = `إليك الفيديو المطلوب:\n\`\`\`yfactory-video\n${specJson}\n\`\`\``;
+  const res1 = parseCodeVideoSpec(yfactoryFenced);
+  assert.equal(res1.ok, true);
+  if (res1.ok) {
+    assert.equal(res1.spec.title, "فيديو تعريفي 10 ثواني");
+    assert.equal(getCodeVideoTotalDuration(res1.spec), 10);
+  }
+
+  const jsonFenced = `تفضل التصميم:\n\`\`\`json\n${specJson}\n\`\`\``;
+  const res2 = parseCodeVideoSpec(jsonFenced);
+  assert.equal(res2.ok, true);
+  if (res2.ok) {
+    assert.equal(res2.spec.scenes.length, 2);
+    assert.equal(res2.spec.aspectRatio, "9:16");
+  }
+
+  assert.equal(isFallbackCodeVideoJson(specJson), true);
+  assert.equal(isFallbackCodeVideoJson(JSON.stringify({ name: "regular json", count: 3 })), false);
+
+  assert.equal(
+    isLikelyStreamingCodeVideoJson('{"title":"Reel","aspectRatio":"9:16","scenes":[{"id":"s1","durationSec":5'),
+    true,
+  );
+  assert.equal(isLikelyStreamingCodeVideoJson('{"users":[{"id":1,"name":"Ali"'), false);
+
+  const normalized = normalizeCodeVideoFences(jsonFenced);
+  assert.ok(normalized.includes("```yfactory-video\n"));
+  assert.ok(!normalized.includes("```json\n"));
+
+  const ordinaryJsonMd = 'Example:\n```json\n{"hello":"world"}\n```';
+  assert.equal(normalizeCodeVideoFences(ordinaryJsonMd), ordinaryJsonMd);
+});
+
