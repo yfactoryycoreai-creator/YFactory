@@ -72,4 +72,78 @@ self.addEventListener("notificationclick", (event) => {
       }),
   );
 });
-self.addEventListener("fetch", () => {});
+const SHARE_TARGET_CACHE = "yfactory-share-target-v1";
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "POST") return;
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+  if (!url.pathname.endsWith("/share-target")) return;
+
+  event.respondWith(
+    (async () => {
+      try {
+        const formData = await req.formData();
+        const title = String(formData.get("title") || "").trim();
+        const text = String(formData.get("text") || "").trim();
+        const sharedUrl = String(formData.get("url") || "").trim();
+        const rawFiles = formData.getAll("media");
+
+        const cache = await caches.open(SHARE_TARGET_CACHE);
+        const existingKeys = await cache.keys();
+        await Promise.all(existingKeys.map((key) => cache.delete(key)));
+
+        const filesMeta = [];
+        let fileIndex = 0;
+        for (const entry of rawFiles) {
+          if (entry && typeof entry === "object" && typeof entry.arrayBuffer === "function") {
+            const cachePath = `/__yfactory_shared__/file-${fileIndex}`;
+            const mimeType = entry.type || "application/octet-stream";
+            const fileName = entry.name || `shared-file-${fileIndex + 1}`;
+            const buffer = await entry.arrayBuffer();
+            await cache.put(
+              cachePath,
+              new Response(buffer, {
+                headers: {
+                  "Content-Type": mimeType,
+                  "X-YFactory-Filename": encodeURIComponent(fileName),
+                },
+              }),
+            );
+            filesMeta.push({
+              cachePath,
+              name: fileName,
+              type: mimeType,
+              size: buffer.byteLength,
+            });
+            fileIndex += 1;
+          }
+        }
+
+        await cache.put(
+          "/__yfactory_shared__/meta.json",
+          new Response(
+            JSON.stringify({
+              title,
+              text,
+              url: sharedUrl,
+              files: filesMeta,
+              receivedAt: Date.now(),
+            }),
+            {
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+        );
+      } catch {
+        // Redirect even if formData parsing fails so the user still lands in YFactory
+      }
+      return Response.redirect("/?share_target=1", 303);
+    })(),
+  );
+});

@@ -99,14 +99,23 @@ async function fetchAsWebp(url: string, signal?: AbortSignal): Promise<Blob> {
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
-  const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = objectUrl;
-  anchor.download = filename;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(objectUrl);
+  const extMatch = /\.([a-z0-9]{1,8})$/i.exec(filename);
+  const ext = (extMatch?.[1] || 'bin').toLowerCase();
+  const base = filename.replace(/\.[^.]+$/, '') || 'yfactory-story';
+  const mime = blob.type || (ext === 'webp' ? 'image/webp' : ext === 'zip' ? 'application/zip' : 'application/octet-stream');
+  void import('@/lib/yfactoryExportBus').then(({ openYFactoryExportSheet }) => {
+    openYFactoryExportSheet({
+      title: base.replace(/[_-]+/g, ' '),
+      baseFilename: base,
+      extension: ext,
+      formatBadge: ext.toUpperCase().slice(0, 5),
+      mimeType: mime,
+      prepare: () => ({
+        blob,
+        mimeType: mime,
+      }),
+    });
+  });
 }
 
 function supportsZipFileShare(): boolean {

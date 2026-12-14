@@ -43,6 +43,8 @@ import LoginPage from '@/pages/login';
 import SettingsPage from '@/pages/settings';
 import NotFound from '@/pages/not-found';
 import ChatScreen from '@/components/chat-screen';
+import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
+import { openYFactoryExportSheet } from '@/lib/yfactoryExportBus';
 import { StudentsSectionHub } from '@/components/section-hubs';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
@@ -193,9 +195,15 @@ function Home() {
   const [notifState, setNotifState] = useState<NotificationUiState>(getNotificationUiState);
   const storyCountsRef = useRef<Map<string, number> | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
-  const [activeSection, setActiveSection] = useState<AppSection>(() =>
-    readDefaultAppSection(),
-  );
+  const [activeSection, setActiveSection] = useState<AppSection>(() => {
+    if (
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('share_target') === '1'
+    ) {
+      return 'chat';
+    }
+    return readDefaultAppSection();
+  });
   const lastNonChatSectionRef = useRef<Exclude<AppSection, 'chat'>>(
     (() => {
       const def = readDefaultAppSection();
@@ -903,20 +911,28 @@ function Home() {
     setDownloadingImageIndex(index);
     setImageError('');
     try {
-      const response = await fetch(imageData);
-      if (!response.ok) {
-        throw new Error(`Image download failed with status ${response.status}.`);
-      }
-      const imageBlob = await response.blob();
-      const downloadUrl = URL.createObjectURL(imageBlob);
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      const extension = imageBlob.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
-      link.download = `yfactory-image-${Date.now()}.${extension}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      openYFactoryExportSheet({
+        title: `YFactory Image ${index + 1}`,
+        baseFilename: `yfactory-image-${index + 1}`,
+        extension: 'png',
+        formatBadge: 'PNG',
+        mimeType: 'image/png',
+        prepare: async () => {
+          const response = await fetch(imageData);
+          if (!response.ok) {
+            throw new Error(`Image download failed with status ${response.status}.`);
+          }
+          const imageBlob = await response.blob();
+          const extension =
+            imageBlob.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+          const { buildUniqueExportFilename } = await import('@/lib/yfactoryExportBus');
+          return {
+            blob: imageBlob,
+            filename: buildUniqueExportFilename(`yfactory-image-${index + 1}`, extension),
+            mimeType: imageBlob.type || 'image/png',
+          };
+        },
+      });
     } catch {
       setImageError(t('status.imageDownloadFailed'));
     } finally {
@@ -1914,6 +1930,7 @@ function App() {
           </AuthProvider>
         </WouterRouter>
         <Toaster />
+        <YFactoryExportSheetHost />
       </TooltipProvider>
     </QueryClientProvider>
   );

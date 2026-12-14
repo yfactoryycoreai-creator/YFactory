@@ -1,0 +1,309 @@
+.yf-export-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  color: #f4f4f5;
+}
+
+.yf-export-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 28px 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  text-align: center;
+}
+
+.yf-export-spinner {
+  color: #f0b24a;
+  animation: yf-export-spin 0.9s linear infinite;
+}
+
+@keyframes yf-export-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.yf-export-state-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.yf-export-state-sub {
+  margin: 0;
+  font-size: 13px;
+  color: #a1a1aa;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.yf-export-file-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(240, 178, 74, 0.24);
+  background: linear-gradient(
+    180deg,
+    rgba(240, 178, 74, 0.08) 0%,
+    rgba(255, 255, 255, 0.025) 100%
+  );
+  min-width: 0;
+}
+
+.yf-export-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: rgba(240, 178, 74, 0.16);
+  border: 1px solid rgba(240, 178, 74, 0.42);
+  color: #f0b24a;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.yf-export-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.yf-export-filename {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f4f4f5;
+  word-break: break-all;
+  line-height: 1.35;
+}
+
+.yf-export-file-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #a1a1aa;
+}
+
+.yf-export-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #141416;
+  padding: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.yf-export-preview-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #a1a1aa;
+}
+
+.yf-export-preview-image-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: #0d0d0f;
+  padding: 8px;
+  overflow: hidden;
+}
+
+.yf-export-preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.yf-export-preview-text {
+  margin: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #e4e4e7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding-inline-end: 4px;
+}
+
+.yf-export-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.yf-export-summary-item {
+  font-size: 13px;
+  line-height: 1.45;
+  color: #d4d4d8;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  word-break: break-word;
+}
+
+.yf-export-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.yf-export-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.yf-export-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, filter 140ms ease, transform 120ms ease;
+  flex: 1 1 140px;
+  min-width: 0;
+  text-align: center;
+}
+
+.yf-export-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.yf-export-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.yf-export-btn-primary {
+  background: #f0b24a;
+  color: #1b170e;
+}
+
+.yf-export-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.yf-export-btn-secondary {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.13);
+  color: #f4f4f5;
+}
+
+.yf-export-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(240, 178, 74, 0.4);
+}
+
+/* Branded YFactory In-App Download Status Toast */
+.yf-export-toast {
+  position: fixed;
+  inset-inline: 16px;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  margin-inline: auto;
+  width: fit-content;
+  max-width: min(420px, calc(100vw - 32px));
+  z-index: 10060;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  border-radius: 14px;
+  background: #1b1b1e;
+  border: 1px solid rgba(240, 178, 74, 0.45);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+  color: #f4f4f5;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  pointer-events: auto;
+}
+
+.yf-export-toast-icon {
+  flex: none;
+  color: #f0b24a;
+}
+
+.yf-export-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+/* Light theme overrides */
+:root[data-theme="light"] .yf-export-body,
+:root[data-theme="light"] .yf-export-state-title,
+:root[data-theme="light"] .yf-export-filename,
+:root[data-theme="light"] .yf-export-btn-secondary {
+  color: #18181b;
+}
+
+:root[data-theme="light"] .yf-export-state-card,
+:root[data-theme="light"] .yf-export-preview-box {
+  background: #f4f4f5;
+  border-color: rgba(24, 24, 27, 0.12);
+}
+
+:root[data-theme="light"] .yf-export-preview-text,
+:root[data-theme="light"] .yf-export-summary-item {
+  color: #27272a;
+}
+
+:root[data-theme="light"] .yf-export-summary-item {
+  background: rgba(24, 24, 27, 0.05);
+}
+
+:root[data-theme="light"] .yf-export-btn-secondary {
+  background: #ffffff;
+  border-color: rgba(24, 24, 27, 0.16);
+}
+
+:root[data-theme="light"] .yf-export-toast {
+  background: #ffffff;
+  color: #18181b;
+  border-color: rgba(217, 152, 43, 0.55);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14);
+}

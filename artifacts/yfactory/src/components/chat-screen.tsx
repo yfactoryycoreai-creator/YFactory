@@ -26,6 +26,7 @@ import {
   Link2,
   XCircle,
   ChevronDown,
+  ClipboardPaste,
   Clock,
   Code2,
   Copy,
@@ -91,6 +92,7 @@ import {
   createAndPersistChatFile,
   triggerFileDownload,
 } from "@/lib/chatFileCreator";
+import { consumeSharedTargetPayload } from "@/lib/shareTarget";
 import ChatStoryPicker from "@/components/chat-story-picker";
 import AgentTaskDrawer from "@/components/agent-task-drawer";
 import InAppCameraModal from "@/components/in-app-camera-modal";
@@ -208,6 +210,8 @@ import {
   exportAsDocx,
   exportAsMarkdown,
   exportAsPdf,
+  resolveExportMessageText,
+  type ExportMessageItem,
 } from "@/lib/chatExport";
 
 import { getChatUiStrings, type ChatUiStrings } from "@/lib/chatUiStrings";
@@ -476,6 +480,8 @@ export default function ChatScreen({
   const ui = getChatUiStrings(locale);
 
   const [draft, setDraft] = useState("");
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [clipboardBusy, setClipboardBusy] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [storyPickerOpen, setStoryPickerOpen] = useState(false);
@@ -1120,6 +1126,41 @@ export default function ChatScreen({
     e.target.value = "";
   };
 
+  useEffect(() => {
+    let active = true;
+    void consumeSharedTargetPayload().then((payload) => {
+      if (!active || !payload) return;
+      if (payload.files.length > 0) {
+        enqueueFiles(payload.files);
+      }
+      const sharedTextParts = [payload.title, payload.text, payload.url]
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const uniqueParts = Array.from(new Set(sharedTextParts));
+      const combinedText = uniqueParts.join("\n").trim();
+      if (combinedText) {
+        if (shouldConvertToPastedCard(combinedText)) {
+          setPastedCards((prev) => [...prev, createPastedContentItem(combinedText)]);
+        } else {
+          setDraft((prev) =>
+            prev.trim() ? `${prev.trim()}\n${combinedText}` : combinedText,
+          );
+        }
+      }
+      showToast(
+        locale.startsWith("ar")
+          ? "تمت إضافة المحتوى المشارك إلى المحادثة"
+          : locale.startsWith("fr")
+            ? "Contenu partagé ajouté à la conversation"
+            : "Shared content attached to chat",
+      );
+      requestAnimationFrame(() => inputRef.current?.focus());
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const removeAttachment = (id: string) => {
     const target = attachments.find((a) => a.id === id);
     const ctrl = attCtrlRef.current.get(id);
@@ -1300,8 +1341,15 @@ export default function ChatScreen({
   useEffect(() => {
     const ta = inputRef.current;
     if (!ta) return;
+    if (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content")) {
+      ta.style.height = "";
+      ta.style.overflowY = "";
+      return;
+    }
     ta.style.height = "auto";
-    ta.style.height = `${Math.min(ta.scrollHeight, 132)}px`;
+    const nextHeight = Math.min(ta.scrollHeight, 152);
+    ta.style.height = `${nextHeight}px`;
+    ta.style.overflowY = ta.scrollHeight > 152 ? "auto" : "hidden";
   }, [draft]);
 
   useEffect(() => {
@@ -1364,6 +1412,8 @@ export default function ChatScreen({
       setCameraMode("video");
     } else if (opt === "photos") {
       photoRef.current?.click();
+    } else if (opt === "pasteClipboard") {
+      void handlePasteFromClipboard();
     } else if (opt === "files") {
       fileRef.current?.click();
     } else if (opt === "addLink") {
@@ -2255,13 +2305,155 @@ ${candidate}` : candidate));
     setPreviewPastedItem((cur) => (cur?.id === id ? null : cur));
   };
 
+  const buildNamedImageFile = (blob: Blob, index: number, existingName?: string): File => {
+    const cleanExisting = existingName?.trim();
+    if (cleanExisting && cleanExisting.toLowerCase() !== "image.png" && cleanExisting.toLowerCase() !== "blob") {
+      return blob instanceof File
+        ? blob
+        : new File([blob], cleanExisting, {
+            type: blob.type || "image/png",
+            lastModified: Date.now(),
+          });
+    }
+    const rawExt = (blob.type.split("/")[1] || "png").toLowerCase().replace("jpeg", "jpg");
+    const safeExt = /^[a-z0-9]+$/.test(rawExt) ? rawExt : "png";
+    const suffix = index > 0 ? `-${index + 1}` : "";
+    return new File([blob], `pasted-image-${Date.now()}${suffix}.${safeExt}`, {
+      type: blob.type || "image/png",
+      lastModified: Date.now(),
+    });
+  };
+
   const onComposerPaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    const pastedText = e.clipboardData?.getData("text/plain") ?? "";
+    const dt = e.clipboardData;
+    if (dt) {
+      const imageFiles: File[] = [];
+      if (dt.items && dt.items.length > 0) {
+        for (let i = 0; i < dt.items.length; i += 1) {
+          const item = dt.items[i];
+          if (item && item.kind === "file" && item.type.startsWith("image/")) {
+            const rawFile = item.getAsFile();
+            if (rawFile) {
+              imageFiles.push(buildNamedImageFile(rawFile, imageFiles.length, rawFile.name));
+            }
+          }
+        }
+      }
+      if (imageFiles.length === 0 && dt.files && dt.files.length > 0) {
+        for (let i = 0; i < dt.files.length; i += 1) {
+          const rawFile = dt.files[i];
+          if (rawFile && rawFile.type.startsWith("image/")) {
+            imageFiles.push(buildNamedImageFile(rawFile, imageFiles.length, rawFile.name));
+          }
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        lastPasteHandledAtRef.current = Date.now();
+        enqueueFiles(imageFiles, "image");
+        return;
+      }
+    }
+
+    const pastedText = dt?.getData("text/plain") ?? "";
     if (!pastedText || !shouldConvertToPastedCard(pastedText)) return;
     e.preventDefault();
     lastPasteHandledAtRef.current = Date.now();
     const card = createPastedContentItem(pastedText);
     setPastedCards((prev) => [...prev, card]);
+  };
+
+  const handlePasteFromClipboard = async () => {
+    if (clipboardBusy || sending) return;
+    const isAr = locale.startsWith("ar");
+    const isFr = locale.startsWith("fr");
+
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      showToast(
+        isAr
+          ? "الوصول إلى الحافظة غير مدعوم في هذا المتصفح."
+          : isFr
+            ? "L’accès au presse-papiers n’est pas pris en charge sur ce navigateur."
+            : "Clipboard access is not supported in this browser.",
+      );
+      return;
+    }
+
+    setClipboardBusy(true);
+    try {
+      const imageFiles: File[] = [];
+      let clipboardText = "";
+
+      if (typeof navigator.clipboard.read === "function") {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((type) => type.startsWith("image/"));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            imageFiles.push(buildNamedImageFile(blob, imageFiles.length));
+            continue;
+          }
+          if (!clipboardText && item.types.includes("text/plain")) {
+            const textBlob = await item.getType("text/plain");
+            clipboardText = (await textBlob.text()).trim();
+          }
+        }
+      } else if (typeof navigator.clipboard.readText === "function") {
+        clipboardText = (await navigator.clipboard.readText()).trim();
+      }
+
+      if (imageFiles.length > 0) {
+        lastPasteHandledAtRef.current = Date.now();
+        enqueueFiles(imageFiles, "image");
+        showToast(
+          isAr
+            ? "تم لصق الصورة من الحافظة"
+            : isFr
+              ? "Image collée depuis le presse-papiers"
+              : "Image pasted from clipboard",
+        );
+        return;
+      }
+
+      if (clipboardText) {
+        lastPasteHandledAtRef.current = Date.now();
+        if (shouldConvertToPastedCard(clipboardText)) {
+          const card = createPastedContentItem(clipboardText);
+          setPastedCards((prev) => [...prev, card]);
+          showToast(
+            isAr
+              ? "تم لصق النص كبطاقة محتوى"
+              : isFr
+                ? "Texte collé en carte de contenu"
+                : "Text pasted as content card",
+          );
+        } else {
+          setDraft((prev) =>
+            prev.trim() ? `${prev.trim()}\n${clipboardText}` : clipboardText,
+          );
+          requestAnimationFrame(() => inputRef.current?.focus());
+        }
+        return;
+      }
+
+      showToast(
+        isAr
+          ? "الحافظة فارغة"
+          : isFr
+            ? "Le presse-papiers est vide"
+            : "Clipboard is empty",
+      );
+    } catch {
+      showToast(
+        isAr
+          ? "تعذر قراءة الحافظة. تأكد من منح الإذن أو الصق مباشرة."
+          : isFr
+            ? "Impossible de lire le presse-papiers. Vérifiez l’autorisation."
+            : "Could not read clipboard. Check permission or paste directly.",
+      );
+    } finally {
+      setClipboardBusy(false);
+    }
   };
 
   const onComposerChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
@@ -2380,7 +2572,7 @@ ${candidate}` : candidate));
   };
 
   const onComposerKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       if (e.nativeEvent.isComposing || e.keyCode === 229) {
         return;
       }
@@ -2422,14 +2614,29 @@ ${candidate}` : candidate));
   };
 
   const downloadGenImage = (url: string, idx: number) => {
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `yfactory-image-${idx + 1}.png`;
-    a.target = "_blank";
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    void import("@/lib/yfactoryExportBus").then(
+      ({ buildUniqueExportFilename, openYFactoryExportSheet }) => {
+        openYFactoryExportSheet({
+          title: `YFactory Image ${idx + 1}`,
+          baseFilename: `yfactory-image-${idx + 1}`,
+          extension: "png",
+          formatBadge: "PNG",
+          mimeType: "image/png",
+          prepare: async () => {
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error("Could not load image");
+            const blob = await resp.blob();
+            const ext =
+              blob.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+            return {
+              blob,
+              filename: buildUniqueExportFilename(`yfactory-image-${idx + 1}`, ext),
+              mimeType: blob.type || "image/png",
+            };
+          },
+        });
+      },
+    );
   };
 
   const speechSupported = isSpeechSynthesisSupported();
@@ -2589,17 +2796,24 @@ ${candidate}` : candidate));
   const runExport = (
     fmt: "pdf" | "markdown" | "docx",
     title: string,
-    items: Array<{
-      role: "user" | "assistant";
-      text: string;
-      modelName?: string;
-    }>,
+    items: ExportMessageItem[],
   ) => {
-    if (items.length === 0) return;
+    const hasContent = items.some(
+      (item) => resolveExportMessageText(item).length > 0,
+    );
+    if (!hasContent) {
+      showToast(
+        locale.startsWith("ar")
+          ? "لا يوجد محتوى لتصديره في هذه المحادثة."
+          : locale.startsWith("fr")
+            ? "Aucun contenu à exporter dans cette conversation."
+            : "No content to export in this conversation.",
+      );
+      return;
+    }
     if (fmt === "markdown") exportAsMarkdown(title, items, expLabels);
     else if (fmt === "docx") exportAsDocx(title, items, expLabels);
     else exportAsPdf(title, items, expLabels);
-    showToast(ui.expDone);
   };
 
   const exportConv = async (
@@ -2745,6 +2959,13 @@ ${candidate}` : candidate));
       : "Pasted content";
 
   const optionLabel = (key: string) => {
+    if (key === "pasteClipboard") {
+      return isArChat
+        ? "لصق من الحافظة"
+        : isFrChat
+          ? "Coller du presse-papiers"
+          : "Paste from clipboard";
+    }
     if (key === "recordVideo") {
       return isArChat
         ? "تسجيل فيديو"
@@ -2769,6 +2990,7 @@ ${candidate}` : candidate));
 
   // Working tools ONLY — "More" view and non-working "Coming soon" items removed cleanly
   const addSheetOptions = [
+    { key: "pasteClipboard", icon: <ClipboardPaste size={20} aria-hidden="true" /> },
     { key: "files", icon: <Folder size={20} aria-hidden="true" /> },
     { key: "photos", icon: <Image size={20} aria-hidden="true" /> },
     { key: "camera", icon: <Camera size={20} aria-hidden="true" /> },
@@ -4270,10 +4492,38 @@ ${candidate}` : candidate));
               )}
             </div>
 
+            {composerFocused && !sending && (
+              <div className="chat-composer-clipboard-bar">
+                <button
+                  type="button"
+                  className="chat-composer-clipboard-chip"
+                  disabled={clipboardBusy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void handlePasteFromClipboard()}
+                  data-testid="button-chat-paste-clipboard-chip"
+                >
+                  <ClipboardPaste size={15} aria-hidden="true" />
+                  <span>
+                    {isArChat
+                      ? "لصق صورة أو نص من الحافظة"
+                      : isFrChat
+                        ? "Coller image / presse-papiers"
+                        : "Paste image / clipboard"}
+                  </span>
+                </button>
+              </div>
+            )}
+
             <form
               className={`chat-composer ${
                 pastedCards.length > 0 ? "has-pasted-cards" : ""
               }`}
+              onFocus={() => setComposerFocused(true)}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setComposerFocused(false);
+                }
+              }}
               onSubmit={onSubmitForm}
               data-testid="form-chat-composer"
             >
@@ -4340,6 +4590,7 @@ ${candidate}` : candidate));
                   onChange={onComposerChange}
                   onPaste={onComposerPaste}
                   onKeyDown={onComposerKey}
+                  enterKeyHint="enter"
                   placeholder={
                     permissions.agent
                       ? isArChat
