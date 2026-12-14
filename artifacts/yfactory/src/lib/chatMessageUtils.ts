@@ -710,3 +710,113 @@ export function summarizeExecutionSteps(
     headline,
   };
 }
+
+export type SanitizableHistoryImage = {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+  dataUrl: string;
+};
+
+export type SanitizableHistoryMessage = {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+  images?: SanitizableHistoryImage[];
+  progressSteps?: readonly ChatProgressStep[];
+  failed?: boolean;
+};
+
+export type SanitizedHistoryMessage = {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+  images?: SanitizableHistoryImage[];
+};
+
+/**
+ * Determines whether an assistant turn failed and should be excluded from
+ * outgoing provider conversation payloads (while still allowing a successful
+ * reply whose cloud-sync `save` step failed).
+ */
+export function isFailedAssistantTurn(msg: {
+  role: string;
+  content?: string;
+  text?: string;
+  progressSteps?: readonly ChatProgressStep[];
+  failed?: boolean;
+}): boolean {
+  if (msg.role !== 'assistant') return false;
+  if (msg.failed === true) return true;
+  const body = (msg.content ?? msg.text ?? '').trim();
+  if (!body) return true;
+  if (
+    Array.isArray(msg.progressSteps) &&
+    msg.progressSteps.some((step) => step.status === 'failed' && step.id !== 'save')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Sanitizes outgoing conversation history before sending to any AI provider:
+ * 1. Excludes failed or empty assistant turns (e.g. `A step failed`).
+ * 2. Excludes empty user turns (unless images are attached).
+ * 3. Preserves leading `system` messages and drops orphaned leading `assistant` turns.
+ * 4. Merges consecutive same-role turns (`user`+`user` or `assistant`+`assistant`)
+ *    so strict alternating-role providers (Gemini, Anthropic) never reject the payload.
+ */
+export function sanitizeConversationHistory(
+  messages: ReadonlyArray<SanitizableHistoryMessage>,
+): SanitizedHistoryMessage[] {
+  const systemMsgs: SanitizedHistoryMessage[] = [];
+  const turns: SanitizedHistoryMessage[] = [];
+
+  for (const raw of messages) {
+    const content = typeof raw.content === 'string' ? raw.content.trim() : '';
+    const images =
+      Array.isArray(raw.images) && raw.images.length > 0
+        ? raw.images.slice(0, 4)
+        : undefined;
+
+    if (raw.role === 'system') {
+      if (content) {
+        systemMsgs.push({ role: 'system', content });
+      }
+      continue;
+    }
+
+    if (raw.role === 'assistant') {
+      if (isFailedAssistantTurn(raw)) continue;
+      if (!content) continue;
+      const prev = turns[turns.length - 1];
+      if (!prev) {
+        // Drop orphaned leading assistant turns before the first user turn
+        continue;
+      }
+      if (prev.role === 'assistant') {
+        prev.content = `${prev.content}\n\n${content}`;
+      } else {
+        turns.push({ role: 'assistant', content });
+      }
+      continue;
+    }
+
+    // role === 'user'
+    if (!content && !images) continue;
+    const prev = turns[turns.length - 1];
+    if (prev && prev.role === 'user') {
+      if (content) {
+        prev.content = prev.content ? `${prev.content}\n\n${content}` : content;
+      }
+      if (images && images.length > 0) {
+        prev.images = [...(prev.images ?? []), ...images].slice(0, 4);
+      }
+    } else {
+      turns.push({
+        role: 'user',
+        content,
+        ...(images ? { images } : {}),
+      });
+    }
+  }
+
+  return [...systemMsgs, ...turns];
+}

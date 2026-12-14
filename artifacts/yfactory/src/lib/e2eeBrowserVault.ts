@@ -316,6 +316,12 @@ async function docToMetadata(
   const provider = typeof data.provider === "string" ? data.provider.trim().toLowerCase() : "";
   const secret = await tryDecryptStoredDoc(uid, data);
   const cooldownUntil = toOptionalMillis(data.cooldownUntil);
+  if (cooldownUntil !== undefined && cooldownUntil <= now && firestore) {
+    // Auto-clear expired cooldown timestamps so stale cooldowns never linger in Firestore.
+    void updateDoc(doc(vaultCollection(uid), id), { cooldownUntil: null }).catch(
+      () => undefined,
+    );
+  }
   const status: BrowserVaultKeyStatus =
     secret === null || data.failureStatus === "failing"
       ? "failing"
@@ -354,6 +360,35 @@ async function docToMetadata(
   };
 
   return { meta, secret };
+}
+
+export type BrowserVaultKeyWithOptionalSecret = BrowserVaultKeyMetadata & {
+  value?: string;
+};
+
+/**
+ * Reads and decrypts all keys in the signed-in user's E2EE vault directly from
+ * Firestore + WebCrypto (no stale in-memory cache), auto-clearing expired cooldowns.
+ */
+export async function listAllBrowserVaultKeysWithSecrets(): Promise<
+  BrowserVaultKeyWithOptionalSecret[]
+> {
+  const uid = requireSignedInUid();
+  const snap = await getDocs(vaultCollection(uid));
+  const now = Date.now();
+  const resolved = await Promise.all(
+    snap.docs.map((d) => docToMetadata(uid, d.id, d.data() as StoredE2eeDoc, now)),
+  );
+  return resolved
+    .map(({ meta, secret }) => ({
+      ...meta,
+      ...(secret && secret.trim() ? { value: secret.trim() } : {}),
+    }))
+    .sort((a, b) => {
+      if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
+      if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+      return a.createdAt - b.createdAt;
+    });
 }
 
 export async function listBrowserVaultKeys(): Promise<BrowserVaultKeyMetadata[]> {
