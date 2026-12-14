@@ -49,6 +49,7 @@ import { StudentsSectionHub } from '@/components/section-hubs';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
 import ConnectorsHubModal from '@/components/connectors-hub-modal';
+import { useModalHistory } from '@/hooks/use-modal-history';
 import type { SettingsSubview } from '@/pages/settings';
 import {
   applySkillsToImagePrompt,
@@ -214,6 +215,8 @@ function Home() {
     user?.uid ? readSavedDisplayName(user.uid) : '',
   );
   const [namePromptOpen, setNamePromptOpen] = useState(false);
+  useModalHistory(imageEditCameraOpen, () => setImageEditCameraOpen(false));
+  useModalHistory(namePromptOpen, () => setNamePromptOpen(false));
   const [namePromptDraft, setNamePromptDraft] = useState('');
   const [namePromptSaving, setNamePromptSaving] = useState(false);
   const tabButtonRefs = useRef<Partial<Record<AppSection, HTMLButtonElement | null>>>({});

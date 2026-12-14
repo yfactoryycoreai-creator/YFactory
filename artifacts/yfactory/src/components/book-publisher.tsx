@@ -74,7 +74,7 @@ import {
 } from "@/lib/chatMessageUtils";
 import AppSelect from "@/components/app-select";
 import BookPageEditor from "@/components/book-page-editor";
-import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import { isRtlLanguage } from "@/lib/languages";
 import { subscribeToStories, type StoryRecord } from "@/lib/stories";
 import "./book-publisher.css";
@@ -2215,7 +2215,7 @@ export default function BookPublisher({
         </div>
       )}
 
-      <DraggableBottomSheet
+      <SmoothBottomSheet
         open={bookSummaryOpen && bookSummary !== null}
         title={tr("ملخص", "Résumé", "Summary")}
         dir={isRtl ? "rtl" : "ltr"}
@@ -2320,7 +2320,7 @@ export default function BookPublisher({
             })}
           </div>
         )}
-      </DraggableBottomSheet>
+      </SmoothBottomSheet>
     </section>
   );
 }

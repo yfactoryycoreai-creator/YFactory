@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Check, ChevronDown, Search, X } from "lucide-react";
-import DraggableBottomSheet from "@/components/draggable-bottom-sheet";
+import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import "./app-select.css";
 
 export type AppSelectOption = {
@@ -98,7 +98,7 @@ export default function AppSelect({
         <ChevronDown size={16} className="yf-select-chevron" aria-hidden="true" />
       </button>
 
-      <DraggableBottomSheet
+      <SmoothBottomSheet
         open={open}
         title={title}
         dir={dir}
@@ -189,7 +189,7 @@ export default function AppSelect({
             })
           )}
         </div>
-      </DraggableBottomSheet>
+      </SmoothBottomSheet>
     </>
   );
 }

@@ -466,7 +466,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
 }
 
 .bp-live-syncing {
@@ -700,39 +700,7 @@
   cursor: pointer;
 }
 
-/* Sub-switcher above StoryFactory & BookPublisher inside My Stories section */
-.stories-subnav {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-  padding: 4px;
-  margin-bottom: 12px;
-  border: 1px solid var(--app-separator);
-  border-radius: 14px;
-  background: var(--app-surface);
-}
-
-.stories-subnav-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 40px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 11px;
-  background: transparent;
-  color: var(--app-secondary);
-  font-size: 13px;
-  font-weight: 620;
-  cursor: pointer;
-  transition: background 150ms ease, color 150ms ease;
-}
-
-.stories-subnav-btn.is-active {
-  background: var(--app-accent);
-  color: var(--app-on-accent);
-}
+/* .stories-subnav styles are defined globally in index.css so they apply before BookPublisher loads */
 
 @media (max-width: 640px) {
   .bp-header,
