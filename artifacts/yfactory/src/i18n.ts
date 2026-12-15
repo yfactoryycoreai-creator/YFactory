@@ -64,7 +64,7 @@ void i18n.use(initReactI18next).init({
           logout: 'Logout',
           studioTagline: 'YFACTORY · CREATIVE STUDIO',
         },
-        tabs: { image: 'Image', chat: 'Chat', stories: 'My Stories' },
+        tabs: { image: 'Image', chat: 'Agent', stories: 'My Stories' },
         prompt: {
           image: 'Describe the image you want to generate...',
         },
@@ -598,7 +598,7 @@ void i18n.use(initReactI18next).init({
           logout: 'Se déconnecter',
           studioTagline: 'YFACTORY · STUDIO CRÉATIF',
         },
-        tabs: { image: 'Image', chat: 'Chat', stories: 'Mes histoires' },
+        tabs: { image: 'Image', chat: 'Agent', stories: 'Mes histoires' },
         prompt: {
           image: 'Décrivez l’image que vous souhaitez générer...',
         },
@@ -1132,7 +1132,7 @@ void i18n.use(initReactI18next).init({
           logout: 'تسجيل الخروج',
           studioTagline: 'YFACTORY · استوديو إبداعي',
         },
-        tabs: { image: 'صورة', chat: 'الدردشة', stories: 'قصصي' },
+        tabs: { image: 'صورة', chat: 'الوكيل', stories: 'قصصي' },
         prompt: {
           image: 'صِف الصورة التي تريد إنشاءها...',
         },
@@ -1666,7 +1666,7 @@ void i18n.use(initReactI18next).init({
           logout: 'Cerrar sesión',
           studioTagline: 'YFACTORY · ESTUDIO CREATIVO',
         },
-        tabs: { image: 'Imagen', chat: 'Chat', stories: 'Mis historias' },
+        tabs: { image: 'Imagen', chat: 'Agente', stories: 'Mis historias' },
         prompt: {
           image: 'Describe la imagen que quieres generar...',
         },

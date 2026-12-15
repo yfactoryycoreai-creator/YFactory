@@ -181,6 +181,64 @@
   font-size: 13px;
 }
 
+.image-studio-select-content {
+  z-index: 200;
+  max-width: calc(100vw - 24px);
+}
+
+.image-studio-select-content.is-model {
+  min-width: 220px;
+}
+
+.image-studio-select-content.is-compact {
+  min-width: 150px;
+}
+
+.image-studio-model-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.image-studio-model-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--app-secondary);
+}
+
+.image-studio-model-dot.is-ready {
+  background: #22c55e;
+}
+
+.image-studio-model-dot.is-cooldown {
+  background: #f59e0b;
+}
+
+.image-studio-model-dot.is-free {
+  background: #38bdf8;
+}
+
+.image-studio-model-dot.is-auto {
+  background: var(--app-accent);
+}
+
+.image-studio-model-opt-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-studio-edit-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
 /* Primary warm-gold Generate / Generate Edit CTA */
 .image-studio-primary-btn {
   width: 100%;

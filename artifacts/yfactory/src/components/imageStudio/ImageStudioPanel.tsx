@@ -31,6 +31,15 @@ import {
 } from "@/components/ui/select";
 import type { GeneratorSettings } from "@/lib/generationStorage";
 import {
+  E2EE_VAULT_UPDATED_EVENT,
+  listBrowserVaultKeys,
+  type BrowserVaultKeyMetadata,
+} from "@/lib/e2eeBrowserVault";
+import {
+  buildImageStudioModelOptions,
+  resolveSelectedImageModelValue,
+} from "@/lib/imageStudio/imageProviderModels";
+import {
   createStudioRecordDisplayUrl,
   deleteStudioImage,
   IMAGE_STUDIO_UPDATED_EVENT,
@@ -231,12 +240,66 @@ export default function ImageStudioPanel({
     [onSelectEditFile],
   );
 
-  const modelOptions = [
-    { value: "auto", label: t("imageStudio.modelAuto") },
-    { value: "agnes", label: "Agnes AI" },
-    { value: "openai", label: "OpenAI" },
-    { value: "pollinations", label: "Pollinations" },
-  ];
+  const [vaultKeys, setVaultKeys] = useState<BrowserVaultKeyMetadata[]>([]);
+
+  const refreshVaultKeys = useCallback(async () => {
+    try {
+      const keys = await listBrowserVaultKeys();
+      setVaultKeys(keys);
+    } catch {
+      // Signed-out or offline state falls back cleanly to Auto + Pollinations
+      setVaultKeys([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVaultKeys();
+    const onVaultChange = () => {
+      void refreshVaultKeys();
+    };
+    const onFocus = () => {
+      void refreshVaultKeys();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshVaultKeys();
+      }
+    };
+    window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [refreshVaultKeys]);
+
+  const createModelOptions = useMemo(
+    () =>
+      buildImageStudioModelOptions(vaultKeys, {
+        autoLabel: t("imageStudio.modelAuto"),
+        mode: "create",
+      }),
+    [vaultKeys, t],
+  );
+
+  const editModelOptions = useMemo(
+    () =>
+      buildImageStudioModelOptions(vaultKeys, {
+        autoLabel: t("imageStudio.modelAuto"),
+        mode: "edit",
+      }),
+    [vaultKeys, t],
+  );
+
+  const activeModelOptions =
+    mode === "edit" ? editModelOptions : createModelOptions;
+
+  const resolvedModelValue = useMemo(
+    () => resolveSelectedImageModelValue(generatorSettings.modelId, activeModelOptions),
+    [generatorSettings.modelId, activeModelOptions],
+  );
 
   const ratioOptions = [
     { value: "1:1", label: "1:1" },
@@ -433,11 +496,11 @@ export default function ImageStudioPanel({
               </label>
               <Select
                 dir={isRtl ? "rtl" : "ltr"}
-                value={generatorSettings.modelId}
+                value={resolvedModelValue}
                 onValueChange={(value) =>
                   onSettingsChange((cur) => ({
                     ...cur,
-                    modelId: value as GeneratorSettings["modelId"],
+                    modelId: value,
                   }))
                 }
               >
@@ -449,10 +512,20 @@ export default function ImageStudioPanel({
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="custom-select-content">
-                  {modelOptions.map((opt) => (
+                <SelectContent
+                  align="start"
+                  collisionPadding={12}
+                  className="custom-select-content image-studio-select-content is-model"
+                >
+                  {createModelOptions.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value} className="custom-select-item">
-                      {opt.label}
+                      <span className="image-studio-model-opt">
+                        <span
+                          className={`image-studio-model-dot is-${opt.status}`}
+                          aria-hidden="true"
+                        />
+                        <span className="image-studio-model-opt-text">{opt.label}</span>
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -481,7 +554,11 @@ export default function ImageStudioPanel({
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="custom-select-content">
+                <SelectContent
+                  align="center"
+                  collisionPadding={12}
+                  className="custom-select-content image-studio-select-content is-compact"
+                >
                   {ratioOptions.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value} className="custom-select-item">
                       {opt.label}
@@ -513,7 +590,11 @@ export default function ImageStudioPanel({
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="custom-select-content">
+                <SelectContent
+                  align="end"
+                  collisionPadding={12}
+                  className="custom-select-content image-studio-select-content is-compact"
+                >
                   {countOptions.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value} className="custom-select-item">
                       {opt.label}
@@ -626,6 +707,48 @@ export default function ImageStudioPanel({
               </button>
             </div>
           )}
+
+          <div className="image-studio-edit-model-row">
+            <label className="image-studio-control-label" htmlFor="image-edit-model">
+              {t("imageStudio.modelLabel")}
+            </label>
+            <Select
+              dir={isRtl ? "rtl" : "ltr"}
+              value={resolvedModelValue}
+              onValueChange={(value) =>
+                onSettingsChange((cur) => ({
+                  ...cur,
+                  modelId: value,
+                }))
+              }
+            >
+              <SelectTrigger
+                className="image-studio-select-trigger"
+                id="image-edit-model"
+                data-testid="select-image-edit-model"
+                aria-label={t("imageStudio.modelLabel")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent
+                align="start"
+                collisionPadding={12}
+                className="custom-select-content image-studio-select-content is-model"
+              >
+                {editModelOptions.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value} className="custom-select-item">
+                    <span className="image-studio-model-opt">
+                      <span
+                        className={`image-studio-model-dot is-${opt.status}`}
+                        aria-hidden="true"
+                      />
+                      <span className="image-studio-model-opt-text">{opt.label}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
           <div className="image-studio-textarea-wrap">
             <textarea

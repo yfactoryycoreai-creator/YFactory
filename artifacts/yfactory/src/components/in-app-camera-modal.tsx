@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   Camera,
@@ -343,6 +344,18 @@ export default function InAppCameraModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+    };
+  }, [open]);
+
   const captureOneVideoKeyframe = useCallback(async () => {
     const vid = videoRef.current;
     if (!vid) return;
@@ -583,9 +596,9 @@ export default function InAppCameraModal({
 
   const isReviewing = Boolean(capturedUrl) || videoFrames.length > 0;
 
-  return (
+  const modalNode = (
     <div
-      className="ycam-backdrop"
+      className="ycam-backdrop fixed inset-0 z-[9999] flex flex-col bg-black"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -848,4 +861,7 @@ export default function InAppCameraModal({
       </footer>
     </div>
   );
+
+  if (typeof document === "undefined") return modalNode;
+  return createPortal(modalNode, document.body);
 }

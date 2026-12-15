@@ -4,11 +4,13 @@ export type NotificationAvailability = 'supported' | 'denied' | 'unsupported';
 
 export type ChatFontSizeLevel = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
-export type DefaultAppSection =
-  | 'chat'
-  | 'image'
-  | 'stories'
-  | 'students';
+export type DefaultAppSection = 'image' | 'chat' | 'stories';
+
+export const APP_NAV_TABS: readonly DefaultAppSection[] = [
+  'image',
+  'chat',
+  'stories',
+];
 
 export type FloatingHandlePosition = {
   /** Horizontal ratio 0..1 (from left edge) */
@@ -56,12 +58,27 @@ export const CHAT_FONT_SIZE_SPECS: ReadonlyArray<{
 ];
 
 const VALID_FONT_LEVELS = new Set<ChatFontSizeLevel>(['xs', 'sm', 'md', 'lg', 'xl']);
-const VALID_DEFAULT_SECTIONS = new Set<DefaultAppSection>([
-  'chat',
-  'image',
-  'stories',
-  'students',
-]);
+const VALID_DEFAULT_SECTIONS = new Set<DefaultAppSection>(APP_NAV_TABS);
+
+/**
+ * Safely normalizes any stored, URL, or notification section identifier into
+ * one of the 3 active YFactory tabs (`image`, `chat` [Agent], `stories`).
+ * Stale values like `"students"`, `"driftgrav"`, `"code"`, or `"video"` fall
+ * back gracefully to `fallback` (default `"chat"` / Agent) so returning users
+ * never hit a blank screen or crash.
+ */
+export function normalizeAppSection(
+  raw: unknown,
+  fallback: DefaultAppSection = 'chat',
+): DefaultAppSection {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().toLowerCase();
+  if (cleaned === 'agent') return 'chat';
+  if (VALID_DEFAULT_SECTIONS.has(cleaned as DefaultAppSection)) {
+    return cleaned as DefaultAppSection;
+  }
+  return fallback;
+}
 
 /* ==================== THEME ==================== */
 
@@ -146,17 +163,15 @@ export function readDefaultAppSection(): DefaultAppSection {
   if (typeof window === 'undefined') return 'chat';
   try {
     const saved = window.localStorage.getItem(DEFAULT_SECTION_KEY);
-    if (saved && VALID_DEFAULT_SECTIONS.has(saved as DefaultAppSection)) {
-      return saved as DefaultAppSection;
-    }
+    return normalizeAppSection(saved, 'chat');
   } catch {
-    // Fallback to chat.
+    // Fallback to chat (Agent).
   }
   return 'chat';
 }
 
 export function writeDefaultAppSection(section: DefaultAppSection): void {
-  const safeSection = VALID_DEFAULT_SECTIONS.has(section) ? section : 'chat';
+  const safeSection = normalizeAppSection(section, 'chat');
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(DEFAULT_SECTION_KEY, safeSection);

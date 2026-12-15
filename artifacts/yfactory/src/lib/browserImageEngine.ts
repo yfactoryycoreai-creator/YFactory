@@ -1,15 +1,20 @@
 import {
   clearBrowserKeyFailure,
+  listAllBrowserVaultKeysWithSecrets,
   listDecryptedBrowserProviderKeys,
   recordBrowserKeyFailure,
+  type BrowserDecryptedKey,
 } from "@/lib/e2eeBrowserVault";
 import { loadChatModels, sendChatCompletion } from "@/lib/chatApi";
 import {
   buildCloudflareEndpoints,
+  DIRECT_PROVIDER_ROUTES,
+  isProviderCorsBlocked,
   parseCloudflareCredential,
   stripTrailingClientV4ForRelay,
   type ParsedCloudflareCredential,
 } from "@/lib/directAiTransport";
+import { parseImageModelSelection } from "@/lib/imageStudio/imageProviderModels";
 
 export type BrowserImageAspectRatio = "16:9" | "9:16" | "1:1" | "3:4";
 
@@ -358,12 +363,33 @@ async function parseJsonImageResponse(
   throw new BrowserImageEngineError("Provider returned no usable image.", "timeout");
 }
 
+function mapImageHttpFailureCode(status: number): BrowserImageFailureCode {
+  if (status === 401 || status === 403) return "auth_failed";
+  if (status === 429) return "rate_limited";
+  if (status === 400) return "bad_prompt";
+  return "timeout";
+}
+
+function parseDataUrlParts(
+  dataUrl: string,
+): { mimeType: string; base64: string } | null {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  return { mimeType: match[1]!, base64: match[2]! };
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const resp = await fetch(dataUrl);
+  return resp.blob();
+}
+
 async function requestAgnesDirect(
   apiKey: string,
   prompt: string,
   aspectRatio: BrowserImageAspectRatio,
   customBaseUrl?: string | null,
   signal?: AbortSignal,
+  modelId = "agnes-image-2.5-flash",
 ): Promise<BrowserGeneratedImageAsset> {
   const base = (customBaseUrl?.trim() || "https://apihub.agnes-ai.com/v1").replace(/\/+$/, "");
   const { controller, cleanup } = createTimedSignal(40_000, signal);
@@ -375,7 +401,7 @@ async function requestAgnesDirect(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "agnes-image-2.5-flash",
+        model: modelId || "agnes-image-2.5-flash",
         prompt,
         n: 1,
         size: "1K",
@@ -385,15 +411,10 @@ async function requestAgnesDirect(
       signal: controller.signal,
     });
     if (!resp.ok) {
-      const code: BrowserImageFailureCode =
-        resp.status === 401 || resp.status === 403
-          ? "auth_failed"
-          : resp.status === 429
-            ? "rate_limited"
-            : resp.status === 400
-              ? "bad_prompt"
-              : "timeout";
-      throw new BrowserImageEngineError(`Agnes AI returned HTTP ${resp.status}.`, code);
+      throw new BrowserImageEngineError(
+        `Agnes AI returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
     }
     return parseJsonImageResponse(resp, "agnes", controller.signal);
   } finally {
@@ -407,10 +428,18 @@ async function requestOpenAiImageDirect(
   aspectRatio: BrowserImageAspectRatio,
   customBaseUrl?: string | null,
   signal?: AbortSignal,
+  modelId = "gpt-image-1",
 ): Promise<BrowserGeneratedImageAsset> {
   const base = (customBaseUrl?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
-  const size =
-    aspectRatio === "16:9"
+  const cleanModel = modelId || "gpt-image-1";
+  const isDalle3 = cleanModel.toLowerCase().includes("dall-e-3");
+  const size = isDalle3
+    ? aspectRatio === "16:9"
+      ? "1792x1024"
+      : aspectRatio === "9:16" || aspectRatio === "3:4"
+        ? "1024x1792"
+        : "1024x1024"
+    : aspectRatio === "16:9"
       ? "1536x1024"
       : aspectRatio === "9:16" || aspectRatio === "3:4"
         ? "1024x1536"
@@ -424,7 +453,7 @@ async function requestOpenAiImageDirect(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "gpt-image-1",
+        model: cleanModel,
         prompt,
         n: 1,
         size,
@@ -432,17 +461,236 @@ async function requestOpenAiImageDirect(
       signal: controller.signal,
     });
     if (!resp.ok) {
-      const code: BrowserImageFailureCode =
-        resp.status === 401 || resp.status === 403
-          ? "auth_failed"
-          : resp.status === 429
-            ? "rate_limited"
-            : resp.status === 400
-              ? "bad_prompt"
-              : "timeout";
-      throw new BrowserImageEngineError(`OpenAI Image returned HTTP ${resp.status}.`, code);
+      throw new BrowserImageEngineError(
+        `OpenAI Image returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
     }
     return parseJsonImageResponse(resp, "openai", controller.signal);
+  } finally {
+    cleanup();
+  }
+}
+
+async function requestGeminiImageDirect(
+  providerId: string,
+  apiKey: string,
+  prompt: string,
+  aspectRatio: BrowserImageAspectRatio,
+  modelId: string,
+  customBaseUrl?: string | null,
+  referenceImageDataUrl?: string,
+  signal?: AbortSignal,
+): Promise<BrowserGeneratedImageAsset> {
+  const base = (
+    customBaseUrl?.trim() || "https://generativelanguage.googleapis.com/v1beta"
+  ).replace(/\/+$/, "");
+  const cleanModel = (modelId || "gemini-2.5-flash-image").replace(/^models\//i, "");
+  const { controller, cleanup } = createTimedSignal(50_000, signal);
+
+  try {
+    if (/^imagen-/i.test(cleanModel) && !referenceImageDataUrl) {
+      const resp = await fetch(
+        `${base}/models/${encodeURIComponent(cleanModel)}:predict`,
+        {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": apiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            instances: [{ prompt }],
+            parameters: {
+              sampleCount: 1,
+              aspectRatio,
+            },
+          }),
+          signal: controller.signal,
+        },
+      );
+      if (!resp.ok) {
+        throw new BrowserImageEngineError(
+          `Gemini Imagen returned HTTP ${resp.status}.`,
+          mapImageHttpFailureCode(resp.status),
+        );
+      }
+      const payload = (await resp.json().catch(() => null)) as {
+        predictions?: Array<{
+          bytesBase64Encoded?: string;
+          mimeType?: string;
+        }>;
+      } | null;
+      const pred = payload?.predictions?.[0];
+      if (!pred?.bytesBase64Encoded) {
+        throw new BrowserImageEngineError("Gemini Imagen returned no image data.", "timeout");
+      }
+      const mimeType = pred.mimeType || "image/png";
+      return {
+        dataUrl: `data:${mimeType};base64,${pred.bytesBase64Encoded}`,
+        mimeType,
+        provider: providerId,
+        sizeBytes: Math.round((pred.bytesBase64Encoded.length * 3) / 4),
+      };
+    }
+
+    const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+    if (referenceImageDataUrl) {
+      const parsed = parseDataUrlParts(referenceImageDataUrl);
+      if (parsed) {
+        parts.unshift({
+          inlineData: {
+            mimeType: parsed.mimeType,
+            data: parsed.base64,
+          },
+        });
+      }
+    }
+
+    const resp = await fetch(
+      `${base}/models/${encodeURIComponent(cleanModel)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            responseModalities: ["TEXT", "IMAGE"],
+          },
+        }),
+        signal: controller.signal,
+      },
+    );
+    if (!resp.ok) {
+      throw new BrowserImageEngineError(
+        `Gemini Image returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
+    }
+
+    const payload = (await resp.json().catch(() => null)) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            inlineData?: { mimeType?: string; data?: string };
+            inline_data?: { mime_type?: string; data?: string };
+          }>;
+        };
+      }>;
+    } | null;
+    const responseParts = payload?.candidates?.[0]?.content?.parts ?? [];
+    for (const part of responseParts) {
+      const inline = part.inlineData ?? part.inline_data;
+      const data = inline?.data;
+      if (data) {
+        const mimeType =
+          (part.inlineData?.mimeType ?? part.inline_data?.mime_type) || "image/png";
+        return {
+          dataUrl: `data:${mimeType};base64,${data}`,
+          mimeType,
+          provider: providerId,
+          sizeBytes: Math.round((data.length * 3) / 4),
+        };
+      }
+    }
+    throw new BrowserImageEngineError("Gemini returned no image output.", "timeout");
+  } finally {
+    cleanup();
+  }
+}
+
+async function requestOpenRouterImageDirect(
+  apiKey: string,
+  prompt: string,
+  modelId: string,
+  customBaseUrl?: string | null,
+  signal?: AbortSignal,
+): Promise<BrowserGeneratedImageAsset> {
+  const base = (customBaseUrl?.trim() || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+  const { controller, cleanup } = createTimedSignal(50_000, signal);
+  try {
+    const resp = await fetch(`${base}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: modelId,
+        messages: [{ role: "user", content: prompt }],
+        modalities: ["image", "text"],
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new BrowserImageEngineError(
+        `OpenRouter Image returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
+    }
+    const payload = (await resp.json().catch(() => null)) as {
+      choices?: Array<{
+        message?: {
+          images?: Array<{ image_url?: { url?: string }; url?: string }>;
+        };
+      }>;
+    } | null;
+    const firstImg = payload?.choices?.[0]?.message?.images?.[0];
+    const imageUrl = firstImg?.image_url?.url || firstImg?.url || "";
+    if (imageUrl.startsWith("data:image/")) {
+      const mime = parseDataUrlParts(imageUrl)?.mimeType || "image/png";
+      return {
+        dataUrl: imageUrl,
+        mimeType: mime,
+        provider: "openrouter",
+        sizeBytes: Math.round((imageUrl.length * 3) / 4),
+      };
+    }
+    if (imageUrl.startsWith("https://")) {
+      return fetchImageUrlAsAsset(imageUrl, "openrouter", controller.signal);
+    }
+    throw new BrowserImageEngineError("OpenRouter returned no usable image.", "timeout");
+  } finally {
+    cleanup();
+  }
+}
+
+async function requestOpenAiCompatibleImageDirect(
+  providerId: string,
+  apiKey: string,
+  prompt: string,
+  modelId: string,
+  baseUrl: string,
+  aspectRatio: BrowserImageAspectRatio,
+  signal?: AbortSignal,
+): Promise<BrowserGeneratedImageAsset> {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  const { width, height } = POLLINATIONS_SIZES[aspectRatio];
+  const { controller, cleanup } = createTimedSignal(45_000, signal);
+  try {
+    const resp = await fetch(`${base}/images/generations`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: modelId,
+        prompt,
+        n: 1,
+        size: `${width}x${height}`,
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new BrowserImageEngineError(
+        `${providerId} returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
+    }
+    return parseJsonImageResponse(resp, providerId, controller.signal);
   } finally {
     cleanup();
   }
@@ -453,6 +701,7 @@ async function requestGlmRelayDirect(
   prompt: string,
   customBaseUrl: string,
   signal?: AbortSignal,
+  modelId = "glm-image",
 ): Promise<BrowserGeneratedImageAsset> {
   const base = customBaseUrl.trim().replace(/\/+$/, "");
   const { controller, cleanup } = createTimedSignal(40_000, signal);
@@ -464,7 +713,7 @@ async function requestGlmRelayDirect(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "glm-image",
+        model: modelId || "glm-image",
         prompt,
         n: 1,
         size: "1280x1280",
@@ -472,13 +721,10 @@ async function requestGlmRelayDirect(
       signal: controller.signal,
     });
     if (!resp.ok) {
-      const code: BrowserImageFailureCode =
-        resp.status === 401 || resp.status === 403
-          ? "auth_failed"
-          : resp.status === 429
-            ? "rate_limited"
-            : "timeout";
-      throw new BrowserImageEngineError(`GLM returned HTTP ${resp.status}.`, code);
+      throw new BrowserImageEngineError(
+        `GLM returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
     }
     return parseJsonImageResponse(resp, "glm", controller.signal);
   } finally {
@@ -515,13 +761,10 @@ async function requestCloudflareRelayDirect(
       }
     }
     if (!resp.ok) {
-      const code: BrowserImageFailureCode =
-        resp.status === 401 || resp.status === 403
-          ? "auth_failed"
-          : resp.status === 429
-            ? "rate_limited"
-            : "timeout";
-      throw new BrowserImageEngineError(`Cloudflare AI returned HTTP ${resp.status}.`, code);
+      throw new BrowserImageEngineError(
+        `Cloudflare AI returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
     }
     return parseJsonImageResponse(resp, "cloudflare", controller.signal);
   } finally {
@@ -565,6 +808,182 @@ async function requestPollinationsDirect(
   }
 }
 
+function wrapKeyAttempt(
+  keyId: string,
+  fn: () => Promise<BrowserGeneratedImageAsset>,
+): () => Promise<BrowserGeneratedImageAsset> {
+  return async () => {
+    try {
+      const res = await fn();
+      void clearBrowserKeyFailure(keyId);
+      return res;
+    } catch (err) {
+      if (err instanceof BrowserImageEngineError) {
+        if (err.code === "auth_failed") void recordBrowserKeyFailure(keyId, 401);
+        else if (err.code === "rate_limited") void recordBrowserKeyFailure(keyId, 429);
+      }
+      throw err;
+    }
+  };
+}
+
+function buildCreateAttemptForKey(
+  key: BrowserDecryptedKey,
+  fullPrompt: string,
+  aspectRatio: BrowserImageAspectRatio,
+  selectedModelId?: string,
+  signal?: AbortSignal,
+): { provider: string; keyId: string; run: () => Promise<BrowserGeneratedImageAsset> } | null {
+  const providerId = key.provider.trim().toLowerCase();
+  const hasCustomBase = Boolean(key.customBaseUrl && key.customBaseUrl.trim());
+  if (isProviderCorsBlocked(providerId) && !hasCustomBase) return null;
+
+  if (providerId === "agnes") {
+    return {
+      provider: "agnes",
+      keyId: key.id,
+      run: wrapKeyAttempt(key.id, () =>
+        requestAgnesDirect(
+          key.value,
+          fullPrompt,
+          aspectRatio,
+          key.customBaseUrl,
+          signal,
+          selectedModelId || "agnes-image-2.5-flash",
+        ),
+      ),
+    };
+  }
+
+  if (providerId === "openai") {
+    return {
+      provider: "openai",
+      keyId: key.id,
+      run: wrapKeyAttempt(key.id, () =>
+        requestOpenAiImageDirect(
+          key.value,
+          fullPrompt,
+          aspectRatio,
+          key.customBaseUrl,
+          signal,
+          selectedModelId || "gpt-image-1",
+        ),
+      ),
+    };
+  }
+
+  if (providerId === "gemini" || providerId === "google") {
+    return {
+      provider: providerId,
+      keyId: key.id,
+      run: wrapKeyAttempt(key.id, () =>
+        requestGeminiImageDirect(
+          providerId,
+          key.value,
+          fullPrompt,
+          aspectRatio,
+          selectedModelId || "gemini-2.5-flash-image",
+          key.customBaseUrl,
+          undefined,
+          signal,
+        ),
+      ),
+    };
+  }
+
+  if (providerId === "cloudflare" && hasCustomBase) {
+    const parsed = parseCloudflareCredentialBrowser(key.value);
+    if (!parsed) return null;
+    return {
+      provider: "cloudflare",
+      keyId: key.id,
+      run: wrapKeyAttempt(key.id, () =>
+        requestCloudflareRelayDirect(parsed, fullPrompt, key.customBaseUrl!, signal),
+      ),
+    };
+  }
+
+  if (
+    (providerId === "z-ai" || providerId === "zhipu-ai" || providerId === "glm") &&
+    hasCustomBase
+  ) {
+    return {
+      provider: providerId,
+      keyId: key.id,
+      run: wrapKeyAttempt(key.id, () =>
+        requestGlmRelayDirect(
+          key.value,
+          fullPrompt,
+          key.customBaseUrl!,
+          signal,
+          selectedModelId || "glm-image",
+        ),
+      ),
+    };
+  }
+
+  if (providerId === "openrouter" && selectedModelId) {
+    return {
+      provider: "openrouter",
+      keyId: key.id,
+      run: wrapKeyAttempt(key.id, () =>
+        requestOpenRouterImageDirect(
+          key.value,
+          fullPrompt,
+          selectedModelId,
+          key.customBaseUrl,
+          signal,
+        ),
+      ),
+    };
+  }
+
+  const route = DIRECT_PROVIDER_ROUTES[providerId];
+  const baseUrl = key.customBaseUrl?.trim() || route?.baseUrl;
+  const fallbackModel =
+    selectedModelId ||
+    key.models[0] ||
+    (providerId === "xai"
+      ? "grok-2-image"
+      : providerId === "together-ai"
+        ? "black-forest-labs/FLUX.1-schnell"
+        : "");
+  if (baseUrl && fallbackModel) {
+    return {
+      provider: providerId,
+      keyId: key.id,
+      run: wrapKeyAttempt(key.id, () =>
+        requestOpenAiCompatibleImageDirect(
+          providerId,
+          key.value,
+          fullPrompt,
+          fallbackModel,
+          baseUrl,
+          aspectRatio,
+          signal,
+        ),
+      ),
+    };
+  }
+
+  return null;
+}
+
+async function loadUsableDecryptedVaultKeys(): Promise<BrowserDecryptedKey[]> {
+  try {
+    const allKeys = await listAllBrowserVaultKeysWithSecrets();
+    return allKeys.filter(
+      (k): k is BrowserDecryptedKey =>
+        k.enabled !== false &&
+        k.status !== "failing" &&
+        typeof k.value === "string" &&
+        k.value.trim().length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
 export async function generateImageDirectBrowser(
   prompt: string,
   options: {
@@ -582,115 +1001,72 @@ export async function generateImageDirectBrowser(
     ? cleanPrompt
     : `${cleanPrompt} ${SINGLE_IMAGE_RESTRICTION}`;
 
-  const [agnesKeys, openaiKeys, cfKeys, glmKeys] = await Promise.all([
-    listDecryptedBrowserProviderKeys(["agnes"]),
-    listDecryptedBrowserProviderKeys(["openai"]),
-    listDecryptedBrowserProviderKeys(["cloudflare"]),
-    listDecryptedBrowserProviderKeys(["z-ai", "zhipu-ai", "glm"]),
-  ]);
+  const parsedSelection = parseImageModelSelection(options.preferredProvider);
+  const usableKeys = await loadUsableDecryptedVaultKeys();
 
-  const attempts: Array<{ provider: string; run: () => Promise<BrowserGeneratedImageAsset> }> = [];
+  const attempts: Array<{
+    provider: string;
+    keyId?: string;
+    run: () => Promise<BrowserGeneratedImageAsset>;
+  }> = [];
 
-  for (const key of agnesKeys) {
-    attempts.push({
-      provider: "agnes",
-      run: async () => {
-        try {
-          const res = await requestAgnesDirect(
-            key.value,
-            fullPrompt,
-            aspectRatio,
-            key.customBaseUrl,
-            options.signal,
-          );
-          void clearBrowserKeyFailure(key.id);
-          return res;
-        } catch (err) {
-          if (err instanceof BrowserImageEngineError) {
-            if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
-            else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
-          }
-          throw err;
+  if (!parsedSelection.isAuto && parsedSelection.providerId !== "pollinations") {
+    // Prioritize exact Provider Center selected (providerId, keyId, modelId)
+    const matchingKeys = usableKeys
+      .filter((k) => k.provider.trim().toLowerCase() === parsedSelection.providerId)
+      .sort((a, b) => {
+        if (parsedSelection.keyId) {
+          if (a.id === parsedSelection.keyId && b.id !== parsedSelection.keyId) return -1;
+          if (b.id === parsedSelection.keyId && a.id !== parsedSelection.keyId) return 1;
         }
-      },
-    });
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        return a.createdAt - b.createdAt;
+      });
+
+    for (const key of matchingKeys) {
+      const attempt = buildCreateAttemptForKey(
+        key,
+        fullPrompt,
+        aspectRatio,
+        parsedSelection.modelId,
+        options.signal,
+      );
+      if (attempt) attempts.push(attempt);
+    }
   }
 
-  for (const key of openaiKeys) {
-    attempts.push({
-      provider: "openai",
-      run: async () => {
-        try {
-          const res = await requestOpenAiImageDirect(
-            key.value,
-            fullPrompt,
-            aspectRatio,
-            key.customBaseUrl,
-            options.signal,
-          );
-          void clearBrowserKeyFailure(key.id);
-          return res;
-        } catch (err) {
-          if (err instanceof BrowserImageEngineError) {
-            if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
-            else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
-          }
-          throw err;
-        }
-      },
-    });
+  // Standard ordered fallback pool (Agnes -> OpenAI -> Gemini/Google -> Cloudflare/GLM relays -> Pollinations)
+  const usedKeyIds = new Set(attempts.map((a) => a.keyId).filter(Boolean));
+  const autoOrder = ["agnes", "openai", "gemini", "google", "cloudflare", "z-ai", "zhipu-ai", "glm"];
+  for (const prov of autoOrder) {
+    const keysForProv = usableKeys.filter(
+      (k) => k.provider.trim().toLowerCase() === prov && !usedKeyIds.has(k.id),
+    );
+    for (const key of keysForProv) {
+      const attempt = buildCreateAttemptForKey(
+        key,
+        fullPrompt,
+        aspectRatio,
+        undefined,
+        options.signal,
+      );
+      if (attempt) {
+        attempts.push(attempt);
+        usedKeyIds.add(key.id);
+      }
+    }
   }
 
-  // CORS-blocked providers (Cloudflare / GLM): only used if user configured their own customBaseUrl relay
-  for (const key of cfKeys) {
-    if (!key.customBaseUrl) continue;
-    const parsed = parseCloudflareCredentialBrowser(key.value);
-    if (!parsed) continue;
-    attempts.push({
-      provider: "cloudflare",
-      run: async () => {
-        try {
-          const res = await requestCloudflareRelayDirect(
-            parsed,
-            fullPrompt,
-            key.customBaseUrl!,
-            options.signal,
-          );
-          void clearBrowserKeyFailure(key.id);
-          return res;
-        } catch (err) {
-          if (err instanceof BrowserImageEngineError) {
-            if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
-            else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
-          }
-          throw err;
-        }
-      },
-    });
-  }
-
-  for (const key of glmKeys) {
-    if (!key.customBaseUrl) continue;
-    attempts.push({
-      provider: "glm",
-      run: () =>
-        requestGlmRelayDirect(key.value, fullPrompt, key.customBaseUrl!, options.signal),
-    });
-  }
-
-  // Always include Pollinations free browser-direct fallback at the end
-  attempts.push({
+  // Always include Pollinations free browser-direct fallback
+  const pollinationsAttempt = {
     provider: "pollinations",
     run: () => requestPollinationsDirect(fullPrompt, aspectRatio, options.signal),
-  });
+  };
 
-  const preferred = options.preferredProvider?.trim().toLowerCase();
-  const orderedAttempts = preferred
-    ? [
-        ...attempts.filter((a) => a.provider === preferred),
-        ...attempts.filter((a) => a.provider !== preferred),
-      ]
-    : attempts;
+  const orderedAttempts =
+    !parsedSelection.isAuto && parsedSelection.providerId === "pollinations"
+      ? [pollinationsAttempt, ...attempts]
+      : [...attempts, pollinationsAttempt];
 
   let lastError: BrowserImageEngineError | null = null;
   for (const { run: runAttempt } of orderedAttempts) {
@@ -719,30 +1095,57 @@ export async function generateImageDirectBrowser(
   throw (
     lastError ??
     new BrowserImageEngineError(
-      "All image providers failed. Add an Agnes AI or OpenAI key in Provider Center.",
+      "All image providers failed. Add an image provider key in Provider Center.",
       "missing_key",
     )
   );
 }
 
-export async function editImageWithReferenceDirect(
+async function requestOpenAiImageEditDirect(
+  apiKey: string,
   prompt: string,
   referenceImageDataUrl: string,
+  modelId = "gpt-image-1",
+  customBaseUrl?: string | null,
   signal?: AbortSignal,
-): Promise<{ imageData: string; provider: string }> {
-  const cleanPrompt = prompt.trim();
-  if (!cleanPrompt) {
-    throw new BrowserImageEngineError("Describe how you want to edit the image.", "bad_prompt");
-  }
+): Promise<BrowserGeneratedImageAsset> {
+  const base = (customBaseUrl?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
+  const imageBlob = await dataUrlToBlob(referenceImageDataUrl);
+  const form = new FormData();
+  form.append("model", modelId || "gpt-image-1");
+  form.append("prompt", prompt);
+  form.append("image", imageBlob, "reference.jpg");
 
-  const agnesKeys = await listDecryptedBrowserProviderKeys(["agnes"]);
-  if (agnesKeys.length === 0) {
-    throw new BrowserImageEngineError(
-      "Add an Agnes AI key in Provider Center to use Reference Image Edit.",
-      "missing_key",
-    );
+  const { controller, cleanup } = createTimedSignal(60_000, signal);
+  try {
+    const resp = await fetch(`${base}/images/edits`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: form,
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new BrowserImageEngineError(
+        `OpenAI Image Edit returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
+    }
+    return parseJsonImageResponse(resp, "openai", controller.signal);
+  } finally {
+    cleanup();
   }
+}
 
+async function requestAgnesImageEditDirect(
+  apiKey: string,
+  prompt: string,
+  referenceImageDataUrl: string,
+  modelId = "agnes-image-2.0-flash",
+  customBaseUrl?: string | null,
+  signal?: AbortSignal,
+): Promise<BrowserGeneratedImageAsset> {
   // Upload temporary reference image directly to Cloudinary if configured so Agnes receives an HTTPS URL
   let referenceUrl = referenceImageDataUrl;
   if (!referenceUrl.startsWith("https://")) {
@@ -757,48 +1160,168 @@ export async function editImageWithReferenceDirect(
     }
   }
 
-  let lastErr: BrowserImageEngineError | null = null;
-  for (const key of agnesKeys) {
-    const base = (key.customBaseUrl?.trim() || "https://apihub.agnes-ai.com/v1").replace(
-      /\/+$/,
-      "",
-    );
-    const { controller, cleanup } = createTimedSignal(60_000, signal);
-    try {
-      const resp = await fetch(`${base}/images/generations`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${key.value}`,
-          "Content-Type": "application/json",
+  const base = (customBaseUrl?.trim() || "https://apihub.agnes-ai.com/v1").replace(/\/+$/, "");
+  const { controller, cleanup } = createTimedSignal(60_000, signal);
+  try {
+    const resp = await fetch(`${base}/images/generations`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: modelId || "agnes-image-2.0-flash",
+        prompt,
+        size: "1024x1024",
+        extra_body: {
+          image: [referenceUrl],
+          response_format: "b64_json",
         },
-        body: JSON.stringify({
-          model: "agnes-image-2.0-flash",
-          prompt: cleanPrompt,
-          size: "1024x1024",
-          extra_body: {
-            image: [referenceUrl],
-            response_format: "b64_json",
-          },
-        }),
-        signal: controller.signal,
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new BrowserImageEngineError(
+        `Agnes edit returned HTTP ${resp.status}.`,
+        mapImageHttpFailureCode(resp.status),
+      );
+    }
+    return parseJsonImageResponse(resp, "agnes", controller.signal);
+  } finally {
+    cleanup();
+  }
+}
+
+export async function editImageWithReferenceDirect(
+  prompt: string,
+  referenceImageDataUrl: string,
+  signal?: AbortSignal,
+  options?: { preferredProvider?: string },
+): Promise<{ imageData: string; provider: string }> {
+  const cleanPrompt = prompt.trim();
+  if (!cleanPrompt) {
+    throw new BrowserImageEngineError("Describe how you want to edit the image.", "bad_prompt");
+  }
+
+  const parsedSelection = parseImageModelSelection(options?.preferredProvider);
+  const usableKeys = await loadUsableDecryptedVaultKeys();
+
+  const editAttempts: Array<{
+    provider: string;
+    keyId: string;
+    run: () => Promise<BrowserGeneratedImageAsset>;
+  }> = [];
+
+  const pushEditAttempt = (key: BrowserDecryptedKey, selectedModelId?: string) => {
+    const providerId = key.provider.trim().toLowerCase();
+    if (providerId === "agnes") {
+      editAttempts.push({
+        provider: "agnes",
+        keyId: key.id,
+        run: wrapKeyAttempt(key.id, () =>
+          requestAgnesImageEditDirect(
+            key.value,
+            cleanPrompt,
+            referenceImageDataUrl,
+            selectedModelId || "agnes-image-2.0-flash",
+            key.customBaseUrl,
+            signal,
+          ),
+        ),
       });
-      if (!resp.ok) {
-        const code: BrowserImageFailureCode =
-          resp.status === 401 || resp.status === 403
-            ? "auth_failed"
-            : resp.status === 429
-              ? "rate_limited"
-              : resp.status === 400
-                ? "bad_prompt"
-                : "timeout";
-        if (code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
-        else if (code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
-        lastErr = new BrowserImageEngineError(`Agnes edit returned HTTP ${resp.status}.`, code);
-        continue;
-      }
-      const asset = await parseJsonImageResponse(resp, "agnes", controller.signal);
-      void clearBrowserKeyFailure(key.id);
-      return { imageData: asset.dataUrl, provider: "agnes" };
+    } else if (providerId === "openai") {
+      editAttempts.push({
+        provider: "openai",
+        keyId: key.id,
+        run: wrapKeyAttempt(key.id, () =>
+          requestOpenAiImageEditDirect(
+            key.value,
+            cleanPrompt,
+            referenceImageDataUrl,
+            selectedModelId || "gpt-image-1",
+            key.customBaseUrl,
+            signal,
+          ),
+        ),
+      });
+    } else if (providerId === "gemini" || providerId === "google") {
+      editAttempts.push({
+        provider: providerId,
+        keyId: key.id,
+        run: wrapKeyAttempt(key.id, () =>
+          requestGeminiImageDirect(
+            providerId,
+            key.value,
+            cleanPrompt,
+            "1:1",
+            selectedModelId || "gemini-2.5-flash-image",
+            key.customBaseUrl,
+            referenceImageDataUrl,
+            signal,
+          ),
+        ),
+      });
+    } else if (key.customBaseUrl) {
+      editAttempts.push({
+        provider: providerId,
+        keyId: key.id,
+        run: wrapKeyAttempt(key.id, () =>
+          requestOpenAiImageEditDirect(
+            key.value,
+            cleanPrompt,
+            referenceImageDataUrl,
+            selectedModelId || key.models[0] || "gpt-image-1",
+            key.customBaseUrl,
+            signal,
+          ),
+        ),
+      });
+    }
+  };
+
+  const usedKeyIds = new Set<string>();
+  if (!parsedSelection.isAuto) {
+    const matching = usableKeys
+      .filter((k) => k.provider.trim().toLowerCase() === parsedSelection.providerId)
+      .sort((a, b) => {
+        if (parsedSelection.keyId) {
+          if (a.id === parsedSelection.keyId && b.id !== parsedSelection.keyId) return -1;
+          if (b.id === parsedSelection.keyId && a.id !== parsedSelection.keyId) return 1;
+        }
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        return a.createdAt - b.createdAt;
+      });
+    for (const key of matching) {
+      pushEditAttempt(key, parsedSelection.modelId);
+      usedKeyIds.add(key.id);
+    }
+  }
+
+  for (const prov of ["agnes", "openai", "gemini", "google"]) {
+    const keysForProv = usableKeys.filter(
+      (k) => k.provider.trim().toLowerCase() === prov && !usedKeyIds.has(k.id),
+    );
+    for (const key of keysForProv) {
+      pushEditAttempt(key);
+      usedKeyIds.add(key.id);
+    }
+  }
+
+  if (editAttempts.length === 0) {
+    throw new BrowserImageEngineError(
+      "Add an Agnes AI, OpenAI, or Gemini key in Provider Center to use Reference Image Edit.",
+      "missing_key",
+    );
+  }
+
+  let lastErr: BrowserImageEngineError | null = null;
+  for (const attempt of editAttempts) {
+    if (signal?.aborted) {
+      throw new BrowserImageEngineError("Edit cancelled.", "timeout");
+    }
+    try {
+      const asset = await attempt.run();
+      return { imageData: asset.dataUrl, provider: asset.provider };
     } catch (err) {
       if (signal?.aborted) {
         throw new BrowserImageEngineError("Edit cancelled.", "timeout");
@@ -807,8 +1330,6 @@ export async function editImageWithReferenceDirect(
         err instanceof BrowserImageEngineError
           ? err
           : new BrowserImageEngineError("Image editing request failed.", "network_error");
-    } finally {
-      cleanup();
     }
   }
 

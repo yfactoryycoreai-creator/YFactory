@@ -13,21 +13,13 @@ import {
   BellOff,
   BookMarked,
   BookOpen,
-  Camera,
-  Code2,
-  Download,
   Clapperboard,
-  GraduationCap,
   Globe2,
   Image as ImageIcon,
-  ImagePlus,
-  LoaderCircle,
   LogOut,
   MessageCircle,
-  Save,
   Settings,
   Sparkles,
-  Trash2,
   UserRound,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -45,7 +37,6 @@ import NotFound from '@/pages/not-found';
 import ChatScreen from '@/components/chat-screen';
 import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
 import { openYFactoryExportSheet } from '@/lib/yfactoryExportBus';
-import { StudentsSectionHub } from '@/components/section-hubs';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
 import ConnectorsHubModal from '@/components/connectors-hub-modal';
@@ -75,6 +66,7 @@ import {
   PROFILE_NAME_CHANGE_EVENT,
   hasCompletedDisplayNamePrompt,
   markDisplayNamePromptCompleted,
+  normalizeAppSection,
   readDefaultAppSection,
   readSavedDisplayName,
   sanitizeDisplayName,
@@ -138,9 +130,7 @@ import {
 
 const queryClient = new QueryClient();
 
-const DRIFTGRAV_URL = 'https://driftgrav.pages.dev';
-
-type AppSection = 'image' | 'chat' | 'stories' | 'students';
+type AppSection = DefaultAppSection;
 
 const StoryFactory = lazy(() => import('@/components/story-factory'));
 const BookPublisher = lazy(() => import('@/components/book-publisher'));
@@ -294,9 +284,9 @@ function Home() {
     setNotifState(getNotificationUiState());
     if (!('serviceWorker' in navigator)) return;
     const onSwMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; section?: AppSection } | null;
+      const data = event.data as { type?: string; section?: string } | null;
       if (data?.type === 'yfactory:navigate' && data.section) {
-        setActiveSection(data.section);
+        setActiveSection(normalizeAppSection(data.section));
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
@@ -872,10 +862,11 @@ function Home() {
         await user.getIdToken(),
         effectiveEditPrompt,
         referenceImage,
+        { preferredProvider: generatorSettings.modelId },
       );
       const saved = await saveStudioImage({
         prompt: promptToEdit,
-        modelId: edited.provider || 'agnes',
+        modelId: edited.provider || generatorSettings.modelId || 'auto',
         aspectRatio: '1:1',
         mode: 'edit',
         source: 'studio',
@@ -1119,7 +1110,7 @@ function Home() {
 
       <main className="main">
         <nav
-          className="tabs tabs-six"
+          className="tabs tabs-three"
           role="tablist"
           aria-label={t('labels.tabs')}
           data-testid="media-tabs"
@@ -1160,28 +1151,6 @@ function Home() {
             <BookOpen size={19} />
             <span>{t('tabs.stories')}</span>
           </button>
-          <a
-            href={DRIFTGRAV_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="tab tab-driftgrav-link"
-            data-testid="link-driftgrav"
-          >
-            <Code2 size={19} aria-hidden="true" />
-            <span>Driftgrav</span>
-          </a>
-          <button
-            ref={(el) => { tabButtonRefs.current.students = el; }}
-            type="button"
-            role="tab"
-            aria-selected={activeSection === 'students'}
-            className={`tab${activeSection === 'students' ? ' active' : ''}`}
-            onClick={() => selectSection('students')}
-            data-testid="tab-students"
-          >
-            <GraduationCap size={20} />
-            <span>{locale.startsWith('ar') ? 'الطلاب' : 'Students'}</span>
-          </button>
         </nav>
 
         {chatOpen && (
@@ -1202,10 +1171,6 @@ function Home() {
             onExecuteStoryAgent={executeChatStoryAgent}
             onOpenImagePage={openImageWorkspaceFromChat}
             onOpenStoryPage={openStoryWorkspaceFromChat}
-            onOpenCodePage={() => {
-              window.open(DRIFTGRAV_URL, '_blank', 'noopener,noreferrer');
-            }}
-            onOpenStudentsPage={() => selectSection('students')}
             onOpenProviderCenter={(providerId) => openProviderCenterFromHub(providerId)}
             onOpenConnectors={() => setConnectorsOpen(true)}
           />
@@ -1280,17 +1245,6 @@ function Home() {
           </ErrorBoundary>
         )}
 
-        {activeSection === 'students' && (
-          <ErrorBoundary FallbackComponent={MediaTabFallback}>
-            <StudentsSectionHub
-              locale={locale}
-              getIdToken={getUserIdToken}
-              onOpenProviderCenter={openProviderCenterFromHub}
-              onOpenChat={() => selectSection('chat')}
-              />
-          </ErrorBoundary>
-        )}
-
         {activeSection === 'image' && (
           <ErrorBoundary FallbackComponent={MediaTabFallback}>
             <ImageStudioPanel
@@ -1350,9 +1304,6 @@ function Home() {
         locale={locale}
         getIdToken={user ? getUserIdToken : undefined}
         onClose={() => setConnectorsOpen(false)}
-        onOpenCodeTab={() => {
-          window.open(DRIFTGRAV_URL, '_blank', 'noopener,noreferrer');
-        }}
       />
       {namePromptOpen && (
         <div

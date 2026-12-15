@@ -125,9 +125,15 @@ export async function editImageFromReference(
   _idToken: string,
   prompt: string,
   referenceImage: string,
+  options?: { preferredProvider?: string },
 ): Promise<EditedImage> {
   try {
-    return await editImageWithReferenceDirect(prompt, referenceImage);
+    return await editImageWithReferenceDirect(prompt, referenceImage, undefined, {
+      preferredProvider:
+        options?.preferredProvider && options.preferredProvider !== "auto"
+          ? options.preferredProvider
+          : undefined,
+    });
   } catch (error) {
     if (error instanceof BrowserImageEngineError) {
       throw new ImageEditError(error.message, error.code);

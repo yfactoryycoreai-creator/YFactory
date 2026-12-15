@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  APP_NAV_TABS,
   CHAT_FONT_SIZE_SPECS,
   clampFloatingHandlePosition,
   getChatFontScale,
   hasCompletedDisplayNamePrompt,
   markDisplayNamePromptCompleted,
+  normalizeAppSection,
   readAppTheme,
   readChatFontSize,
   readDefaultAppSection,
@@ -92,16 +94,31 @@ test('theme and chat font size persist and apply live CSS scale without breaking
   assert.equal(env.styleProps.get('--yf-chat-font-scale'), String(getChatFontScale('xl')));
 });
 
-test('default launch section persists independently of chat conversation keys', () => {
+test('3-tab navigation config and stale students/driftgrav fallback to safe Agent tab', () => {
   const env = installMockBrowserEnv();
+  assert.deepEqual([...APP_NAV_TABS], ['image', 'chat', 'stories']);
   assert.equal(readDefaultAppSection(), 'chat');
 
   writeDefaultAppSection('stories');
   assert.equal(readDefaultAppSection(), 'stories');
   assert.equal(env.store.has('yfactory.chat.activeConversationId'), false);
 
-  writeDefaultAppSection('students');
-  assert.equal(readDefaultAppSection(), 'students');
+  writeDefaultAppSection('image');
+  assert.equal(readDefaultAppSection(), 'image');
+
+  // Stale saved sections from previous releases must safely fall back to 'chat' (Agent)
+  env.store.set('yfactory.app.defaultSection', 'students');
+  assert.equal(readDefaultAppSection(), 'chat');
+
+  env.store.set('yfactory.app.defaultSection', 'driftgrav');
+  assert.equal(readDefaultAppSection(), 'chat');
+
+  assert.equal(normalizeAppSection('students'), 'chat');
+  assert.equal(normalizeAppSection('driftgrav'), 'chat');
+  assert.equal(normalizeAppSection('agent'), 'chat');
+  assert.equal(normalizeAppSection('image'), 'image');
+  assert.equal(normalizeAppSection('stories'), 'stories');
+  assert.equal(normalizeAppSection('unknown', 'image'), 'image');
 });
 
 test('voice preference, profile display name, and first-login prompt persist per uid', () => {
