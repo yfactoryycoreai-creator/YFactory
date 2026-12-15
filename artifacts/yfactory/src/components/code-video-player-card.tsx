@@ -46,6 +46,7 @@ import {
   type CompiledProceduralScript,
   type LoadedMediaMap,
 } from "@/lib/codeVideo";
+import { createAssetUrlScope } from "@/lib/agent/assetBridge";
 import { isRtlLanguage } from "@/lib/languages";
 import { openYFactoryExportSheet } from "@/lib/yfactoryExportBus";
 import "./code-video-player-card.css";
@@ -375,18 +376,23 @@ export const CodeVideoPlayerCard = memo(function CodeVideoPlayerCard({
     [effectiveSpec, previewDims.height, previewDims.width],
   );
 
-  // Preload media assets referenced in the spec
+  // Preload media assets referenced in the spec with bounded mobile RAM & URL cleanup
   useEffect(() => {
     if (!effectiveSpec) return;
     let cancelled = false;
+    const urlScope = createAssetUrlScope();
     scriptCacheRef.current.clear();
-    void preloadCodeVideoMedia(effectiveSpec, mediaAssets).then((map) => {
-      if (cancelled) return;
+    void preloadCodeVideoMedia(effectiveSpec, mediaAssets, { urlScope }).then((map) => {
+      if (cancelled) {
+        urlScope.dispose();
+        return;
+      }
       mediaMapRef.current = map;
       drawFrameAt(currentTimeRef.current);
     });
     return () => {
       cancelled = true;
+      urlScope.dispose();
     };
   }, [effectiveSpec, mediaAssets, drawFrameAt]);
 

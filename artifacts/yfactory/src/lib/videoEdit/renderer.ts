@@ -1,4 +1,11 @@
 import {
+  createAssetUrlScope,
+  isCanonicalAssetRef,
+  resolveAssetToDrawable,
+  type AssetResolveContext,
+  type AssetUrlScope,
+} from "../agent/assetBridge";
+import {
   hasRtlText,
   preloadCodeVideoMedia,
   renderCodeVideoFrame,
@@ -17,12 +24,15 @@ import {
 const FONT_STACK =
   '"Cairo", "Noto Sans Arabic", "Tajawal", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
+export type VideoEditDrawable = HTMLImageElement | ImageBitmap;
+
 export type VideoEditMediaCache = {
-  images: Map<string, HTMLImageElement>;
+  images: Map<string, VideoEditDrawable>;
   videos: Map<string, HTMLVideoElement>;
   codeVideoMedia: Map<string, LoadedMediaMap>;
   codeVideoScripts: Map<string, CompiledProceduralScript>;
   offscreenCanvas: HTMLCanvasElement | null;
+  urlScope: AssetUrlScope;
 };
 
 export function createVideoEditMediaCache(): VideoEditMediaCache {
@@ -32,6 +42,7 @@ export function createVideoEditMediaCache(): VideoEditMediaCache {
     codeVideoMedia: new Map(),
     codeVideoScripts: new Map(),
     offscreenCanvas: null,
+    urlScope: createAssetUrlScope(),
   };
 }
 
@@ -50,12 +61,16 @@ export function disposeVideoEditMediaCache(cache: VideoEditMediaCache): void {
   cache.codeVideoMedia.clear();
   cache.codeVideoScripts.clear();
   cache.offscreenCanvas = null;
+  cache.urlScope.dispose();
 }
 
 function loadImage(url: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
     const img = new Image();
-    img.crossOrigin = "anonymous";
+    if (!url.startsWith("data:") && !url.startsWith("blob:")) {
+      img.crossOrigin = "anonymous";
+    }
     img.decoding = "async";
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
@@ -64,6 +79,7 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
 }
 
 function loadVideoElement(url: string): Promise<HTMLVideoElement | null> {
+  if (typeof document === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
     const video = document.createElement("video");
     video.crossOrigin = "anonymous";
@@ -93,17 +109,29 @@ function loadVideoElement(url: string): Promise<HTMLVideoElement | null> {
 export async function preloadVideoEditProjectMedia(
   project: VideoEditProject,
   cache: VideoEditMediaCache,
+  assetContext?: AssetResolveContext,
 ): Promise<void> {
   const tasks: Promise<void>[] = [];
 
   for (const clip of project.tracks.videoTrack) {
     if (clip.sourceType === "image" && clip.url && !cache.images.has(clip.url)) {
       const url = clip.url;
-      tasks.push(
-        loadImage(url).then((img) => {
-          if (img) cache.images.set(url, img);
-        }),
-      );
+      if (isCanonicalAssetRef(url)) {
+        tasks.push(
+          resolveAssetToDrawable(url, {
+            context: assetContext,
+            urlScope: cache.urlScope,
+          }).then((resolved) => {
+            if (resolved) cache.images.set(url, resolved.drawable);
+          }),
+        );
+      } else {
+        tasks.push(
+          loadImage(url).then((img) => {
+            if (img) cache.images.set(url, img);
+          }),
+        );
+      }
     } else if (clip.sourceType === "video" && clip.url && !cache.videos.has(clip.url)) {
       const url = clip.url;
       tasks.push(
@@ -120,7 +148,10 @@ export async function preloadVideoEditProjectMedia(
       const spec = clip.codeVideoSpec;
       const assets = clip.codeVideoMediaAssets ?? [];
       tasks.push(
-        preloadCodeVideoMedia(spec, assets).then((map) => {
+        preloadCodeVideoMedia(spec, assets, {
+          assetContext,
+          urlScope: cache.urlScope,
+        }).then((map) => {
           cache.codeVideoMedia.set(clipId, map);
         }),
       );
@@ -369,16 +400,28 @@ function drawActiveVideoClip(
 
   if (clip.sourceType === "image" && clip.url) {
     const img = cache.images.get(clip.url);
-    if (img && img.complete && img.naturalWidth > 0) {
-      drawFittedMedia(
-        ctx,
-        img,
-        img.naturalWidth,
-        img.naturalHeight,
-        width,
-        height,
-        clip.fitMode,
-      );
+    if (img) {
+      const anyImg = img as {
+        complete?: boolean;
+        naturalWidth?: number;
+        naturalHeight?: number;
+        width?: number;
+        height?: number;
+      };
+      const ready = anyImg.complete === undefined || anyImg.complete;
+      const srcW = anyImg.naturalWidth || anyImg.width || 0;
+      const srcH = anyImg.naturalHeight || anyImg.height || 0;
+      if (ready && srcW > 0 && srcH > 0) {
+        drawFittedMedia(
+          ctx,
+          img,
+          srcW,
+          srcH,
+          width,
+          height,
+          clip.fitMode,
+        );
+      }
     }
   } else if (clip.sourceType === "video" && clip.url) {
     const video = cache.videos.get(clip.url);

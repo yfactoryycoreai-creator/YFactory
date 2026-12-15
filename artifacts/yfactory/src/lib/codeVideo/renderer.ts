@@ -1,3 +1,9 @@
+import {
+  isCanonicalAssetRef,
+  resolveAssetToDrawable,
+  type AssetResolveContext,
+  type AssetUrlScope,
+} from "../agent/assetBridge";
 import { compileProceduralScript, type CompiledProceduralScript } from "./sandbox";
 import {
   getCodeVideoTotalDuration,
@@ -19,7 +25,8 @@ import {
   type CodeVideoTextLayer,
 } from "./types";
 
-export type LoadedMediaMap = Map<string, HTMLImageElement>;
+export type LoadedMediaDrawable = HTMLImageElement | ImageBitmap;
+export type LoadedMediaMap = Map<string, LoadedMediaDrawable>;
 
 export type CodeVideoRenderOptions = {
   width: number;
@@ -120,16 +127,19 @@ export function resolveMediaAssetUrl(
 
 export function collectSpecImageRefs(spec: CodeVideoSpec): string[] {
   const refs = new Set<string>();
-  if (spec.background.type === "image" && spec.background.src) {
-    refs.add(spec.background.src);
+  if (spec.background.type === "image") {
+    const ref = spec.background.assetRef || spec.background.src;
+    if (ref) refs.add(ref);
   }
   for (const scene of spec.scenes) {
-    if (scene.backgroundOverride?.type === "image" && scene.backgroundOverride.src) {
-      refs.add(scene.backgroundOverride.src);
+    if (scene.backgroundOverride?.type === "image") {
+      const ref = scene.backgroundOverride.assetRef || scene.backgroundOverride.src;
+      if (ref) refs.add(ref);
     }
     for (const layer of scene.layers) {
-      if (layer.type === "image" && layer.src) {
-        refs.add(layer.src);
+      if (layer.type === "image") {
+        const ref = layer.assetRef || layer.src;
+        if (ref) refs.add(ref);
       }
     }
   }
@@ -137,32 +147,65 @@ export function collectSpecImageRefs(spec: CodeVideoSpec): string[] {
 }
 
 function loadImageElement(url: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
     const img = new Image();
     if (!url.startsWith("data:") && !url.startsWith("blob:")) {
       img.crossOrigin = "anonymous";
     }
-    const timer = window.setTimeout(() => resolve(null), 8000);
+    const timer =
+      typeof setTimeout === "function" ? setTimeout(() => resolve(null), 8000) : null;
     img.onload = () => {
-      window.clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
       resolve(img);
     };
     img.onerror = () => {
-      window.clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
       resolve(null);
     };
     img.src = url;
   });
 }
 
+export type PreloadCodeVideoMediaOptions = {
+  assetContext?: AssetResolveContext;
+  urlScope?: AssetUrlScope;
+  maxDimension?: number;
+};
+
 export async function preloadCodeVideoMedia(
   spec: CodeVideoSpec,
   assets: CodeVideoMediaAsset[],
+  options: PreloadCodeVideoMediaOptions = {},
 ): Promise<LoadedMediaMap> {
   const map: LoadedMediaMap = new Map();
   const refs = collectSpecImageRefs(spec);
+
+  const chatAttachments =
+    options.assetContext?.chatAttachments ??
+    assets
+      .filter((a) => a.source === "attachment")
+      .map((a) => ({ url: a.url, label: a.label }));
+
+  const mergedContext: AssetResolveContext = {
+    ...options.assetContext,
+    chatAttachments,
+  };
+
   await Promise.all(
     refs.map(async (ref) => {
+      if (isCanonicalAssetRef(ref)) {
+        const resolved = await resolveAssetToDrawable(ref, {
+          context: mergedContext,
+          urlScope: options.urlScope,
+          maxDimension: options.maxDimension,
+        });
+        if (resolved) {
+          map.set(ref, resolved.drawable);
+          return;
+        }
+      }
+
       const url = resolveMediaAssetUrl(ref, assets);
       if (!url) return;
       const img = await loadImageElement(url);
@@ -214,9 +257,35 @@ function wrapCanvasText(
   return lines.length > 0 ? lines : [text];
 }
 
+function getDrawableDimensions(img: LoadedMediaDrawable): { width: number; height: number } {
+  const anyImg = img as { naturalWidth?: number; naturalHeight?: number; width?: number; height?: number };
+  return {
+    width: anyImg.naturalWidth || anyImg.width || 1,
+    height: anyImg.naturalHeight || anyImg.height || 1,
+  };
+}
+
+function drawSubtleVignette(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  strength: number,
+): void {
+  const s = clamp01(strength);
+  if (s <= 0) return;
+  const grad = ctx.createLinearGradient(x, y, x, y + h);
+  grad.addColorStop(0, `rgba(10, 10, 14, ${(s * 0.45).toFixed(3)})`);
+  grad.addColorStop(0.45, `rgba(10, 10, 14, ${(s * 0.14).toFixed(3)})`);
+  grad.addColorStop(1, `rgba(10, 10, 14, ${(s * 0.82).toFixed(3)})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, w, h);
+}
+
 function drawImageWithKenBurns(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: LoadedMediaDrawable,
   dx: number,
   dy: number,
   dw: number,
@@ -225,8 +294,7 @@ function drawImageWithKenBurns(
   kenBurns: CodeVideoKenBurns,
   progress: number,
 ): void {
-  const iw = img.naturalWidth || img.width || 1;
-  const ih = img.naturalHeight || img.height || 1;
+  const { width: iw, height: ih } = getDrawableDimensions(img);
   const imgRatio = iw / ih;
   const boxRatio = dw / dh;
 
@@ -299,9 +367,14 @@ function renderBackground(
   }
 
   if (bg.type === "image") {
-    ctx.fillStyle = palette.background;
+    const fallbackGrad = ctx.createLinearGradient(0, 0, width, height);
+    fallbackGrad.addColorStop(0, palette.background);
+    fallbackGrad.addColorStop(1, palette.surface);
+    ctx.fillStyle = fallbackGrad;
     ctx.fillRect(0, 0, width, height);
-    const img = mediaMap?.get(bg.src);
+
+    const lookupKey = bg.assetRef || bg.src;
+    const img = mediaMap?.get(lookupKey) ?? mediaMap?.get(bg.src);
     if (img) {
       ctx.save();
       drawImageWithKenBurns(
@@ -317,10 +390,19 @@ function renderBackground(
       );
       ctx.restore();
     }
-    const dim = bg.dim ?? 0.45;
+    const dim = bg.dim ?? 0.42;
     if (dim > 0) {
       ctx.fillStyle = `rgba(12, 12, 16, ${clamp01(dim)})`;
       ctx.fillRect(0, 0, width, height);
+    }
+    const vignetteStrength =
+      typeof bg.vignette === "number"
+        ? bg.vignette
+        : bg.vignette === false
+          ? 0
+          : 0.55;
+    if (vignetteStrength > 0) {
+      drawSubtleVignette(ctx, 0, 0, width, height, vignetteStrength);
     }
     return;
   }
@@ -609,7 +691,8 @@ function renderImageLayer(
   ctx.save();
   ctx.clip();
 
-  const img = mediaMap?.get(layer.src);
+  const lookupKey = layer.assetRef || layer.src;
+  const img = mediaMap?.get(lookupKey) ?? mediaMap?.get(layer.src);
   if (img) {
     drawImageWithKenBurns(
       ctx,
@@ -623,19 +706,29 @@ function renderImageLayer(
       clamp01(localT / Math.max(1, sceneDuration - delay)),
     );
   } else {
-    // Graceful placeholder frame if image isn't loaded or unavailable
-    ctx.fillStyle = palette.surface;
+    // Graceful calm matte placeholder frame if a single asset failed or is still loading
+    const phGrad = ctx.createLinearGradient(dx, dy, dx + w, dy + h);
+    phGrad.addColorStop(0, palette.surface);
+    phGrad.addColorStop(1, palette.background);
+    ctx.fillStyle = phGrad;
     ctx.fillRect(dx, dy, w, h);
-    ctx.fillStyle = palette.mutedText;
-    ctx.font = `600 ${Math.round(18 * scale)}px ${FONT_STACK}`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(layer.src, 0, 0);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.lineWidth = Math.max(1, 1.5 * scale);
+    ctx.strokeRect(dx + 8 * scale, dy + 8 * scale, w - 16 * scale, h - 16 * scale);
   }
 
   if (layer.dim && layer.dim > 0) {
     ctx.fillStyle = `rgba(10, 10, 14, ${clamp01(layer.dim)})`;
     ctx.fillRect(dx, dy, w, h);
+  }
+  const layerVignette =
+    typeof layer.vignette === "number"
+      ? layer.vignette
+      : layer.vignette === true
+        ? 0.55
+        : 0;
+  if (layerVignette > 0) {
+    drawSubtleVignette(ctx, dx, dy, w, h, layerVignette);
   }
   ctx.restore();
 
