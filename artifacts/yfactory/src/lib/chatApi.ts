@@ -242,7 +242,7 @@ export function buildChatModelOptionsFromVault(
   const seen = new Set<string>();
 
   for (const key of keys) {
-    if (!key.enabled || key.status === "failing") continue;
+    if (!key.enabled || key.status === "failing" || key.status === "locked") continue;
     const providerName =
       key.providerName ?? findCatalogProvider(key.provider)?.name ?? key.provider;
     for (const modelName of key.models) {

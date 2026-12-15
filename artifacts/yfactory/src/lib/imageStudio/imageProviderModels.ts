@@ -221,10 +221,10 @@ export function buildImageStudioModelOptions(
     supportsEdit: true,
   };
 
-  // Normalize cooldown expiries and keep only enabled, non-failing keys
+  // Normalize cooldown expiries and keep only enabled, non-failing, unlocked keys
   const usableKeys = keys
     .map((k) => normalizeKeyStatusWithExpiry(k, now).key)
-    .filter((k) => k.enabled !== false && k.status !== "failing")
+    .filter((k) => k.enabled !== false && k.status !== "failing" && k.status !== "locked")
     .sort((a, b) => {
       const diff = priorityScore(b) - priorityScore(a);
       if (diff !== 0) return diff;

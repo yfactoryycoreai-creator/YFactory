@@ -218,6 +218,17 @@ import {
   type StoredGeneratedImageRef,
 } from "@/lib/chatApi";
 import {
+  E2EE_VAULT_UPDATED_EVENT,
+  getBrowserVaultStatus,
+  type VaultStatusSnapshot,
+} from "@/lib/e2eeBrowserVault";
+import { auth } from "@/lib/firebase";
+import {
+  SaveRecoveryKeySheet,
+  UnlockVaultSheet,
+  VaultLockedBanner,
+} from "@/components/vault-recovery-sheets";
+import {
   applyLiveStepEvent,
   extractRealSourcesFromText,
   getStepStatusLabel,
@@ -1375,19 +1386,52 @@ export default function ChatScreen({
     };
   }, [openConv]);
 
+  const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
+  const [unlockSheetOpen, setUnlockSheetOpen] = useState(false);
+  const [saveSheetKey, setSaveSheetKey] = useState<string | null>(null);
+  const vaultAccountIdentifier =
+    auth?.currentUser?.email || auth?.currentUser?.uid || "yfactory-account";
+
   const refreshVaultReadiness = useCallback(async () => {
     if (!getIdToken) return;
     try {
       const tok = await getIdToken();
-      const { models: nextModels, vaultKeys: nextVaultKeys } =
-        await loadChatModelsWithVault(tok);
+      const [{ models: nextModels, vaultKeys: nextVaultKeys }, nextVaultStatus] =
+        await Promise.all([
+          loadChatModelsWithVault(tok),
+          getBrowserVaultStatus().catch(() => null),
+        ]);
       setModels(nextModels);
       setVaultKeys(nextVaultKeys);
+      if (nextVaultStatus) setVaultStatus(nextVaultStatus);
+      setSelModelKey((cur) => {
+        if (cur && nextModels.some((m) => modelKey(m) === cur)) {
+          return cur;
+        }
+        const fallback =
+          nextModels.find((x) => x.keyStatus === "ready") ??
+          nextModels[0] ??
+          null;
+        return fallback ? modelKey(fallback) : "";
+      });
       setReadinessTick((t) => t + 1);
     } catch {
       // keep existing snapshot on transient read failure
     }
   }, [getIdToken]);
+
+  useEffect(() => {
+    void getBrowserVaultStatus()
+      .then((st) => setVaultStatus(st))
+      .catch(() => undefined);
+    const onVaultChange = () => {
+      void refreshVaultReadiness();
+    };
+    window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+    return () => {
+      window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+    };
+  }, [refreshVaultReadiness]);
 
   useEffect(() => {
     let active = true;
@@ -6322,14 +6366,32 @@ ${candidate}` : candidate));
         }
       >
         <div className="chat-model-sheet-body">
+          {(vaultStatus?.state === "locked" ||
+            vaultKeys.some((k) => k.status === "locked")) && (
+            <VaultLockedBanner
+              locale={locale}
+              lockedKeyCount={
+                vaultStatus?.lockedKeyCount ??
+                vaultKeys.filter((k) => k.status === "locked").length
+              }
+              isLegacyLocked={vaultStatus?.isLegacyLocked === true}
+              onUnlockClick={() => {
+                setPickerOpen(false);
+                setUnlockSheetOpen(true);
+              }}
+            />
+          )}
           {byProvider.length === 0 ? (
-            <div className="chat-model-sheet-empty">
-              <p>
-                {setupKey
-                  ? t("chat:noChatModels")
-                  : t("chat:missing_key")}
-              </p>
-            </div>
+            vaultStatus?.state === "locked" ||
+            vaultKeys.some((k) => k.status === "locked") ? null : (
+              <div className="chat-model-sheet-empty">
+                <p>
+                  {setupKey
+                    ? t("chat:noChatModels")
+                    : t("chat:missing_key")}
+                </p>
+              </div>
+            )
           ) : (
             byProvider.map(([prov, entries]) => (
               <div className="chat-model-provider-group" key={prov}>
@@ -7445,6 +7507,29 @@ ${candidate}` : candidate));
           setActiveProjectHubId(null);
           setChatView("projects");
         }}
+      />
+
+      <UnlockVaultSheet
+        open={unlockSheetOpen}
+        accountIdentifier={vaultAccountIdentifier}
+        locale={locale}
+        isLegacyLocked={vaultStatus?.isLegacyLocked === true}
+        onClose={() => setUnlockSheetOpen(false)}
+        onUnlocked={() => {
+          void refreshVaultReadiness();
+        }}
+        onResetComplete={(newKey) => {
+          setSaveSheetKey(newKey);
+          void refreshVaultReadiness();
+        }}
+      />
+
+      <SaveRecoveryKeySheet
+        open={Boolean(saveSheetKey)}
+        recoveryKey={saveSheetKey ?? ""}
+        accountIdentifier={vaultAccountIdentifier}
+        locale={locale}
+        onClose={() => setSaveSheetKey(null)}
       />
     </section>
   );

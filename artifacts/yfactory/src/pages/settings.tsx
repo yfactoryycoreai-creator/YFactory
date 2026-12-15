@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -7,16 +7,23 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
   Globe2,
   HardDrive,
   Home,
   Image as ImageIcon,
   Info,
+  KeyRound,
   LockKeyhole,
   LogOut,
   MessageCircle,
   Moon,
   Pencil,
+  RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldCheck,
@@ -35,6 +42,12 @@ import ConfirmActionDialog, {
 } from '@/components/confirm-action-dialog';
 import ProviderCenter from '@/components/provider-center';
 import { SkillsSettingsPanel } from '@/components/skills-hub-modal';
+import {
+  SaveRecoveryKeySheet,
+  UnlockVaultSheet,
+  VaultLockedBanner,
+  triggerRecoveryKeyDownload,
+} from '@/components/vault-recovery-sheets';
 import {
   loadKeyPoolStatus,
   loadProviders,
@@ -68,6 +81,14 @@ import {
   type RealSpeechVoiceOption,
 } from '@/lib/appPreferences';
 import { readChatAutoNavigate, writeChatAutoNavigate } from '@/lib/chatAgent';
+import {
+  E2EE_VAULT_UPDATED_EVENT,
+  ensureBrowserVaultInitialized,
+  getBrowserVaultStatus,
+  getLocalRecoveryKeyForDisplay,
+  rotateBrowserVaultRecoveryKey,
+  type VaultStatusSnapshot,
+} from '@/lib/e2eeBrowserVault';
 import { updateFirebaseDisplayName } from '@/lib/firebase';
 import {
   changeAppLanguage,
@@ -76,6 +97,14 @@ import {
   isRtlLanguage,
 } from '@/lib/languages';
 import type { SkillScope } from '@/lib/skillsStore';
+import {
+  clearImageStudioHistory,
+  clearTemporaryMediaCache,
+  getBrowserStorageSummary,
+  type BrowserStorageSummary,
+} from '@/lib/storageCleaner';
+import { maskRecoveryKey } from '@/lib/vaultRecoveryCrypto';
+import { getVaultUiStrings } from '@/lib/vaultUiStrings';
 import './auth-pages.css';
 
 export type SettingsUser = {
@@ -90,6 +119,7 @@ export type SettingsSubview =
   | 'profile'
   | 'skills'
   | 'api-keys'
+  | 'vault-security'
   | 'language'
   | 'font-size'
   | 'default-screen'
@@ -214,8 +244,114 @@ export default function SettingsPage({
   const [speakingVoiceUri, setSpeakingVoiceUri] = useState<string | null>(null);
   const [voiceSavedMsg, setVoiceSavedMsg] = useState('');
 
+  const vaultUi = useMemo(() => getVaultUiStrings(locale), [locale]);
+  const accountIdentifier = user.email || user.uid || 'yfactory-account';
+
+  // Vault Security state
+  const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
+  const [localRecoveryKey, setLocalRecoveryKey] = useState<string | null>(null);
+  const [revealRecoveryKey, setRevealRecoveryKey] = useState(false);
+  const [copiedRecoveryKey, setCopiedRecoveryKey] = useState(false);
+  const [rotateBusy, setRotateBusy] = useState(false);
+  const [vaultFeedback, setVaultFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [saveSheetKey, setSaveSheetKey] = useState<string | null>(null);
+  const [unlockSheetOpen, setUnlockSheetOpen] = useState(false);
+
+  // Protected Browser Storage Cleaner state
+  const [browserStorage, setBrowserStorage] = useState<BrowserStorageSummary | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [storageCleanMsg, setStorageCleanMsg] = useState('');
+
   const signOutDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
   const deleteAccountDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
+  const rotateVaultDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
+  const clearImageDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
+  const clearTempDialogRef = useRef<ConfirmActionDialogHandle | null>(null);
+
+  const refreshVaultSecurity = useCallback(async () => {
+    if (!user.uid) return;
+    try {
+      const status = await getBrowserVaultStatus();
+      if (status.state === 'uninitialized') {
+        const init = await ensureBrowserVaultInitialized();
+        const nextStatus = await getBrowserVaultStatus();
+        setVaultStatus(nextStatus);
+        setLocalRecoveryKey(init.recoveryKey ?? (await getLocalRecoveryKeyForDisplay()));
+      } else {
+        setVaultStatus(status);
+        setLocalRecoveryKey(
+          status.state === 'unlocked' ? await getLocalRecoveryKeyForDisplay() : null,
+        );
+      }
+    } catch {
+      // Keep previous status on transient error
+    }
+  }, [user.uid]);
+
+  const refreshBrowserStorage = useCallback(async () => {
+    setStorageLoading(true);
+    try {
+      const summary = await getBrowserStorageSummary();
+      setBrowserStorage(summary);
+    } finally {
+      setStorageLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVaultSecurity();
+    const onVaultUpdate = () => void refreshVaultSecurity();
+    window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultUpdate);
+    return () => {
+      window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultUpdate);
+    };
+  }, [refreshVaultSecurity]);
+
+  useEffect(() => {
+    if (subview === 'storage-about') {
+      void refreshBrowserStorage();
+    }
+  }, [subview, refreshBrowserStorage]);
+
+  const handleCopyRecoveryKey = async () => {
+    if (!localRecoveryKey) return;
+    try {
+      await navigator.clipboard.writeText(localRecoveryKey);
+      setCopiedRecoveryKey(true);
+      window.setTimeout(() => setCopiedRecoveryKey(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleRotateRecoveryKey = async () => {
+    setRotateBusy(true);
+    setVaultFeedback(null);
+    try {
+      const res = await rotateBrowserVaultRecoveryKey();
+      setLocalRecoveryKey(res.recoveryKey);
+      setRevealRecoveryKey(false);
+      setVaultFeedback({ ok: true, text: vaultUi.rotateSuccess(res.reencryptedCount) });
+      setSaveSheetKey(res.recoveryKey);
+      await refreshVaultSecurity();
+    } catch {
+      setVaultFeedback({ ok: false, text: vaultUi.rotateFailed });
+    } finally {
+      setRotateBusy(false);
+    }
+  };
+
+  const handleClearImageHistory = async () => {
+    const res = await clearImageStudioHistory();
+    setStorageCleanMsg(vaultUi.clearedItemsOk(res.clearedCount));
+    await refreshBrowserStorage();
+  };
+
+  const handleClearTempMedia = async () => {
+    const res = await clearTemporaryMediaCache();
+    setStorageCleanMsg(vaultUi.clearedItemsOk(res.clearedCount));
+    await refreshBrowserStorage();
+  };
 
   const displayName = savedName || user.displayName || user.email || t('settings.creator');
   const initials = (displayName || 'Y')
@@ -462,6 +598,8 @@ export default function SettingsPage({
         return isAr ? 'المهارات (Skills)' : 'Skills';
       case 'api-keys':
         return t('settings.apiKeysTitle');
+      case 'vault-security':
+        return vaultUi.vaultSecurityTitle;
       case 'language':
         return t('settings.language');
       case 'font-size':
@@ -540,6 +678,125 @@ export default function SettingsPage({
               getIdToken={getIdToken}
               initialModelTarget={initialModelTarget}
             />
+          </div>
+        )}
+
+        {/* SUBVIEW: VAULT SECURITY & RECOVERY KEY */}
+        {subview === 'vault-security' && (
+          <div className="yf-stg-subview" data-testid="settings-subview-vault-security">
+            {vaultStatus?.state === 'locked' && (
+              <VaultLockedBanner
+                locale={locale}
+                lockedKeyCount={vaultStatus.lockedKeyCount}
+                isLegacyLocked={vaultStatus.isLegacyLocked}
+                onUnlockClick={() => setUnlockSheetOpen(true)}
+              />
+            )}
+
+            <section className="yf-stg-card">
+              <div className="yf-stg-card-head">
+                <strong>{vaultUi.statusLabel}</strong>
+                <span
+                  className={`yf-vault-status-pill ${
+                    vaultStatus?.state === 'locked' ? 'is-locked' : 'is-unlocked'
+                  }`}
+                  data-testid="badge-vault-status"
+                >
+                  <ShieldCheck size={14} aria-hidden="true" />
+                  <span>
+                    {!vaultStatus
+                      ? vaultUi.statusInitializing
+                      : vaultStatus.state === 'locked'
+                        ? vaultStatus.isLegacyLocked
+                          ? vaultUi.statusLockedLegacy
+                          : vaultUi.statusLockedV2
+                        : vaultUi.statusUnlockedV2}
+                  </span>
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
+                <span className="yf-vault-field-label" style={{ marginBottom: 0 }}>
+                  {vaultUi.recoveryKeyLabel}
+                </span>
+
+                {localRecoveryKey ? (
+                  <>
+                    <div className="yf-vault-key-box">
+                      <code
+                        className="yf-vault-key-code"
+                        dir="ltr"
+                        data-testid="text-settings-recovery-key"
+                      >
+                        {revealRecoveryKey
+                          ? localRecoveryKey
+                          : maskRecoveryKey(localRecoveryKey)}
+                      </code>
+                    </div>
+
+                    <div className="yf-vault-actions-row">
+                      <button
+                        type="button"
+                        className="yf-vault-btn is-secondary"
+                        onClick={() => setRevealRecoveryKey((v) => !v)}
+                        data-testid="button-settings-reveal-recovery-key"
+                      >
+                        {revealRecoveryKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                        <span>{revealRecoveryKey ? vaultUi.hideKey : vaultUi.revealKey}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="yf-vault-btn is-gold"
+                        onClick={() => void handleCopyRecoveryKey()}
+                        data-testid="button-settings-copy-recovery-key"
+                      >
+                        {copiedRecoveryKey ? <Check size={16} /> : <Copy size={16} />}
+                        <span>{copiedRecoveryKey ? vaultUi.copiedKey : vaultUi.copyKey}</span>
+                      </button>
+                    </div>
+
+                    <div className="yf-vault-actions-row">
+                      <button
+                        type="button"
+                        className="yf-vault-btn is-secondary"
+                        onClick={() =>
+                          triggerRecoveryKeyDownload(localRecoveryKey, accountIdentifier)
+                        }
+                        data-testid="button-settings-download-recovery-key"
+                      >
+                        <Download size={16} />
+                        <span>{vaultUi.downloadBackup}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="yf-vault-btn is-secondary"
+                        disabled={rotateBusy}
+                        onClick={() => rotateVaultDialogRef.current?.open()}
+                        data-testid="button-settings-rotate-recovery-key"
+                      >
+                        <RotateCcw size={16} />
+                        <span>{rotateBusy ? vaultUi.rotatingKey : vaultUi.rotateKeyBtn}</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="yf-vault-note">{vaultUi.recoveryKeyMissingLocal}</p>
+                )}
+
+                <p className="yf-vault-note">{vaultUi.vaultSecurityNote}</p>
+
+                {vaultFeedback && (
+                  <p
+                    className={vaultFeedback.ok ? 'yf-vault-ok' : 'yf-vault-error'}
+                    role="status"
+                  >
+                    {vaultFeedback.text}
+                  </p>
+                )}
+              </div>
+            </section>
           </div>
         )}
 
@@ -1065,6 +1322,127 @@ export default function SettingsPage({
         {/* SUBVIEW: STORAGE & ABOUT */}
         {subview === 'storage-about' && (
           <div className="yf-stg-subview" data-testid="settings-subview-storage-about">
+            <section
+              className="yf-stg-card"
+              aria-labelledby="browser-storage-cleaner-title"
+              data-testid="section-storage-cleaner"
+            >
+              <div className="yf-stg-card-head">
+                <strong id="browser-storage-cleaner-title">{vaultUi.storageSectionTitle}</strong>
+                <button
+                  type="button"
+                  className="yf-vault-icon-btn"
+                  onClick={() => void refreshBrowserStorage()}
+                  disabled={storageLoading}
+                  aria-label={vaultUi.refreshStorageBtn}
+                  title={vaultUi.refreshStorageBtn}
+                >
+                  <RefreshCw size={16} className={storageLoading ? 'loading-spinner' : ''} />
+                </button>
+              </div>
+              <p className="yf-vault-note" style={{ marginTop: 4, marginBottom: 10 }}>
+                {vaultUi.storageSectionSubtitle}
+              </p>
+
+              {browserStorage?.estimateSupported &&
+              browserStorage.usageBytes !== null &&
+              browserStorage.quotaBytes !== null ? (
+                <div style={{ marginBottom: 12 }}>
+                  <div className="storage-usage-copy" style={{ marginBottom: 6 }}>
+                    <span>{vaultUi.browserEstimateLabel}</span>
+                    <span>
+                      {vaultUi.usedOfQuota(
+                        formatBytes(browserStorage.usageBytes),
+                        formatBytes(browserStorage.quotaBytes),
+                      )}
+                    </span>
+                  </div>
+                  <div
+                    className="factory-storage-track"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.min(
+                      100,
+                      Math.round(
+                        (browserStorage.usageBytes / Math.max(browserStorage.quotaBytes, 1)) * 100,
+                      ),
+                    )}
+                  >
+                    <span
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          (browserStorage.usageBytes / Math.max(browserStorage.quotaBytes, 1)) * 100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <p className="yf-vault-note" style={{ marginBottom: 10 }}>
+                  {vaultUi.browserEstimateUnavailable}
+                </p>
+              )}
+
+              <div className="yf-storage-cleaner-row">
+                <div className="yf-storage-cleaner-copy">
+                  <strong>{vaultUi.imageStudioStoreTitle}</strong>
+                  <small data-testid="text-storage-image-studio">
+                    {vaultUi.imageStudioStoreMeta(
+                      browserStorage?.imageStudio.count ?? 0,
+                      formatBytes(browserStorage?.imageStudio.bytes ?? 0),
+                    )}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="yf-vault-btn is-secondary"
+                  style={{ flex: '0 0 auto' }}
+                  disabled={!browserStorage || browserStorage.imageStudio.count === 0}
+                  onClick={() => clearImageDialogRef.current?.open()}
+                  data-testid="button-clear-image-studio-history"
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                  <span>{vaultUi.clearImageHistoryBtn}</span>
+                </button>
+              </div>
+
+              <div className="yf-storage-cleaner-row">
+                <div className="yf-storage-cleaner-copy">
+                  <strong>{vaultUi.tempMediaStoreTitle}</strong>
+                  <small data-testid="text-storage-temp-media">
+                    {vaultUi.tempMediaStoreMeta(
+                      browserStorage?.tempMedia.count ?? 0,
+                      formatBytes(browserStorage?.tempMedia.bytes ?? 0),
+                    )}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="yf-vault-btn is-secondary"
+                  style={{ flex: '0 0 auto' }}
+                  disabled={!browserStorage || browserStorage.tempMedia.count === 0}
+                  onClick={() => clearTempDialogRef.current?.open()}
+                  data-testid="button-clear-temp-media-cache"
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                  <span>{vaultUi.clearTempMediaBtn}</span>
+                </button>
+              </div>
+
+              {storageCleanMsg && (
+                <p className="yf-vault-ok" role="status" style={{ marginTop: 10 }}>
+                  {storageCleanMsg}
+                </p>
+              )}
+
+              <div className="yf-storage-protection-note" role="note">
+                <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+                <span>{vaultUi.storageProtectionNotice}</span>
+              </div>
+            </section>
+
             <section className="account-panel storage-usage-panel" aria-labelledby="cloudinary-usage-title">
               <div className="section-kicker"><HardDrive size={14} /> {t('settings.cloudinaryStorage')}</div>
               <h2 id="cloudinary-usage-title">{t('settings.storageUsage')}</h2>
@@ -1171,6 +1549,26 @@ export default function SettingsPage({
                   <span className="yf-stg-copy">
                     <strong>{t('settings.apiKeysTitle')}</strong>
                     <small>{t('settings.apiKeysEntryDescription')}</small>
+                  </span>
+                  <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  className="yf-stg-row"
+                  onClick={() => setSubview('vault-security')}
+                  data-testid="button-open-vault-security"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true"><KeyRound size={18} /></span>
+                  <span className="yf-stg-copy">
+                    <strong>{vaultUi.vaultSecurityTitle}</strong>
+                    <small>
+                      {vaultStatus?.state === 'locked'
+                        ? vaultUi.vaultSecuritySubtitleLocked
+                        : vaultStatus?.state === 'unlocked'
+                          ? vaultUi.vaultSecuritySubtitleUnlocked
+                          : vaultUi.vaultSecuritySubtitleInit}
+                    </small>
                   </span>
                   <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
                 </button>
@@ -1317,6 +1715,64 @@ export default function SettingsPage({
         confirmationPhrase="DELETE"
         confirmationPhraseLabel={t('confirmation.typeDelete')}
         dir={isRtl ? 'rtl' : 'ltr'}
+      />
+      <ConfirmActionDialog
+        ref={rotateVaultDialogRef}
+        title={vaultUi.rotateConfirmTitle}
+        description={vaultUi.rotateConfirmDesc}
+        confirmLabel={vaultUi.rotateConfirmBtn}
+        busyLabel={vaultUi.rotatingKey}
+        cancelLabel={vaultUi.cancel}
+        failureMessage={vaultUi.rotateFailed}
+        onConfirm={handleRotateRecoveryKey}
+        dir={isRtl ? 'rtl' : 'ltr'}
+      />
+      <ConfirmActionDialog
+        ref={clearImageDialogRef}
+        title={vaultUi.clearImageConfirmTitle}
+        description={vaultUi.clearImageConfirmDesc}
+        confirmLabel={vaultUi.clearImageHistoryBtn}
+        busyLabel={vaultUi.clearingBtn}
+        cancelLabel={vaultUi.cancel}
+        failureMessage={vaultUi.errGeneric}
+        onConfirm={handleClearImageHistory}
+        dir={isRtl ? 'rtl' : 'ltr'}
+      />
+      <ConfirmActionDialog
+        ref={clearTempDialogRef}
+        title={vaultUi.clearTempConfirmTitle}
+        description={vaultUi.clearTempConfirmDesc}
+        confirmLabel={vaultUi.clearTempMediaBtn}
+        busyLabel={vaultUi.clearingBtn}
+        cancelLabel={vaultUi.cancel}
+        failureMessage={vaultUi.errGeneric}
+        onConfirm={handleClearTempMedia}
+        dir={isRtl ? 'rtl' : 'ltr'}
+      />
+
+      <SaveRecoveryKeySheet
+        open={Boolean(saveSheetKey)}
+        recoveryKey={saveSheetKey ?? ''}
+        accountIdentifier={accountIdentifier}
+        locale={locale}
+        onClose={() => setSaveSheetKey(null)}
+      />
+
+      <UnlockVaultSheet
+        open={unlockSheetOpen}
+        accountIdentifier={accountIdentifier}
+        locale={locale}
+        isLegacyLocked={vaultStatus?.isLegacyLocked === true}
+        onClose={() => setUnlockSheetOpen(false)}
+        onUnlocked={() => {
+          setVaultFeedback({ ok: true, text: vaultUi.unlockSuccess });
+          void refreshVaultSecurity();
+        }}
+        onResetComplete={(newKey) => {
+          setLocalRecoveryKey(newKey);
+          setSaveSheetKey(newKey);
+          void refreshVaultSecurity();
+        }}
       />
     </main>
   );

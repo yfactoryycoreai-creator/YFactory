@@ -1,4 +1,4 @@
-export type VaultKeyStatus = "ready" | "failing" | "cooldown";
+export type VaultKeyStatus = "ready" | "failing" | "cooldown" | "locked";
 
 export type VaultKeyCandidate = {
   id: string;
@@ -68,7 +68,7 @@ export function normalizeKeyStatusWithExpiry<T extends VaultKeyCandidate>(
   const hasCooldownTs =
     typeof key.cooldownUntil === "number" && Number.isFinite(key.cooldownUntil);
 
-  if (key.status === "failing") {
+  if (key.status === "failing" || key.status === "locked") {
     return { key, expiredCooldown: false };
   }
 

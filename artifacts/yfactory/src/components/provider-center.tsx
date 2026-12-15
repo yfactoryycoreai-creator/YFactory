@@ -47,10 +47,21 @@ import {
   parseCloudflareCredential,
 } from '@/lib/directAiTransport';
 import { isRtlLanguage } from '@/lib/languages';
+import { auth } from '@/lib/firebase';
+import {
+  E2EE_VAULT_UPDATED_EVENT,
+  getBrowserVaultStatus,
+  type VaultStatusSnapshot,
+} from '@/lib/e2eeBrowserVault';
 import {
   ProviderConnectionTester,
   ProviderDiagnosticsBar,
 } from '@/components/provider-diagnostics';
+import {
+  SaveRecoveryKeySheet,
+  UnlockVaultSheet,
+  VaultLockedBanner,
+} from '@/components/vault-recovery-sheets';
 import './provider-center.css';
 
 type ProviderCenterProps = {
@@ -207,9 +218,11 @@ function getCopy(lang: string) {
       stNotConf: `غير مهيأ`,
       stFailing: `تحقق من المفتاح`,
       stCooldown: `تهدئة مؤقتة`,
+      stLocked: `الخزنة مقفلة`,
       stUnavail: `بلا API عامة`,
       keyStatusReady: `جاهز`,
       keyStatusCooldown: `تهدئة مؤقتة`,
+      keyStatusLocked: `مقفل`,
       keyStatusFailing: `فشل المصادقة`,
       testKeyBtn: `اختبار`,
       testingKeyBtn: `جارٍ الاختبار...`,
@@ -336,9 +349,11 @@ function getCopy(lang: string) {
     stNotConf: `Not configured`,
     stFailing: `Check key`,
     stCooldown: `Cooling down`,
+    stLocked: isFr ? `Coffre verrouillé` : `Vault Locked`,
     stUnavail: `No public API`,
     keyStatusReady: `Ready`,
     keyStatusCooldown: `Cooldown`,
+    keyStatusLocked: isFr ? `Verrouillé` : `Locked`,
     keyStatusFailing: `Auth failed`,
     testKeyBtn: `Test`,
     testingKeyBtn: `Testing...`,
@@ -559,6 +574,33 @@ export default function ProviderCenter({
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog, userId]);
+
+  const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
+  const [unlockSheetOpen, setUnlockSheetOpen] = useState(false);
+  const [saveSheetKey, setSaveSheetKey] = useState<string | null>(null);
+  const accountIdentifier = auth?.currentUser?.email || userId || 'yfactory-account';
+
+  const refreshVaultStatus = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const st = await getBrowserVaultStatus();
+      setVaultStatus(st);
+    } catch {
+      // ignore transient status errors
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    void refreshVaultStatus();
+    const onVaultChange = () => {
+      void refreshVaultStatus();
+      void loadCatalog();
+    };
+    window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+    return () => {
+      window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+    };
+  }, [refreshVaultStatus, loadCatalog]);
 
   const loadLiveModels = useCallback(
     async (providerId: string, preferredKeyId?: string) => {
@@ -1039,16 +1081,55 @@ export default function ProviderCenter({
 
   const statusText = (st: ProviderSummaryItem['connectionStatus']) => {
     if (st === 'connected') return ui.stConnected;
+    if (st === 'locked') return ui.stLocked;
     if (st === 'failing') return ui.stFailing;
     if (st === 'cooldown') return ui.stCooldown;
     if (st === 'unavailable') return ui.stUnavail;
     return ui.stNotConf;
   };
 
+  const renderVaultSheets = () => (
+    <>
+      <UnlockVaultSheet
+        open={unlockSheetOpen}
+        accountIdentifier={accountIdentifier}
+        locale={locale}
+        isLegacyLocked={vaultStatus?.isLegacyLocked === true}
+        onClose={() => setUnlockSheetOpen(false)}
+        onUnlocked={() => {
+          void refreshVaultStatus();
+          void loadCatalog();
+          if (selectedId) void openProvider(selectedId);
+        }}
+        onResetComplete={(newKey) => {
+          setSaveSheetKey(newKey);
+          void refreshVaultStatus();
+          void loadCatalog();
+          if (selectedId) void openProvider(selectedId);
+        }}
+      />
+      <SaveRecoveryKeySheet
+        open={Boolean(saveSheetKey)}
+        recoveryKey={saveSheetKey ?? ''}
+        accountIdentifier={accountIdentifier}
+        locale={locale}
+        onClose={() => setSaveSheetKey(null)}
+      />
+    </>
+  );
+
   if (selectedId) {
     const p = detail?.provider;
     return (
       <section className="pc-root" dir={isRtl ? 'rtl' : 'ltr'} data-testid="provider-detail-view">
+        {vaultStatus?.state === 'locked' && (
+          <VaultLockedBanner
+            locale={locale}
+            lockedKeyCount={vaultStatus.lockedKeyCount}
+            isLegacyLocked={vaultStatus.isLegacyLocked}
+            onUnlockClick={() => setUnlockSheetOpen(true)}
+          />
+        )}
         <div className="pc-detail-header">
           <button
             type="button"
@@ -1499,14 +1580,18 @@ export default function ProviderCenter({
                                   ? 'connected'
                                   : k.status === 'cooldown'
                                     ? 'cooldown'
-                                    : 'failing'
+                                    : k.status === 'locked'
+                                      ? 'locked'
+                                      : 'failing'
                               }`}
                             >
                               {k.status === 'ready'
                                 ? ui.keyStatusReady
                                 : k.status === 'cooldown'
                                   ? ui.keyStatusCooldown
-                                  : ui.keyStatusFailing}
+                                  : k.status === 'locked'
+                                    ? ui.keyStatusLocked
+                                    : ui.keyStatusFailing}
                             </span>
                           </div>
                           <code dir="ltr">{k.maskedValue}</code>
@@ -2037,12 +2122,21 @@ export default function ProviderCenter({
           </>
           );
         })()}
+        {renderVaultSheets()}
       </section>
     );
   }
 
   return (
     <section className="pc-root" dir={isRtl ? 'rtl' : 'ltr'} data-testid="provider-center">
+      {vaultStatus?.state === 'locked' && (
+        <VaultLockedBanner
+          locale={locale}
+          lockedKeyCount={vaultStatus.lockedKeyCount}
+          isLegacyLocked={vaultStatus.isLegacyLocked}
+          onUnlockClick={() => setUnlockSheetOpen(true)}
+        />
+      )}
       <div className="pc-top-bar">
         <div className="pc-title-block">
           <h1>{ui.title}</h1>
@@ -2226,6 +2320,7 @@ export default function ProviderCenter({
           ))}
         </div>
       )}
+      {renderVaultSheets()}
     </section>
   );
 }
