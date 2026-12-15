@@ -151,7 +151,7 @@ test('permission system strictly gates tools when AI Agent is OFF and unlocks al
   assert.ok(promptVideoEditOnly.includes('Video Edit (ENABLED'));
   assert.ok(promptVideoEditOnly.includes('```yfactory-edit'));
   assert.ok(
-    promptVideoEditOnly.includes('ACTIVE CAPABILITY OVERRIDE — VIDEO EDIT STUDIO IS ENABLED RIGHT NOW'),
+    promptVideoEditOnly.includes('ACTIVE CAPABILITY OVERRIDE — AI-FIRST VIDEO EDIT IS ENABLED RIGHT NOW'),
   );
   assert.ok(promptVideoEditOnly.includes('Code Video (OFF'));
   assert.ok(!promptVideoEditOnly.includes('SCHEDULED FOR NEXT RELEASE'));
@@ -175,7 +175,7 @@ test('permission system strictly gates tools when AI Agent is OFF and unlocks al
   assert.ok(promptMasterAgent.includes('Video Edit (ENABLED'));
   assert.ok(promptMasterAgent.includes('Code Video (ENABLED'));
   assert.ok(
-    promptMasterAgent.includes('ACTIVE CAPABILITY OVERRIDE — VIDEO EDIT STUDIO IS ENABLED RIGHT NOW'),
+    promptMasterAgent.includes('ACTIVE CAPABILITY OVERRIDE — AI-FIRST VIDEO EDIT IS ENABLED RIGHT NOW'),
   );
   assert.ok(promptMasterAgent.includes('ACTIVE CAPABILITY OVERRIDE — CODE VIDEO IS ENABLED RIGHT NOW'));
   assert.ok(!promptMasterAgent.includes('SCHEDULED FOR NEXT RELEASE'));

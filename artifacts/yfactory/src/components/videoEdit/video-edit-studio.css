@@ -55,10 +55,10 @@
 }
 
 .yf-ve-title-input {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 110px;
+  min-width: 96px;
   height: 40px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
@@ -305,11 +305,15 @@
   top: 0;
   bottom: 0;
   border-inline-start: 1px solid rgba(255, 255, 255, 0.14);
-  padding-inline-start: 4px;
+  padding-inline-start: 6px;
   font-size: 10px;
   line-height: 22px;
   color: #71717a;
   pointer-events: none;
+}
+
+.yf-ve-ruler-tick:first-child {
+  padding-inline-start: 10px;
 }
 
 .yf-ve-lane {
@@ -724,6 +728,197 @@
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
+  transition: filter 140ms ease, opacity 140ms ease;
+}
+
+.yf-ve-summary-open-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.yf-ve-summary-open-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.yf-ve-inline-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.yf-ve-inline-canvas-wrap {
+  width: 100%;
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0c0c0e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.yf-ve-inline-canvas-wrap.is-portrait {
+  max-width: 215px;
+}
+
+.yf-ve-inline-no-media {
+  margin: 0;
+  font-size: 12px;
+  color: #a1a1aa;
+  text-align: center;
+  line-height: 1.4;
+}
+
+.yf-ve-inline-transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.yf-ve-inline-details {
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.yf-ve-inline-details-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e4e4e7;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.yf-ve-inline-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.yf-ve-inline-details-chevron {
+  flex-shrink: 0;
+  color: #a1a1aa;
+  transition: transform 160ms ease;
+}
+
+.yf-ve-inline-details[open] .yf-ve-inline-details-chevron {
+  transform: rotate(180deg);
+}
+
+.yf-ve-inline-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+
+.yf-ve-inline-edit-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #d4d4d8;
+  line-height: 1.45;
+}
+
+.yf-ve-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yf-ve-inline-export-btn {
+  flex: 1 1 160px;
+}
+
+.yf-ve-summary-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #d4d4d8;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.yf-ve-summary-secondary-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
+}
+
+.yf-ve-inline-export-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.yf-ve-inline-export-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #efb14a;
+}
+
+.yf-ve-inline-error {
+  margin: 0;
+  font-size: 12px;
+  color: #f87171;
+  line-height: 1.4;
+}
+
+@media (max-width: 430px) {
+  .yf-ve-header {
+    gap: 4px;
+    padding: 8px 8px;
+  }
+
+  .yf-ve-icon-btn {
+    min-width: 38px;
+    padding: 0 6px;
+  }
+
+  .yf-ve-ar-pill {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .yf-ve-export-btn {
+    padding: 0 10px;
+    font-size: 13px;
+  }
 }
 
 .yf-ve-hidden-input {

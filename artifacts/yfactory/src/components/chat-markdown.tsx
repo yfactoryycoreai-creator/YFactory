@@ -11,7 +11,11 @@ import {
   type CodeVideoClipDescriptor,
   type CodeVideoMediaAsset,
 } from "@/lib/codeVideo";
-import type { AiVideoEditPlan } from "@/lib/videoEdit";
+import type {
+  AiVideoEditPlan,
+  ChatVideoEditMediaSource,
+  VideoEditProject,
+} from "@/lib/videoEdit";
 import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
 import {
   splitIntoFadeWordParts,
@@ -27,9 +31,10 @@ type ChatMarkdownProps = {
   locale?: string;
   onCopyLink?: (url: string) => void;
   codeVideoAssets?: CodeVideoMediaAsset[];
+  videoEditSources?: ChatVideoEditMediaSource[];
   allowCodeVideoJsonFallback?: boolean;
   onSendCodeVideoToEdit?: (clip: CodeVideoClipDescriptor) => void;
-  onOpenVideoEditPlan?: (plan: AiVideoEditPlan) => void;
+  onOpenVideoEditPlan?: (plan: AiVideoEditPlan, project?: VideoEditProject) => void;
 };
 
 type MarkdownBlock =
@@ -462,9 +467,10 @@ type MemoMarkdownChunkProps = {
   copiedLabel: string;
   locale: string;
   codeVideoAssets?: CodeVideoMediaAsset[];
+  videoEditSources?: ChatVideoEditMediaSource[];
   allowCodeVideoJsonFallback?: boolean;
   onSendCodeVideoToEdit?: (clip: CodeVideoClipDescriptor) => void;
-  onOpenVideoEditPlan?: (plan: AiVideoEditPlan) => void;
+  onOpenVideoEditPlan?: (plan: AiVideoEditPlan, project?: VideoEditProject) => void;
   onLinkPress: (url: string, label: string) => void;
 };
 
@@ -482,6 +488,7 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
   copiedLabel,
   locale,
   codeVideoAssets,
+  videoEditSources,
   allowCodeVideoJsonFallback = false,
   onSendCodeVideoToEdit,
   onOpenVideoEditPlan,
@@ -507,6 +514,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                   key={key}
                   rawJson={block.code}
                   locale={locale}
+                  mediaAssets={codeVideoAssets}
+                  extraSources={videoEditSources}
                   onOpenInStudio={onOpenVideoEditPlan}
                 />
               );
@@ -680,6 +689,7 @@ export default function ChatMarkdown({
   locale = "en",
   onCopyLink,
   codeVideoAssets,
+  videoEditSources,
   allowCodeVideoJsonFallback = false,
   onSendCodeVideoToEdit,
   onOpenVideoEditPlan,
@@ -759,6 +769,7 @@ export default function ChatMarkdown({
           copiedLabel={copiedLabel}
           locale={locale}
           codeVideoAssets={codeVideoAssets}
+          videoEditSources={videoEditSources}
           allowCodeVideoJsonFallback={allowCodeVideoJsonFallback}
           onSendCodeVideoToEdit={onSendCodeVideoToEdit}
           onOpenVideoEditPlan={onOpenVideoEditPlan}

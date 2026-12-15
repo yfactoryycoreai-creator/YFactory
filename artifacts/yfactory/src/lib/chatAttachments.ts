@@ -27,6 +27,13 @@ export type PendingAttachment = {
   textContent?: string;
   textPreview?: string;
   modelReadable?: boolean;
+  mediaMeta?: {
+    durationSec?: number;
+    width?: number;
+    height?: number;
+    aspectRatio?: string;
+    hasAudio?: boolean;
+  };
 };
 
 export type UploadedAttachmentResult = {

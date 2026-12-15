@@ -1,11 +1,13 @@
-import type { CodeVideoMediaAsset } from "../codeVideo/types";
+import type { CodeVideoMediaAsset, CodeVideoSpec } from "../codeVideo/types";
 import {
   addTextOverlay,
   createEmptyVideoEditProject,
+  createVideoClipFromCodeVideo,
   createVideoClipFromMedia,
   normalizeFilter,
   normalizeSpeed,
   recomputeProjectDuration,
+  splitClipAtTime,
   trimClip,
   updateClipFilter,
   updateClipSpeed,
@@ -26,6 +28,7 @@ export type AiEditClipInstruction = {
   name?: string;
   trimStartSec?: number;
   trimEndSec?: number;
+  splitAtSec?: number;
   durationSec?: number;
   speed?: VideoEditSpeed;
   filter?: VideoEditFilter;
@@ -46,12 +49,18 @@ export type AiEditOverlayInstruction = {
   animation?: TextOverlayAnimation;
 };
 
+export type AiEditAudioInstruction = {
+  muted?: boolean;
+  volume?: number;
+};
+
 export type AiVideoEditPlan = {
   title: string;
   summary?: string;
   aspectRatio: VideoEditAspectRatio;
   globalFilter?: VideoEditFilter;
   globalSpeed?: VideoEditSpeed;
+  audio?: AiEditAudioInstruction;
   clips: AiEditClipInstruction[];
   textOverlays: AiEditOverlayInstruction[];
 };
@@ -62,10 +71,11 @@ export type ParseAiVideoEditResult =
 
 export type ChatVideoEditMediaSource = {
   id: string;
-  kind: "video" | "image";
+  kind: "video" | "image" | "code-video";
   url: string;
   label?: string;
   durationSec?: number;
+  codeVideoSpec?: CodeVideoSpec;
 };
 
 function stripJsonCommentsAndTrailingCommas(raw: string): string {
@@ -183,6 +193,17 @@ export function parseAiVideoEditPlan(raw: string): ParseAiVideoEditResult {
   const rawGlobalSpeed = finiteNumber(obj.speed ?? obj.globalSpeed);
   const globalSpeed =
     rawGlobalSpeed !== undefined ? normalizeSpeed(rawGlobalSpeed) : undefined;
+  const rawAudio =
+    obj.audio && typeof obj.audio === "object"
+      ? (obj.audio as Record<string, unknown>)
+      : null;
+  const audioVol = rawAudio ? finiteNumber(rawAudio.volume) : undefined;
+  const audio: AiEditAudioInstruction | undefined = rawAudio
+    ? {
+        muted: typeof rawAudio.muted === "boolean" ? rawAudio.muted : undefined,
+        volume: audioVol !== undefined ? Math.max(0, Math.min(1, audioVol)) : undefined,
+      }
+    : undefined;
 
   const rawClips = Array.isArray(obj.clips) ? obj.clips : [];
   const clips: AiEditClipInstruction[] = rawClips
@@ -192,6 +213,7 @@ export function parseAiVideoEditPlan(raw: string): ParseAiVideoEditResult {
       const speedNum = finiteNumber(item.speed);
       const trimStart = finiteNumber(item.trimStartSec ?? item.trimStart);
       const trimEnd = finiteNumber(item.trimEndSec ?? item.trimEnd);
+      const splitAt = finiteNumber(item.splitAtSec ?? item.splitSec);
       const durationSec = finiteNumber(item.durationSec ?? item.duration);
       const volume = finiteNumber(item.volume);
       const fitMode: VideoEditFitMode | undefined =
@@ -203,6 +225,7 @@ export function parseAiVideoEditPlan(raw: string): ParseAiVideoEditResult {
         name: typeof item.name === "string" ? item.name.trim() : undefined,
         trimStartSec: trimStart !== undefined ? Math.max(0, trimStart) : undefined,
         trimEndSec: trimEnd !== undefined ? Math.max(0.25, trimEnd) : undefined,
+        splitAtSec: splitAt !== undefined && splitAt > 0 ? splitAt : undefined,
         durationSec: durationSec !== undefined ? Math.max(0.25, durationSec) : undefined,
         speed: speedNum !== undefined ? normalizeSpeed(speedNum) : undefined,
         filter: typeof item.filter === "string" ? normalizeFilter(item.filter) : undefined,
@@ -255,6 +278,7 @@ export function parseAiVideoEditPlan(raw: string): ParseAiVideoEditResult {
       aspectRatio,
       globalFilter,
       globalSpeed,
+      ...(audio ? { audio } : {}),
       clips,
       textOverlays,
     },
@@ -272,7 +296,7 @@ function resolveMediaByRef(
   }
   const exact = sources.find((s) => s.id === ref);
   if (exact) return exact;
-  const idxMatch = /^(?:image|video|clip|attachment|generated|story):(\d+)$/i.exec(ref);
+  const idxMatch = /^(?:code-video|image|video|clip|attachment|generated|story):(\d+)$/i.exec(ref);
   if (idxMatch) {
     const idx = Number(idxMatch[1]);
     if (Number.isFinite(idx) && sources[idx]) return sources[idx]!;
@@ -288,15 +312,18 @@ export function buildProjectFromAiEditPlan(
   mediaAssets: CodeVideoMediaAsset[] = [],
   extraSources: ChatVideoEditMediaSource[] = [],
 ): VideoEditProject {
+  const seenIds = new Set<string>(extraSources.map((s) => s.id));
   const combinedSources: ChatVideoEditMediaSource[] = [
     ...extraSources,
-    ...mediaAssets.map((a) => ({
-      id: a.id,
-      kind: "image" as const,
-      url: a.url,
-      label: a.label,
-      durationSec: DEFAULT_IMAGE_CLIP_DURATION_SEC,
-    })),
+    ...mediaAssets
+      .filter((a) => !seenIds.has(a.id))
+      .map((a) => ({
+        id: a.id,
+        kind: "image" as const,
+        url: a.url,
+        label: a.label,
+        durationSec: DEFAULT_IMAGE_CLIP_DURATION_SEC,
+      })),
   ];
 
   let project = createEmptyVideoEditProject({
@@ -304,35 +331,71 @@ export function buildProjectFromAiEditPlan(
     aspectRatio: plan.aspectRatio,
   });
 
+  const buildClipFromSource = (
+    media: ChatVideoEditMediaSource,
+    idx: number,
+    instr?: AiEditClipInstruction,
+  ) => {
+    const filter = instr?.filter ?? plan.globalFilter ?? "none";
+    const speed = instr?.speed ?? plan.globalSpeed ?? 1;
+    const muted = instr?.muted ?? plan.audio?.muted ?? false;
+    const volume = instr?.volume ?? plan.audio?.volume ?? 1;
+
+    if (media.kind === "code-video" && media.codeVideoSpec) {
+      const baseClip = createVideoClipFromCodeVideo(
+        {
+          kind: "yfactory-code-video-clip",
+          version: 1,
+          title: instr?.name || media.label || media.codeVideoSpec.title,
+          aspectRatio: media.codeVideoSpec.aspectRatio,
+          fps: media.codeVideoSpec.fps,
+          durationSec: media.durationSec ?? 6,
+          sceneCount: media.codeVideoSpec.scenes.length,
+          spec: media.codeVideoSpec,
+        },
+        mediaAssets,
+      );
+      return {
+        ...baseClip,
+        fitMode: instr?.fitMode ?? baseClip.fitMode,
+        filter,
+        speed,
+        durationSec: Math.max(0.25, (baseClip.trimEndSec - baseClip.trimStartSec) / speed),
+        muted,
+        volume,
+      };
+    }
+
+    const baseClip = createVideoClipFromMedia({
+      sourceType: media.kind === "video" ? "video" : "image",
+      name: instr?.name || media.label || `${media.kind === "video" ? "Clip" : "Image"} ${idx + 1}`,
+      url: media.url,
+      durationSec:
+        instr?.durationSec ??
+        (instr?.trimEndSec !== undefined
+          ? Math.max(0.5, instr.trimEndSec)
+          : media.durationSec ?? DEFAULT_IMAGE_CLIP_DURATION_SEC),
+      fitMode: instr?.fitMode ?? "cover",
+      filter,
+      speed,
+    });
+    return {
+      ...baseClip,
+      muted,
+      volume,
+    };
+  };
+
   if (plan.clips.length > 0 && combinedSources.length > 0) {
     plan.clips.forEach((instr, idx) => {
       const media = resolveMediaByRef(instr.source, combinedSources, idx);
       if (!media) return;
-      const clip = createVideoClipFromMedia({
-        sourceType: media.kind,
-        name: instr.name || media.label || `${media.kind === "video" ? "Clip" : "Image"} ${idx + 1}`,
-        url: media.url,
-        durationSec:
-          instr.durationSec ??
-          (instr.trimEndSec !== undefined
-            ? Math.max(0.5, instr.trimEndSec)
-            : media.durationSec ?? DEFAULT_IMAGE_CLIP_DURATION_SEC),
-        fitMode: instr.fitMode ?? "cover",
-        filter: instr.filter ?? plan.globalFilter ?? "none",
-        speed: instr.speed ?? plan.globalSpeed ?? 1,
-      });
+      const clip = buildClipFromSource(media, idx, instr);
       project = {
         ...project,
         tracks: {
           ...project.tracks,
-          videoTrack: [
-            ...project.tracks.videoTrack,
-            {
-              ...clip,
-              muted: instr.muted ?? clip.muted,
-              volume: instr.volume ?? clip.volume,
-            },
-          ],
+          videoTrack: [...project.tracks.videoTrack, clip],
         },
       };
       if (instr.trimStartSec !== undefined || instr.trimEndSec !== undefined) {
@@ -344,18 +407,19 @@ export function buildProjectFromAiEditPlan(
           instr.trimEndSec ?? clip.trimEndSec,
         );
       }
+      project = recomputeProjectDuration(project);
+      if (instr.splitAtSec !== undefined && instr.splitAtSec > 0) {
+        const added = project.tracks.videoTrack.find((c) => c.id === clip.id);
+        if (added) {
+          const splitTimelineSec = added.startSec + instr.splitAtSec;
+          project = splitClipAtTime(project, "video", added.id, splitTimelineSec);
+        }
+      }
     });
   } else if (combinedSources.length > 0) {
-    // Auto-populate up to 6 conversation media assets with global filter/speed applied
+    // Auto-populate up to 6 conversation media assets with global filter/speed/audio applied
     combinedSources.slice(0, 6).forEach((media, idx) => {
-      const clip = createVideoClipFromMedia({
-        sourceType: media.kind,
-        name: media.label || `${media.kind === "video" ? "Clip" : "Image"} ${idx + 1}`,
-        url: media.url,
-        durationSec: media.durationSec ?? DEFAULT_IMAGE_CLIP_DURATION_SEC,
-        filter: plan.globalFilter ?? "none",
-        speed: plan.globalSpeed ?? 1,
-      });
+      const clip = buildClipFromSource(media, idx);
       project = {
         ...project,
         tracks: {

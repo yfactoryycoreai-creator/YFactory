@@ -27,6 +27,8 @@ import {
   DirectStreamAbortedError,
   DirectTransportError,
   runDirectChatWithFailover,
+  type DirectRetryInfo,
+  type DirectTransportDiagnostics,
 } from "@/lib/directAiTransport";
 import {
   resolveActiveKeyForModel,
@@ -80,6 +82,13 @@ export type StoredChatAttachmentMeta = {
   storagePath?: string;
   provider?: string;
   textPreview?: string;
+  mediaMeta?: {
+    durationSec?: number;
+    width?: number;
+    height?: number;
+    aspectRatio?: string;
+    hasAudio?: boolean;
+  };
 };
 
 export type StoredGeneratedImageRef = {
@@ -174,15 +183,18 @@ function sanitizeErrorDetail(raw: string | undefined): string | undefined {
 export class ChatApiError extends Error {
   readonly detail?: string;
   readonly httpStatus?: number | null;
+  readonly diagnostics?: DirectTransportDiagnostics;
   constructor(
     readonly code: ChatFailureCode,
     detail?: string,
     httpStatus?: number | null,
+    diagnostics?: DirectTransportDiagnostics,
   ) {
     super(detail || code);
     this.name = "ChatApiError";
     this.detail = sanitizeErrorDetail(detail);
     this.httpStatus = httpStatus ?? null;
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -198,25 +210,26 @@ function mapDirectError(err: unknown): ChatApiError | ChatStreamAbortedError {
   if (err instanceof DirectStreamAbortedError) return new ChatStreamAbortedError();
   if (err instanceof DirectTransportError) {
     const detail = sanitizeErrorDetail(err.message);
+    const diag = err.diagnostics;
     if (err.code === "cors_blocked_no_fallback") {
-      return new ChatApiError("missing_key", detail, err.httpStatus);
+      return new ChatApiError("missing_key", detail, err.httpStatus, diag);
     }
     if (err.code === "missing_key") {
-      return new ChatApiError("missing_key", detail, err.httpStatus);
+      return new ChatApiError("missing_key", detail, err.httpStatus, diag);
     }
     if (err.code === "auth_failed") {
-      return new ChatApiError("auth_failed", detail, err.httpStatus);
+      return new ChatApiError("auth_failed", detail, err.httpStatus, diag);
     }
     if (err.code === "rate_limited") {
-      return new ChatApiError("rate_limited", detail, err.httpStatus);
+      return new ChatApiError("rate_limited", detail, err.httpStatus, diag);
     }
     if (err.code === "model_not_found") {
-      return new ChatApiError("model_not_found", detail, err.httpStatus);
+      return new ChatApiError("model_not_found", detail, err.httpStatus, diag);
     }
     if (err.code === "bad_prompt") {
-      return new ChatApiError("bad_prompt", detail, err.httpStatus);
+      return new ChatApiError("bad_prompt", detail, err.httpStatus, diag);
     }
-    return new ChatApiError("timeout", detail, err.httpStatus);
+    return new ChatApiError("timeout", detail, err.httpStatus, diag);
   }
   const fallbackDetail = err instanceof Error ? sanitizeErrorDetail(err.message) : undefined;
   return new ChatApiError("timeout", fallbackDetail);
@@ -405,6 +418,7 @@ export async function streamChatCompletion(
   options: {
     signal?: AbortSignal;
     onDelta: (chunk: string) => void;
+    onRetry?: (info: DirectRetryInfo) => void;
   },
 ): Promise<string> {
   try {
@@ -423,6 +437,7 @@ export async function streamChatCompletion(
       stream: true,
       signal: options.signal,
       onDelta: options.onDelta,
+      onRetry: options.onRetry,
       onKeySuccess: (keyId) => {
         void clearBrowserKeyFailure(keyId);
       },

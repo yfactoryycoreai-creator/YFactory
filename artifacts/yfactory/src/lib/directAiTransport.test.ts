@@ -4,13 +4,20 @@ import {
   buildCloudflareEndpoints,
   DirectTransportError,
   fetchLiveModelsDirect,
+  formatDirectTransportDiagnostics,
   normalizeCloudflareBaseUrl,
   parseCloudflareCredential,
   resolveDirectProviderRoute,
   runDirectChatWithFailover,
+  sanitizeDiagnosticSnippet,
   stripTrailingClientV4ForRelay,
   testProviderConnectionDirect,
+  toAnthropicMessages,
+  toGeminiPayload,
+  toOpenAiMessages,
 } from "./directAiTransport.ts";
+import { buildFullUserMessageForModel, createPastedContentItem } from "./pastedContent.ts";
+import { resolveActiveKeyForModel } from "./modelKeyResolver.ts";
 
 test("parseCloudflareCredential parses valid formats and rejects missing accountId or URLs", () => {
   assert.deepEqual(parseCloudflareCredential("acc123:tok_secret_456"), {
@@ -293,4 +300,168 @@ test("runDirectChatWithFailover routes Cloudflare chat to /accounts/{accountId}/
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("Pasted content-only messages serialize into single clean non-empty parts across Gemini, OpenAI, and Anthropic", () => {
+  const longPaste = createPastedContentItem("A".repeat(5200));
+  const combined = buildFullUserMessageForModel("", [longPaste]);
+  assert.ok(combined.includes("--- Pasted content ---"));
+  assert.ok(combined.includes("A".repeat(5200)));
+
+  const messages = [
+    { role: "system" as const, content: "You are helpful." },
+    { role: "user" as const, content: "" },
+    { role: "user" as const, content: combined },
+  ];
+
+  const gemini = toGeminiPayload(messages);
+  assert.equal(gemini.contents.length, 1);
+  assert.equal(gemini.contents[0]!.role, "user");
+  assert.equal(gemini.contents[0]!.parts.length, 1);
+  assert.equal(gemini.contents[0]!.parts[0]!.text, combined);
+
+  const openai = toOpenAiMessages(messages);
+  assert.equal(openai.length, 2);
+  assert.equal(openai[1]!.content, combined);
+
+  const anthropic = toAnthropicMessages(messages);
+  assert.equal(anthropic.length, 1);
+  assert.equal(anthropic[0]!.content, combined);
+});
+
+test("Transient HTTP 503 triggers automatic retry with key rotation, does NOT lock single key into cooldown, and surfaces sanitized diagnostics", async () => {
+  const originalFetch = globalThis.fetch;
+
+  // 1. Auto-retry succeeds on attempt 2 and rotates keys when 2 keys are configured
+  const seenKeys: string[] = [];
+  const retryEvents: Array<{ attempt: number; maxRetries: number; status: number | null }> = [];
+  let callCount = 0;
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    callCount += 1;
+    seenKeys.push(new Headers(init?.headers).get("x-goog-api-key") ?? "");
+    if (callCount === 1) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 503,
+            status: "UNAVAILABLE",
+            message: "This model is currently experiencing high demand.",
+          },
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: "Recovered after 503!" }] } }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const out = await runDirectChatWithFailover({
+      providerId: "gemini",
+      model: "gemini-2.5-flash",
+      messages: [{ role: "user", content: "Hello" }],
+      keys: [
+        { id: "k1", apiKey: "AIzaKeyOne1234567890" },
+        { id: "k2", apiKey: "AIzaKeyTwo0987654321" },
+      ],
+      stream: false,
+      retryDelaysMs: [1, 1],
+      onRetry: (info) =>
+        retryEvents.push({
+          attempt: info.attempt,
+          maxRetries: info.maxRetries,
+          status: info.status,
+        }),
+    });
+    assert.equal(out.reply, "Recovered after 503!");
+    assert.equal(out.keyIdUsed, "k2");
+    assert.deepEqual(seenKeys, ["AIzaKeyOne1234567890", "AIzaKeyTwo0987654321"]);
+    assert.deepEqual(retryEvents, [{ attempt: 1, maxRetries: 2, status: 503 }]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 2. Single-key 503 retries twice, does NOT lock the user's only key, and redacts secrets in diagnostics
+  let singleKeyFailures = 0;
+  let singleKeyAttempts = 0;
+
+  globalThis.fetch = (async () => {
+    singleKeyAttempts += 1;
+    return new Response(
+      JSON.stringify({
+        error: {
+          code: 503,
+          status: "UNAVAILABLE",
+          message: "Overloaded for key AIzaSySecretKeyLeak999999999",
+        },
+      }),
+      { status: 503, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () =>
+        runDirectChatWithFailover({
+          providerId: "gemini",
+          model: "gemini-2.5-flash",
+          messages: [{ role: "user", content: "Long prompt" }],
+          keys: [{ id: "only_key", apiKey: "AIzaSySecretKeyLeak999999999" }],
+          stream: false,
+          retryDelaysMs: [1, 1],
+          onKeyFailure: () => {
+            singleKeyFailures += 1;
+          },
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof DirectTransportError);
+        assert.equal(err.httpStatus, 503);
+        assert.ok(err.diagnostics);
+        assert.equal(err.diagnostics!.providerId, "gemini");
+        assert.equal(err.diagnostics!.modelId, "gemini-2.5-flash");
+        assert.equal(err.diagnostics!.httpStatus, 503);
+        assert.equal(err.diagnostics!.attempts, 3);
+        assert.ok(err.diagnostics!.upstreamMessage?.includes("UNAVAILABLE"));
+        assert.ok(!err.diagnostics!.upstreamMessage?.includes("AIzaSySecretKeyLeak999999999"));
+        const formattedEn = formatDirectTransportDiagnostics(err.diagnostics!, "en");
+        const formattedAr = formatDirectTransportDiagnostics(err.diagnostics!, "ar");
+        assert.ok(formattedEn.includes("HTTP 503"));
+        assert.ok(formattedEn.includes("gemini-2.5-flash"));
+        assert.ok(formattedEn.includes("[redacted]"));
+        assert.ok(formattedAr.includes("HTTP 503"));
+        return true;
+      },
+    );
+    assert.equal(singleKeyAttempts, 3);
+    assert.equal(singleKeyFailures, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 3. Manual Retry bypasses soft cooldown immediately via allowCooldownFallback
+  const now = 1_700_000_000_000;
+  const softCooldownKey = {
+    id: "k_cool",
+    provider: "gemini",
+    enabled: true,
+    isDefault: true,
+    createdAt: 1000,
+    status: "cooldown" as const,
+    cooldownUntil: now + 24_000,
+    models: ["gemini-2.5-flash"],
+    value: "AIzaValidKey1234567890",
+  };
+  const bypassed = resolveActiveKeyForModel(
+    [softCooldownKey],
+    { provider: "gemini", keyId: "k_cool", modelName: "gemini-2.5-flash" },
+    { now, requireSecret: true, allowCooldownFallback: true },
+  );
+  assert.equal(bypassed.readiness, "ready");
+  assert.equal(bypassed.activeKeys.length, 1);
+  assert.equal(sanitizeDiagnosticSnippet("Bearer sk-secret-1234567890"), "[redacted]");
 });

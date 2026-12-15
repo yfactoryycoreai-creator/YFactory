@@ -4480,6 +4480,7 @@
   color: var(--chat-muted, var(--app-secondary, #9a9aa3));
   overflow-wrap: anywhere;
   word-break: break-word;
+  white-space: pre-line;
   unicode-bidi: plaintext;
 }
 
