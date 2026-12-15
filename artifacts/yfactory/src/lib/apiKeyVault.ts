@@ -18,7 +18,7 @@ import {
 } from "@/lib/e2eeBrowserVault";
 
 export type ProviderKey = string;
-export type ProviderKeyStatus = "ready" | "failing" | "cooldown";
+export type ProviderKeyStatus = "ready" | "failing" | "cooldown" | "locked";
 export type SecretModelType = "images" | "video" | "text";
 export type SecretUsage = "chat";
 
@@ -167,7 +167,11 @@ export async function loadStorageUsage(_idToken: string): Promise<StorageUsage> 
   const uid = requireSignedInUid();
   const keys = await listBrowserVaultKeys();
   const hasCloudinary = keys.some(
-    (k) => k.provider === "cloudinary" && k.enabled && k.status !== "failing",
+    (k) =>
+      k.provider === "cloudinary" &&
+      k.enabled &&
+      k.status !== "failing" &&
+      k.status !== "locked",
   );
 
   let usedBytes = 0;
@@ -215,11 +219,12 @@ export async function loadKeyPoolStatus(
       credentialCount: matched.length,
       credentials: matched.map((k, index) => ({
         index,
-        state: !k.enabled || k.status === "failing"
-          ? "disabled"
-          : k.status === "cooldown"
-            ? "cooldown"
-            : "ready",
+        state:
+          !k.enabled || k.status === "failing" || k.status === "locked"
+            ? "disabled"
+            : k.status === "cooldown"
+              ? "cooldown"
+              : "ready",
         ...(k.cooldownUntil ? { until: k.cooldownUntil } : {}),
       })),
     };

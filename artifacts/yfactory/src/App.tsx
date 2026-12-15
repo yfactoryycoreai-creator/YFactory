@@ -55,6 +55,7 @@ import {
   sendYFactoryNotification,
   type NotificationUiState,
 } from '@/lib/yfactoryNotifications';
+import { SaveRecoveryKeySheet } from '@/components/vault-recovery-sheets';
 import {
   applyDocumentLanguage,
   changeAppLanguage,
@@ -1464,7 +1465,13 @@ function ProtectedSettings() {
 
   const initialSubview: SettingsSubview = (() => {
     const view = new URLSearchParams(window.location.search).get('view');
-    if (view === 'api-keys' || view === 'skills' || view === 'profile') {
+    if (
+      view === 'api-keys' ||
+      view === 'vault-security' ||
+      view === 'storage-about' ||
+      view === 'skills' ||
+      view === 'profile'
+    ) {
       return view;
     }
     return null;
@@ -1569,6 +1576,66 @@ function ProtectedSettings() {
   );
 }
 
+function VaultBootstrapHost() {
+  const { user } = useAuth();
+  const { i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const [promptRecoveryKey, setPromptRecoveryKey] = useState<string | null>(null);
+  const bootstrappedUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      bootstrappedUidRef.current = null;
+      setPromptRecoveryKey(null);
+      return;
+    }
+    if (bootstrappedUidRef.current === user.uid) return;
+    bootstrappedUidRef.current = user.uid;
+
+    let active = true;
+    void (async () => {
+      try {
+        const { ensureBrowserVaultInitialized } = await import('@/lib/e2eeBrowserVault');
+        const init = await ensureBrowserVaultInitialized();
+        if (active && init.shouldPromptBackup && init.recoveryKey) {
+          setPromptRecoveryKey(init.recoveryKey);
+        }
+      } catch {
+        // Non-blocking: vault can still be initialized or unlocked from Settings / Provider Center
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [user?.uid]);
+
+  useEffect(() => {
+    const onPromptBackup = (event: Event) => {
+      const detail = (event as CustomEvent<{ recoveryKey?: string }>).detail;
+      if (detail?.recoveryKey) {
+        setPromptRecoveryKey(detail.recoveryKey);
+      }
+    };
+    window.addEventListener('yfactory:e2ee-vault-prompt-backup', onPromptBackup);
+    return () => {
+      window.removeEventListener('yfactory:e2ee-vault-prompt-backup', onPromptBackup);
+    };
+  }, []);
+
+  if (!user || !promptRecoveryKey) return null;
+
+  return (
+    <SaveRecoveryKeySheet
+      open={Boolean(promptRecoveryKey)}
+      recoveryKey={promptRecoveryKey}
+      accountIdentifier={user.email || user.uid}
+      locale={locale}
+      onClose={() => setPromptRecoveryKey(null)}
+    />
+  );
+}
+
 function Router() {
   return (
     // Keep a shared shell (sidebar, navbar) outside the boundary so it
@@ -1597,6 +1664,7 @@ function App() {
           <LocaleDirectionSync />
           <AuthProvider>
             <Router />
+            <VaultBootstrapHost />
           </AuthProvider>
         </WouterRouter>
         <Toaster />

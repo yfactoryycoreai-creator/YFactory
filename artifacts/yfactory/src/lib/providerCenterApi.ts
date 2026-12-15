@@ -65,6 +65,7 @@ export type ProviderConnectionStatus =
   | "connected"
   | "failing"
   | "cooldown"
+  | "locked"
   | "not_configured"
   | "unavailable";
 
@@ -115,7 +116,7 @@ export type ProviderKeyItem = {
   enabled: boolean;
   isDefault: boolean;
   createdAt: number;
-  status: "ready" | "failing" | "cooldown";
+  status: "ready" | "failing" | "cooldown" | "locked";
   cooldownUntil?: number;
   models: string[];
   customBaseUrl?: string | null;
@@ -193,7 +194,7 @@ export type ProviderRecommendationItem = {
   providerId: string;
   providerName: string;
   score: number;
-  connectionStatus: "connected" | "cooldown" | "failing" | "not_configured";
+  connectionStatus: "connected" | "cooldown" | "failing" | "locked" | "not_configured";
   hasReadyKey: boolean;
   hasFreeTier: boolean;
   chatAdapterReady: boolean;
@@ -239,6 +240,7 @@ function computeConnectionStatus(
   if (enabled.length === 0) return "not_configured";
   if (enabled.some((k) => k.status === "ready")) return "connected";
   if (enabled.some((k) => k.status === "cooldown")) return "cooldown";
+  if (enabled.some((k) => k.status === "locked")) return "locked";
   return "failing";
 }
 

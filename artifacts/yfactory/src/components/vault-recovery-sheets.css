@@ -1,0 +1,327 @@
+/* Zero-Knowledge Vault Recovery Sheets, Banners & Settings Cards */
+
+.yf-vault-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding-bottom: 8px;
+}
+
+.yf-vault-key-box {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid rgba(212, 168, 83, 0.35);
+  background: rgba(212, 168, 83, 0.08);
+  padding: 14px;
+  min-width: 0;
+}
+
+.yf-vault-key-code {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1.55;
+  letter-spacing: 0.03em;
+  color: var(--app-text, #f5f5f4);
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  user-select: all;
+  text-align: start;
+}
+
+.yf-vault-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--app-secondary, #a8a29e);
+}
+
+.yf-vault-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.yf-vault-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.12));
+  background: var(--app-surface-2, rgba(255, 255, 255, 0.05));
+  color: var(--app-text, #f5f5f4);
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  flex: 1 1 140px;
+}
+
+.yf-vault-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.yf-vault-btn.is-gold {
+  background: linear-gradient(135deg, #d4a853 0%, #c1923a 100%);
+  border-color: rgba(212, 168, 83, 0.65);
+  color: #161513;
+}
+
+.yf-vault-btn.is-gold:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.yf-vault-btn.is-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.yf-vault-btn.is-danger {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+}
+
+.yf-vault-btn.is-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.yf-vault-btn.is-full {
+  width: 100%;
+  flex: 1 1 100%;
+}
+
+.yf-vault-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.yf-vault-field-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text, #f5f5f4);
+  margin-bottom: 6px;
+}
+
+.yf-vault-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.16));
+  background: var(--app-surface-2, rgba(255, 255, 255, 0.04));
+  padding-inline: 12px 6px;
+  min-width: 0;
+}
+
+.yf-vault-input-wrap:focus-within {
+  border-color: rgba(212, 168, 83, 0.7);
+}
+
+.yf-vault-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--app-text, #f5f5f4);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 16px; /* Prevents iOS Safari auto-zoom */
+  line-height: 1.4;
+  outline: none;
+}
+
+.yf-vault-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--app-secondary, #a8a29e);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.yf-vault-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--app-text, #f5f5f4);
+}
+
+.yf-vault-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.yf-vault-ok {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.1);
+  color: #6ee7b7;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.yf-vault-reset-divider {
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--app-border, rgba(255, 255, 255, 0.1));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.yf-vault-reset-label {
+  font-size: 13px;
+  color: var(--app-secondary, #a8a29e);
+}
+
+/* Vault Locked Banner (Provider Center & Agent Model Picker) */
+.yf-vault-locked-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(212, 168, 83, 0.42);
+  background: rgba(212, 168, 83, 0.09);
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.yf-vault-locked-banner-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.yf-vault-locked-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(212, 168, 83, 0.18);
+  color: #e5be70;
+  flex-shrink: 0;
+}
+
+.yf-vault-locked-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.yf-vault-locked-banner-copy strong {
+  font-size: 14px;
+  color: var(--app-text, #f5f5f4);
+}
+
+.yf-vault-locked-banner-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--app-secondary, #a8a29e);
+}
+
+/* Settings Vault Security & Storage Cleaner Cards */
+.yf-vault-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.yf-vault-status-pill.is-unlocked {
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+}
+
+.yf-vault-status-pill.is-locked {
+  background: rgba(212, 168, 83, 0.18);
+  color: #e5be70;
+}
+
+.yf-storage-cleaner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--app-border, rgba(255, 255, 255, 0.08));
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.yf-storage-cleaner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.yf-storage-cleaner-copy strong {
+  font-size: 14px;
+  color: var(--app-text, #f5f5f4);
+}
+
+.yf-storage-cleaner-copy small {
+  font-size: 12.5px;
+  color: var(--app-secondary, #a8a29e);
+}
+
+.yf-storage-protection-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(52, 211, 153, 0.08);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--app-secondary, #d6d3d1);
+}
+
+.yf-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

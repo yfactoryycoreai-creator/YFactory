@@ -323,7 +323,8 @@
   background: color-mix(in srgb, var(--app-danger) 14%, transparent);
 }
 
-.pc-status-badge.is-cooldown {
+.pc-status-badge.is-cooldown,
+.pc-status-badge.is-locked {
   color: var(--app-accent-text);
   background: color-mix(in srgb, var(--app-accent) 14%, transparent);
 }

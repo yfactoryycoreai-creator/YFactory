@@ -15,8 +15,40 @@ import {
 } from "firebase/firestore";
 import { auth, firestore } from "@/lib/firebase";
 import { findCatalogProvider } from "@/lib/browserProviderCatalog";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  decryptWithVaultKey,
+  encryptWithVaultKey,
+  parseVaultV2Metadata,
+  type VaultV2CanaryMetadata,
+} from "@/lib/vaultRecoveryCrypto";
+import {
+  ensureVaultV2Initialized,
+  inspectVaultStatus,
+  resetVaultV2,
+  rotateVaultV2RecoveryKey,
+  unlockVaultV2WithRecoveryKey,
+  type LocalVaultKeyStore,
+  type LocalVaultRecord,
+  type RemoteVaultStore,
+  type StoredKeyDocMinimal,
+  type VaultInitResult,
+  type VaultResetResult,
+  type VaultRotateResult,
+  type VaultStatusSnapshot,
+  type VaultUnlockResult,
+} from "@/lib/vaultV2Engine";
 
-export type BrowserVaultKeyStatus = "ready" | "failing" | "cooldown";
+export type {
+  VaultInitResult,
+  VaultResetResult,
+  VaultRotateResult,
+  VaultStatusSnapshot,
+  VaultUnlockResult,
+};
+
+export type BrowserVaultKeyStatus = "ready" | "failing" | "cooldown" | "locked";
 
 export type BrowserVaultKeyMetadata = {
   id: string;
@@ -31,7 +63,7 @@ export type BrowserVaultKeyMetadata = {
   cooldownUntil?: number;
   models: string[];
   customBaseUrl?: string | null;
-  cryptoMode: "device_idb" | "passphrase_pbkdf2";
+  cryptoMode: "recovery_v2" | "device_idb" | "passphrase_pbkdf2";
 };
 
 export type BrowserDecryptedKey = BrowserVaultKeyMetadata & {
@@ -78,19 +110,35 @@ type StoredE2eeDoc = DocumentData & {
   failureStatus?: unknown;
   cooldownUntil?: unknown;
   cryptoMode?: unknown;
+  vaultVersion?: unknown;
   createdAt?: unknown;
 };
 
-const IDB_NAME = "yfactory_e2ee_keystore_v1";
+export const E2EE_KEYSTORE_IDB_NAME = "yfactory_e2ee_keystore_v1";
+const IDB_NAME = E2EE_KEYSTORE_IDB_NAME;
 const IDB_STORE = "keys";
 const PBKDF2_ITERATIONS = 250_000;
 
 export const E2EE_VAULT_UPDATED_EVENT = "yfactory:e2ee-vault-updated";
+export const E2EE_VAULT_PROMPT_BACKUP_EVENT = "yfactory:e2ee-vault-prompt-backup";
 
 function notifyVaultUpdated(): void {
   if (typeof window === "undefined") return;
   try {
     window.dispatchEvent(new CustomEvent(E2EE_VAULT_UPDATED_EVENT));
+  } catch {
+    // ignore event dispatch errors in non-browser runtimes
+  }
+}
+
+export function notifyVaultPromptBackup(recoveryKey: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(E2EE_VAULT_PROMPT_BACKUP_EVENT, {
+        detail: { recoveryKey },
+      }),
+    );
   } catch {
     // ignore event dispatch errors in non-browser runtimes
   }
@@ -119,25 +167,6 @@ function vaultCollection(uid: string) {
     throw new Error("Firebase Firestore is not configured.");
   }
   return collection(firestore, "users", uid, "e2eeVault");
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(base64);
-  const buffer = new ArrayBuffer(binary.length);
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
 }
 
 export function maskApiKey(value: string): string {
@@ -192,34 +221,216 @@ function openKeyDb(): Promise<IDBDatabase> {
   });
 }
 
-async function getOrCreateDeviceAesKey(uid: string): Promise<CryptoKey> {
+async function idbGet<T>(key: string): Promise<T | null> {
+  if (typeof indexedDB === "undefined") return null;
   const db = await openKeyDb();
-  const recordKey = `device_aes_${uid}`;
   try {
-    const existing = await new Promise<CryptoKey | undefined>((resolve, reject) => {
+    return await new Promise<T | null>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, "readonly");
-      const req = tx.objectStore(IDB_STORE).get(recordKey);
-      req.onsuccess = () => resolve(req.result as CryptoKey | undefined);
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
       req.onerror = () => reject(req.error);
     });
-    if (existing) return existing;
-
-    const generated = await crypto.subtle.generateKey(
-      { name: "AES-GCM", length: 256 },
-      false, // Non-extractable key stays inside browser WebCrypto storage
-      ["encrypt", "decrypt"],
-    );
-
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).put(generated, recordKey);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    return generated;
   } finally {
     db.close();
   }
+}
+
+async function idbPut<T>(key: string, value: T): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  const db = await openKeyDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbDelete(key: string): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  const db = await openKeyDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+const browserLocalKeyStore: LocalVaultKeyStore = {
+  async getV2Record(uid: string): Promise<LocalVaultRecord | null> {
+    try {
+      const rec = await idbGet<LocalVaultRecord>(`vault_v2_${uid}`);
+      if (!rec || !rec.aesKey || typeof rec.salt !== "string") return null;
+      return rec;
+    } catch {
+      return null;
+    }
+  },
+  async setV2Record(uid: string, record: LocalVaultRecord): Promise<void> {
+    await idbPut(`vault_v2_${uid}`, record);
+  },
+  async deleteV2Record(uid: string): Promise<void> {
+    await idbDelete(`vault_v2_${uid}`).catch(() => undefined);
+  },
+  async getLegacyDeviceKey(uid: string): Promise<CryptoKey | null> {
+    try {
+      return await idbGet<CryptoKey>(`device_aes_${uid}`);
+    } catch {
+      return null;
+    }
+  },
+  async deleteLegacyDeviceKey(uid: string): Promise<void> {
+    await idbDelete(`device_aes_${uid}`).catch(() => undefined);
+  },
+};
+
+const browserRemoteVaultStore: RemoteVaultStore = {
+  async getVaultMeta(uid: string): Promise<VaultV2CanaryMetadata | null> {
+    if (!firestore) return null;
+    const snap = await getDoc(doc(firestore, "users", uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return parseVaultV2Metadata(data.vaultMeta);
+  },
+  async setVaultMeta(uid: string, meta: VaultV2CanaryMetadata): Promise<void> {
+    if (!firestore) throw new Error("Firebase Firestore is not configured.");
+    await setDoc(
+      doc(firestore, "users", uid),
+      { vaultMeta: meta, updatedAt: serverTimestamp() },
+      { merge: true },
+    );
+  },
+  async listRawKeyDocs(uid: string): Promise<StoredKeyDocMinimal[]> {
+    const snap = await getDocs(vaultCollection(uid));
+    return snap.docs.map((d) => {
+      const data = d.data() as StoredE2eeDoc;
+      return {
+        id: d.id,
+        iv: data.iv,
+        salt: data.salt,
+        ciphertext: data.ciphertext,
+        cryptoMode: data.cryptoMode,
+        vaultVersion: data.vaultVersion,
+        failureStatus: data.failureStatus,
+      };
+    });
+  },
+  async updateKeyDocCiphertext(
+    uid: string,
+    keyId: string,
+    payload: {
+      iv: string;
+      salt: string | null;
+      ciphertext: string;
+      cryptoMode: "recovery_v2";
+      vaultVersion: 2;
+    },
+  ): Promise<void> {
+    await updateDoc(doc(vaultCollection(uid), keyId), {
+      iv: payload.iv,
+      salt: payload.salt,
+      ciphertext: payload.ciphertext,
+      cryptoMode: payload.cryptoMode,
+      vaultVersion: payload.vaultVersion,
+      updatedAt: serverTimestamp(),
+    });
+  },
+  async deleteAllKeyDocs(uid: string): Promise<number> {
+    if (!firestore) return 0;
+    const snap = await getDocs(vaultCollection(uid));
+    let deleted = 0;
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = writeBatch(firestore);
+      for (const d of snap.docs.slice(i, i + 400)) {
+        batch.delete(d.ref);
+        deleted += 1;
+      }
+      await batch.commit();
+    }
+    return deleted;
+  },
+};
+
+export async function getBrowserVaultStatus(): Promise<VaultStatusSnapshot> {
+  const uid = requireSignedInUid();
+  return inspectVaultStatus(uid, browserLocalKeyStore, browserRemoteVaultStore);
+}
+
+export async function ensureBrowserVaultInitialized(): Promise<VaultInitResult> {
+  const uid = requireSignedInUid();
+  const result = await ensureVaultV2Initialized(
+    uid,
+    browserLocalKeyStore,
+    browserRemoteVaultStore,
+  );
+  if (result.newlyCreated) {
+    notifyVaultUpdated();
+  }
+  return result;
+}
+
+export async function getLocalRecoveryKeyForDisplay(): Promise<string | null> {
+  const uid = requireSignedInUid();
+  const rec = await browserLocalKeyStore.getV2Record(uid);
+  return rec?.recoveryKey ?? null;
+}
+
+export async function acknowledgeRecoveryKeyBackup(): Promise<void> {
+  const uid = requireSignedInUid();
+  const rec = await browserLocalKeyStore.getV2Record(uid);
+  if (!rec) return;
+  await browserLocalKeyStore.setV2Record(uid, {
+    ...rec,
+    acknowledged: true,
+  });
+}
+
+export async function unlockBrowserVaultWithRecoveryKey(
+  input: string,
+): Promise<VaultUnlockResult> {
+  const uid = requireSignedInUid();
+  const result = await unlockVaultV2WithRecoveryKey(
+    uid,
+    input,
+    browserLocalKeyStore,
+    browserRemoteVaultStore,
+  );
+  if (result.ok) {
+    notifyVaultUpdated();
+  }
+  return result;
+}
+
+export async function rotateBrowserVaultRecoveryKey(): Promise<VaultRotateResult> {
+  const uid = requireSignedInUid();
+  const result = await rotateVaultV2RecoveryKey(
+    uid,
+    browserLocalKeyStore,
+    browserRemoteVaultStore,
+  );
+  notifyVaultUpdated();
+  return result;
+}
+
+export async function resetBrowserVault(): Promise<VaultResetResult> {
+  const uid = requireSignedInUid();
+  const result = await resetVaultV2(
+    uid,
+    browserLocalKeyStore,
+    browserRemoteVaultStore,
+  );
+  notifyVaultUpdated();
+  return result;
 }
 
 async function derivePassphraseKey(
@@ -259,62 +470,108 @@ async function encryptSecretForBrowser(
   iv: string;
   salt: string | null;
   ciphertext: string;
-  cryptoMode: "device_idb" | "passphrase_pbkdf2";
+  cryptoMode: "recovery_v2" | "device_idb" | "passphrase_pbkdf2";
+  vaultVersion: 1 | 2;
 }> {
-  const ivBuf = new ArrayBuffer(12);
-  const iv = new Uint8Array(ivBuf);
-  crypto.getRandomValues(iv);
-  const encoded = new TextEncoder().encode(plaintext.trim());
+  const clean = plaintext.trim();
 
   if (activePassphrase) {
+    const ivBuf = new ArrayBuffer(12);
+    const iv = new Uint8Array(ivBuf);
+    crypto.getRandomValues(iv);
     const saltBuf = new ArrayBuffer(16);
     const salt = new Uint8Array(saltBuf);
     crypto.getRandomValues(salt);
     const key = await derivePassphraseKey(activePassphrase, salt);
-    const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+    const cipherBuf = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv },
+      key,
+      new TextEncoder().encode(clean),
+    );
     return {
       iv: bytesToBase64(iv),
       salt: bytesToBase64(salt),
       ciphertext: bytesToBase64(new Uint8Array(cipherBuf)),
       cryptoMode: "passphrase_pbkdf2",
+      vaultVersion: 1,
     };
   }
 
-  const deviceKey = await getOrCreateDeviceAesKey(uid);
-  const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, deviceKey, encoded);
+  let localV2 = await browserLocalKeyStore.getV2Record(uid);
+  if (!localV2) {
+    const init = await ensureVaultV2Initialized(
+      uid,
+      browserLocalKeyStore,
+      browserRemoteVaultStore,
+    );
+    if (init.state === "locked") {
+      throw new Error(
+        "Vault is locked. Unlock your vault with your Recovery Key before adding keys.",
+      );
+    }
+    if (init.newlyCreated && init.recoveryKey) {
+      notifyVaultPromptBackup(init.recoveryKey);
+    }
+    localV2 = await browserLocalKeyStore.getV2Record(uid);
+  }
+
+  if (!localV2) {
+    throw new Error("Could not initialize local browser vault key.");
+  }
+
+  const encrypted = await encryptWithVaultKey(localV2.aesKey, clean);
   return {
-    iv: bytesToBase64(iv),
+    iv: encrypted.iv,
     salt: null,
-    ciphertext: bytesToBase64(new Uint8Array(cipherBuf)),
-    cryptoMode: "device_idb",
+    ciphertext: encrypted.ciphertext,
+    cryptoMode: "recovery_v2",
+    vaultVersion: 2,
   };
 }
 
 async function tryDecryptStoredDoc(
   uid: string,
   data: StoredE2eeDoc,
-): Promise<string | null> {
+): Promise<{ secret: string | null; locked: boolean }> {
   if (typeof data.iv !== "string" || typeof data.ciphertext !== "string") {
-    return null;
+    return { secret: null, locked: false };
   }
   try {
-    const iv = base64ToBytes(data.iv);
-    const ciphertext = base64ToBytes(data.ciphertext);
-    let key: CryptoKey;
-    if (data.cryptoMode === "passphrase_pbkdf2") {
-      if (!activePassphrase || typeof data.salt !== "string") return null;
-      key = await derivePassphraseKey(activePassphrase, base64ToBytes(data.salt));
-    } else {
-      key = await getOrCreateDeviceAesKey(uid);
+    if (data.cryptoMode === "recovery_v2" || data.vaultVersion === 2) {
+      const localV2 = await browserLocalKeyStore.getV2Record(uid);
+      if (!localV2) return { secret: null, locked: true };
+      const plain = await decryptWithVaultKey(
+        localV2.aesKey,
+        data.iv,
+        data.ciphertext,
+      );
+      if (plain === null) return { secret: null, locked: true };
+      return { secret: plain, locked: false };
     }
-    const plainBuf = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv },
-      key,
-      ciphertext,
-    );
-    return new TextDecoder().decode(plainBuf);
+
+    if (data.cryptoMode === "passphrase_pbkdf2") {
+      if (!activePassphrase || typeof data.salt !== "string") {
+        return { secret: null, locked: true };
+      }
+      const key = await derivePassphraseKey(
+        activePassphrase,
+        base64ToBytes(data.salt),
+      );
+      const plain = await decryptWithVaultKey(key, data.iv, data.ciphertext);
+      if (plain === null) return { secret: null, locked: true };
+      return { secret: plain, locked: false };
+    }
+
+    // Legacy v1 device_idb record: read existing key ONLY (never silently regenerate a mismatched key)
+    const legacyKey = await browserLocalKeyStore.getLegacyDeviceKey(uid);
+    if (!legacyKey) {
+      return { secret: null, locked: true };
+    }
+    const plain = await decryptWithVaultKey(legacyKey, data.iv, data.ciphertext);
+    if (plain === null) return { secret: null, locked: true };
+    return { secret: plain, locked: false };
   } catch {
-    return null;
+    return { secret: null, locked: true };
   }
 }
 
@@ -324,8 +581,9 @@ async function docToMetadata(
   data: StoredE2eeDoc,
   now = Date.now(),
 ): Promise<{ meta: BrowserVaultKeyMetadata; secret: string | null }> {
-  const provider = typeof data.provider === "string" ? data.provider.trim().toLowerCase() : "";
-  const secret = await tryDecryptStoredDoc(uid, data);
+  const provider =
+    typeof data.provider === "string" ? data.provider.trim().toLowerCase() : "";
+  const { secret, locked } = await tryDecryptStoredDoc(uid, data);
   const cooldownUntil = toOptionalMillis(data.cooldownUntil);
   if (cooldownUntil !== undefined && cooldownUntil <= now && firestore) {
     // Auto-clear expired cooldown timestamps so stale cooldowns never linger in Firestore.
@@ -333,8 +591,9 @@ async function docToMetadata(
       () => undefined,
     );
   }
-  const status: BrowserVaultKeyStatus =
-    secret === null || data.failureStatus === "failing"
+  const status: BrowserVaultKeyStatus = locked
+    ? "locked"
+    : secret === null || data.failureStatus === "failing"
       ? "failing"
       : cooldownUntil && cooldownUntil > now
         ? "cooldown"
@@ -345,6 +604,13 @@ async function docToMetadata(
     : [];
 
   const catalogProvider = findCatalogProvider(provider);
+  const cryptoMode: BrowserVaultKeyMetadata["cryptoMode"] =
+    data.cryptoMode === "recovery_v2" || data.vaultVersion === 2
+      ? "recovery_v2"
+      : data.cryptoMode === "passphrase_pbkdf2"
+        ? "passphrase_pbkdf2"
+        : "device_idb";
+
   const meta: BrowserVaultKeyMetadata = {
     id,
     provider,
@@ -354,11 +620,11 @@ async function docToMetadata(
         : catalogProvider?.name ?? null,
     label: typeof data.label === "string" && data.label.trim() ? data.label : "API Key",
     maskedValue:
-      secret === null
-        ? "•••• (unlock or re-enter on this device)"
-        : typeof data.maskedValue === "string" && data.maskedValue.trim()
-          ? data.maskedValue
-          : maskApiKey(secret),
+      typeof data.maskedValue === "string" && data.maskedValue.trim()
+        ? data.maskedValue
+        : secret
+          ? maskApiKey(secret)
+          : "••••••",
     enabled: data.enabled !== false,
     isDefault: data.isDefault === true,
     createdAt: toMillis(data.createdAt),
@@ -366,8 +632,7 @@ async function docToMetadata(
     ...(status === "cooldown" && cooldownUntil ? { cooldownUntil } : {}),
     models,
     customBaseUrl: typeof data.customBaseUrl === "string" ? data.customBaseUrl : null,
-    cryptoMode:
-      data.cryptoMode === "passphrase_pbkdf2" ? "passphrase_pbkdf2" : "device_idb",
+    cryptoMode,
   };
 
   return { meta, secret };
@@ -454,7 +719,7 @@ export async function listDecryptedBrowserProviderKeys(
     if (!normalizedSet.has(prov)) continue;
     const { meta, secret } = await docToMetadata(uid, d.id, raw, now);
     if (!meta.enabled || !secret || !secret.trim()) continue;
-    if (meta.status === "failing") continue;
+    if (meta.status === "failing" || meta.status === "locked") continue;
     if (meta.status === "cooldown" && !options.includeCooldown) continue;
     entries.push({ ...meta, value: secret.trim() });
   }
@@ -553,6 +818,7 @@ export async function addBrowserVaultKey(
     salt: encrypted.salt,
     ciphertext: encrypted.ciphertext,
     cryptoMode: encrypted.cryptoMode,
+    vaultVersion: encrypted.vaultVersion,
     maskedValue: maskApiKey(cleanVal),
     enabled: true,
     isDefault: shouldBeDefault,
@@ -625,6 +891,7 @@ export async function updateBrowserVaultKey(
     updates.salt = encrypted.salt;
     updates.ciphertext = encrypted.ciphertext;
     updates.cryptoMode = encrypted.cryptoMode;
+    updates.vaultVersion = encrypted.vaultVersion;
     updates.maskedValue = maskApiKey(cleanVal);
     updates.enabled = true;
     updates.failureStatus = null;

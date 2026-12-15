@@ -976,6 +976,7 @@ async function loadUsableDecryptedVaultKeys(): Promise<BrowserDecryptedKey[]> {
       (k): k is BrowserDecryptedKey =>
         k.enabled !== false &&
         k.status !== "failing" &&
+        k.status !== "locked" &&
         typeof k.value === "string" &&
         k.value.trim().length > 0,
     );
