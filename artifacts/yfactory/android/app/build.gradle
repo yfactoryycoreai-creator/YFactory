@@ -8,8 +8,11 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // CI passes ANDROID_VERSION_CODE (GitHub run number) so every build upgrades.
-        versionCode (System.getenv("ANDROID_VERSION_CODE") ?: "1").toInteger()
-        versionName (System.getenv("ANDROID_VERSION_NAME") ?: "1.0.${System.getenv("ANDROID_VERSION_CODE") ?: "0"}")
+        def rawVersionCode = System.getenv("ANDROID_VERSION_CODE")?.trim()
+        def resolvedVersionCode = (rawVersionCode && rawVersionCode.isInteger()) ? rawVersionCode.toInteger() : 1
+        def rawVersionName = System.getenv("ANDROID_VERSION_NAME")?.trim()
+        versionCode = resolvedVersionCode
+        versionName = rawVersionName ? rawVersionName : "1.0.${resolvedVersionCode}".toString()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -56,7 +59,7 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
-    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.ext.junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
 }
