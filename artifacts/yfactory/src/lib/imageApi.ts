@@ -163,6 +163,10 @@ export async function generateImages(
   prompt: string,
   count: number,
   signal?: AbortSignal,
+  options?: {
+    aspectRatio?: "1:1" | "9:16" | "16:9" | "3:4";
+    preferredProvider?: string;
+  },
 ): Promise<GenerationResponse> {
   const safeCount = Math.min(8, Math.max(1, Math.floor(count) || 1));
   const images: GeneratedImage[] = [];
@@ -175,7 +179,11 @@ export async function generateImages(
     if (signal?.aborted) break;
     try {
       const asset = await generateImageDirectBrowser(prompt, {
-        aspectRatio: "1:1",
+        aspectRatio: options?.aspectRatio ?? "1:1",
+        preferredProvider:
+          options?.preferredProvider && options.preferredProvider !== "auto"
+            ? options.preferredProvider
+            : undefined,
         signal,
       });
 

@@ -1,0 +1,690 @@
+/* ==================== YFACTORY PRO IMAGE STUDIO ==================== */
+
+.image-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  width: 100%;
+}
+
+/* Studio top bar: segmented Create/Edit switch + circular History button */
+.image-studio-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.image-studio-segment {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-separator);
+  gap: 4px;
+}
+
+.image-studio-segment-btn {
+  flex: 1 1 0;
+  min-height: 40px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--app-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.image-studio-segment-btn.is-active {
+  background: var(--app-raised);
+  color: var(--app-text);
+  box-shadow: inset 0 0 0 1px var(--app-separator);
+}
+
+.image-studio-history-btn {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--app-separator);
+  background: var(--app-surface);
+  color: var(--app-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.image-studio-history-btn:hover {
+  border-color: var(--app-accent);
+  background: var(--app-raised);
+}
+
+.image-studio-history-badge {
+  position: absolute;
+  top: -3px;
+  inset-inline-end: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* Composer Card */
+.image-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-separator);
+  min-width: 0;
+}
+
+.image-studio-textarea-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.image-studio-textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 108px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-raised);
+  color: var(--app-text);
+  font-size: 16px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.image-studio-textarea::placeholder {
+  color: var(--app-secondary);
+}
+
+.image-studio-textarea:focus {
+  outline: none;
+  border-color: var(--app-accent);
+}
+
+.image-studio-char-count {
+  font-size: 12px;
+  color: var(--app-secondary);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact 3-column control row: Model / Aspect Ratio / Count */
+.image-studio-controls-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.85fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.image-studio-control-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.image-studio-control-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.image-studio-select-trigger {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-raised);
+  color: var(--app-text);
+  font-size: 13px;
+}
+
+/* Primary warm-gold Generate / Generate Edit CTA */
+.image-studio-primary-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: opacity 140ms ease, transform 120ms ease;
+}
+
+.image-studio-primary-btn:hover:not(:disabled) {
+  opacity: 0.94;
+}
+
+.image-studio-primary-btn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.image-studio-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Edit Mode reference picker & preview */
+.image-studio-ref-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.image-studio-ref-btn {
+  flex: 1 1 auto;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-raised);
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.image-studio-ref-btn:hover:not(:disabled) {
+  border-color: var(--app-accent);
+}
+
+.image-studio-ref-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-raised);
+  min-width: 0;
+}
+
+.image-studio-ref-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--app-bg);
+}
+
+.image-studio-ref-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.image-studio-ref-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.image-studio-ref-sub {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.image-studio-ref-remove {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-surface);
+  color: var(--app-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.image-studio-ref-remove:hover {
+  color: var(--app-danger-text);
+  border-color: var(--app-danger-text);
+}
+
+/* Gallery-first Recent Generations Grid (NO crushed thumbnails!) */
+.image-studio-gallery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.image-studio-gallery-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--app-text);
+}
+
+.image-studio-gallery-count {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-separator);
+  color: var(--app-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.image-studio-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.image-studio-card-tile {
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--app-separator);
+  background: var(--app-surface);
+  min-width: 0;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.image-studio-card-tile.is-highlighted {
+  border-color: var(--app-accent);
+  box-shadow: 0 0 0 2px rgba(234, 179, 46, 0.25);
+}
+
+.image-studio-thumb-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  border: 0;
+  background: var(--app-raised);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.image-studio-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-studio-chat-chip {
+  position: absolute;
+  bottom: 8px;
+  inset-inline-start: 8px;
+  max-width: calc(100% - 16px);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(20, 20, 22, 0.78);
+  color: #f4f4f5;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.image-studio-tile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--app-surface);
+  border-top: 1px solid var(--app-separator);
+}
+
+.image-studio-icon-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--app-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.image-studio-icon-btn:hover {
+  background: var(--app-raised);
+  color: var(--app-text);
+}
+
+.image-studio-icon-btn.is-saved {
+  color: var(--app-accent-text, #eab32e);
+  background: rgba(234, 179, 46, 0.12);
+}
+
+.image-studio-icon-btn.is-danger:hover {
+  color: var(--app-danger-text);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.image-studio-empty {
+  padding: 28px 16px;
+  border-radius: 16px;
+  border: 1px dashed var(--app-separator);
+  background: var(--app-surface);
+  color: var(--app-secondary);
+  text-align: center;
+  font-size: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* History Drawer filter pills & list */
+.image-history-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.image-history-pill {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-raised);
+  color: var(--app-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.image-history-pill.is-active {
+  background: var(--app-accent);
+  border-color: var(--app-accent);
+  color: var(--app-on-accent);
+}
+
+.image-history-chat-link {
+  margin-top: 4px;
+  padding: 4px 8px;
+  min-height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-raised);
+  color: var(--app-text);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.image-history-chat-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Native <dialog> Full-Screen Preview Lightbox */
+.image-studio-lightbox {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--app-text);
+  overscroll-behavior: contain;
+}
+
+.image-studio-lightbox::backdrop {
+  background: rgba(12, 12, 14, 0.92);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.image-studio-lightbox[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.image-studio-lightbox-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-width: 960px;
+  margin-inline: auto;
+  padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.image-studio-lightbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.image-studio-lightbox-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #f4f4f5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-studio-lightbox-close {
+  width: 42px;
+  height: 42px;
+  min-width: 42px;
+  min-height: 42px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.image-studio-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.image-studio-lightbox-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 12px;
+  display: block;
+}
+
+.image-studio-lightbox-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #1b1b1a;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.image-studio-lightbox-prompt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #f4f4f5;
+  max-height: 76px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+.image-studio-lightbox-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.image-studio-lightbox-chip {
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d4d4d8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.image-studio-lightbox-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.image-studio-lightbox-btn {
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f4f5;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.image-studio-lightbox-btn.is-primary {
+  background: var(--app-accent);
+  border-color: var(--app-accent);
+  color: var(--app-on-accent);
+}
+
+.image-studio-lightbox-btn.is-saved {
+  border-color: var(--app-accent);
+  color: var(--app-accent);
+}
+
+.image-studio-lightbox-btn.is-danger {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+@media (min-width: 640px) {
+  .image-studio-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .image-studio-lightbox-actions {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 400px) {
+  .image-studio-controls-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 0.75fr);
+    gap: 6px;
+  }
+  .image-studio-select-trigger {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+}

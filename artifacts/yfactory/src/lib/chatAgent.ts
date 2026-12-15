@@ -160,6 +160,7 @@ export type ChatAgentRunResult = {
   storyName?: string;
   providerId?: string;
   resultSummary?: string;
+  savedImageIds?: string[];
   generatedImages?: Array<{ url: string; provider: string }>;
   errorMessage?: string;
 };
@@ -396,9 +397,9 @@ export function buildPermissionAwareSystemPrompt(
     enabledTools.push(
       [
         `- Unified Cross-Tool Chaining: Prompt -> Visuals -> Cinematic Video (ENABLED):`,
-        `  When the user asks for a visual ad, reel, promo, or explainer video with custom AI-generated visuals in a single turn, DO NOT stop at a text plan and NEVER emit raw Base64. Reply briefly in their language and emit ONE \`\`\`yfactory-action block:`,
+        `  When the user asks for a visual ad, reel, promo, or explainer video with custom AI-generated visuals in a single turn, DO NOT stop at a text plan and NEVER emit raw Base64 or raw image tags. Reply briefly in their language and emit ONE \`\`\`yfactory-action block:`,
         `  {"type":"generate_images_batch","title":"Video Title","aspectRatio":"9:16","visualBible":"consistent lighting, palette, character/art style","prompts":[{"prompt":"vivid English scene 1 prompt","label":"Scene 1","headline":"Short Arabic/English headline","subtitle":"Caption text","durationSec":4}],"handoffTo":"${preferredTarget}"}`,
-        `  YFactory generates each image sequentially in the background via the Image pipeline (saved as lightweight \`asset:img:<id>\` handles) and immediately composes and renders the playable video right inside chat.`,
+        `  YFactory generates each image sequentially in the background via the Image Studio pipeline (saved persistently in IndexedDB as lightweight \`asset:img:<id>\` handles) and immediately outputs the playable video card with Export Video + Open in Image.`,
       ].join('\n'),
     );
   }
@@ -408,10 +409,10 @@ export function buildPermissionAwareSystemPrompt(
     const preferredStoryTarget = effective.canCodeVideo ? 'code_video' : 'video_edit';
     enabledTools.push(
       [
-        `- Unified My Stories Programmatic Pipeline (ENABLED — In-Place on My Stories):`,
-        `  * Create story & render scenes sequentially${canVideoHandoff ? ' (and optionally turn straight into a playable video)' : ''}: emit \`\`\`yfactory-action:`,
-        `    {"type":"story_pipeline","action":"create_and_import","title":"Story Title","language":"ar","aspectRatio":"9:16","visualBible":"consistent characters & art style","scenes":[{"prompt":"English visual prompt for scene 1","narration":"Arabic/English caption","motionPrompt":"slow zoom in"}],"mode":"all","handoffTo":"${canVideoHandoff ? preferredStoryTarget : 'none'}"}`,
-        `  * Targeted in-place story edits or resume (e.g., "أعد المشهد الثالث", "غيّر الغلاف", "أكمل المشاهد الناقصة"${canVideoHandoff ? ', or turn an existing My Stories story into a video' : ''}): emit \`\`\`yfactory-action:`,
+        `- Unified My Stories Programmatic Pipeline (ENABLED — In-Place on My Stories, NEVER into Image Studio):`,
+        `  * Create story & render scenes sequentially${canVideoHandoff ? ' (and optionally turn straight into a playable video in the same request)' : ''}: emit \`\`\`yfactory-action:`,
+        `    {"type":"story_pipeline","action":"create_and_import","title":"Story Title","language":"ar","aspectRatio":"9:16","visualBible":"detailed English character sheet, art style, and color palette","scenes":[{"prompt":"English visual prompt for scene 1","narration":"Arabic/English caption","motionPrompt":"slow zoom in"}],"mode":"all","handoffTo":"${canVideoHandoff ? preferredStoryTarget : 'none'}"}`,
+        `  * Targeted in-place story edits or resume (e.g., "أعد المشهد الثالث", "غيّر الغلاف", "أكمل المشاهد الناقصة"${canVideoHandoff ? ', or "generate story images and turn them into a video"' : ''}): emit \`\`\`yfactory-action:`,
         `    {"type":"story_pipeline","action":"generate_images","storyId":"<linkedStoryId>","mode":"missing_only"|"specific_scenes"|"cover"|"all","sceneNumbers":[3],"customPromptOverride":"optional new prompt","handoffTo":"${canVideoHandoff ? preferredStoryTarget : 'none'}"}`,
         `  * List or inspect stories: {"type":"story_pipeline","action":"list"} or {"type":"story_pipeline","action":"get","storyId":"<id>"}.`,
       ].join('\n'),
@@ -511,8 +512,8 @@ export function buildUnifiedAgentSystemPrompt(
 
 export function buildImageAgentSystemPrompt(): string {
   return [
-    `You are the YFactory AI Image Agent.`,
-    `Your job is to turn the user's image request into a real generation action inside the YFactory Image workspace.`,
+    `You are the YFactory AI Unified Agent Orchestrator handling an Image Studio request.`,
+    `Your job is to turn the user's image request into a real generation action saved persistently inside the YFactory Image Studio workspace (never dump raw images into chat).`,
     `NEVER say you cannot generate images and NEVER suggest external tools like Bing or Midjourney.`,
     `If the user is asking a general question instead of requesting a new image, answer concisely WITHOUT emitting a yfactory-action block.`,
     `When the user requests generating an image:`,
@@ -929,19 +930,6 @@ export function extractAgentCommand(
         break;
       }
     }
-  }
-
-  if (
-    !foundCommand &&
-    effective.canImage &&
-    !rawReply.trim() &&
-    userPrompt.trim()
-  ) {
-    foundCommand = {
-      type: 'generate_image',
-      prompt: userPrompt.trim(),
-      count: normalizeImageCount(undefined, userPrompt),
-    };
   }
 
   return {

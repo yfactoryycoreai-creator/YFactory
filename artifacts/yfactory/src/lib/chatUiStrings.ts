@@ -155,7 +155,7 @@ const CHAT_STRINGS_MAP: Record<string, RawChatStrings> = {
     "saveErr": "Could not save changes.",
     "openingConv": "Opening conversation...",
     "imgModePlaceholder": "Describe the image you want to generate...",
-    "imgModeBadge": "Image Agent",
+    "imgModeBadge": "Image Studio",
     "storyModePlaceholder": "Describe story, scene count & character traits...",
     "storyModeBadge": "Stories Agent",
     "linkStoryBtn": "Link existing story",

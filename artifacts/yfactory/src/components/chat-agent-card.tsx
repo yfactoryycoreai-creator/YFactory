@@ -20,6 +20,7 @@ export type ChatAgentCardState = {
   stageLabel?: string;
   taskId?: string;
   storyId?: string;
+  savedImageId?: string;
   providerId?: string;
   resultSummary?: string;
   errorMessage?: string;
@@ -30,7 +31,7 @@ export type ChatAgentCardState = {
 type ChatAgentCardProps = {
   state: ChatAgentCardState;
   locale: string;
-  onOpenImagePage?: () => void;
+  onOpenImagePage?: (imageId?: string) => void;
   onOpenStoryPage?: (storyId?: string) => void;
   onOpenCodePage?: () => void;
   onOpenStudentsPage?: () => void;
@@ -42,10 +43,11 @@ function getCopy(lang: string) {
   const lower = lang.toLowerCase();
   if (lower.startsWith("ar")) {
     return {
-      imgAgent: "أمر توليد صور",
+      imgAgent: "استوديو الصور",
+      imgReady: "الصورة جاهزة في استوديو الصور",
       imgBatchAgent: "سلسلة الصور ← الفيديو",
       storyPipelineAgent: "مسار قصصي ← الفيديو",
-      storyAgent: "أمر قصصي",
+      storyAgent: "قصصي",
       codeAgent: "وكيل البرمجة (IDE)",
       studentsAgent: "منصة الطلاب",
       providerAgent: "مركز المزودين",
@@ -66,10 +68,11 @@ function getCopy(lang: string) {
   }
   if (lower.startsWith("fr")) {
     return {
-      imgAgent: "Agent Image",
+      imgAgent: "Studio Image",
+      imgReady: "Image prête dans Studio Image",
       imgBatchAgent: "Visuels → Vidéo",
       storyPipelineAgent: "Mes Histoires → Vidéo",
-      storyAgent: "Agent Mes Histoires",
+      storyAgent: "Mes Histoires",
       codeAgent: "YFactory Code (IDE)",
       studentsAgent: "Agent Étudiants",
       providerAgent: "Centre Fournisseurs",
@@ -89,10 +92,11 @@ function getCopy(lang: string) {
     };
   }
   return {
-    imgAgent: "Image Agent",
+    imgAgent: "Image Studio",
+    imgReady: "Image ready in Image Studio",
     imgBatchAgent: "Visuals → Video",
     storyPipelineAgent: "My Stories → Video",
-    storyAgent: "My Stories Agent",
+    storyAgent: "My Stories",
     codeAgent: "YFactory Code (IDE)",
     studentsAgent: "Students Agent",
     providerAgent: "Provider Center",
@@ -132,15 +136,16 @@ export default function ChatAgentCard({
           icon: <Image size={16} aria-hidden="true" />,
           label: copy.imgAgent,
           openLabel: copy.openImg,
-          onOpen: onOpenImagePage,
+          onOpen: onOpenImagePage
+            ? () => onOpenImagePage(state.savedImageId)
+            : undefined,
           body: (
             <>
               <p className="chat-agent-prompt" dir="auto">
-                {command.prompt}
+                {status === "done" ? copy.imgReady : command.prompt}
               </p>
               <div className="chat-agent-meta">
                 <span className="chat-agent-chip">
-                  <Sparkles size={11} aria-hidden="true" />
                   {command.count} {copy.imgUnit}
                 </span>
               </div>
@@ -157,7 +162,9 @@ export default function ChatAgentCard({
             ),
           label: command.handoffTo !== "none" ? copy.imgBatchAgent : copy.imgAgent,
           openLabel: copy.openImg,
-          onOpen: onOpenImagePage,
+          onOpen: onOpenImagePage
+            ? () => onOpenImagePage(state.savedImageId)
+            : undefined,
           body: (
             <>
               <p className="chat-agent-prompt" dir="auto">
