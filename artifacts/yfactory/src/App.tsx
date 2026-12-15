@@ -99,14 +99,16 @@ import {
   MAX_IMAGE_REFERENCE_FILE_BYTES,
 } from '@/lib/imageApi';
 import {
-  MAX_PERSISTED_IMAGES,
-  readGeneratedImageHistory,
   readGeneratorSettings,
-  writeGeneratedImageHistory,
   writeGeneratorSettings,
   type GeneratedImageHistoryItem,
   type GeneratorSettings,
 } from '@/lib/generationStorage';
+import ImageStudioPanel from '@/components/imageStudio/ImageStudioPanel';
+import {
+  saveStudioImage,
+  type ImageStudioRecord,
+} from '@/lib/imageStudio/imageStore';
 import {
   createStory,
   MAX_STORY_IMAGES,
@@ -119,13 +121,6 @@ import {
   type StoryImageRecord,
   type StoryRecord,
 } from '@/lib/stories';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import {
   firebaseIsConfigured,
   firebaseConfigurationIssues,
@@ -226,26 +221,19 @@ function Home() {
   const [activeStory, setActiveStory] = useState<StoryRecord | null>(null);
   const [pendingStorySave, setPendingStorySave] =
     useState<GeneratedImageHistoryItem | null>(null);
-  const [generatedImages, setGeneratedImages] =
-    useState<GeneratedImageHistoryItem[]>(readGeneratedImageHistory);
+  const [highlightedImageId, setHighlightedImageId] = useState<string | null>(null);
   const [isImageGenerating, setIsImageGenerating] = useState(false);
   const [imageEditFile, setImageEditFile] = useState<File | null>(null);
   const [imageEditPreviewUrl, setImageEditPreviewUrl] = useState('');
   const [imageEditPrompt, setImageEditPrompt] = useState('');
-  const [imageEditResult, setImageEditResult] =
-    useState<GeneratedImageHistoryItem | null>(null);
   const [isImageEditing, setIsImageEditing] = useState(false);
   const [imageEditError, setImageEditError] = useState('');
   const [imageError, setImageError] = useState('');
-  const [historyWarning, setHistoryWarning] = useState('');
-  const [downloadingImageIndex, setDownloadingImageIndex] = useState<number | null>(null);
-  const imageEditInputRef = useRef<HTMLInputElement>(null);
+  const [downloadingRecordId, setDownloadingRecordId] = useState<string | null>(null);
   const imageGenerationAbortRef = useRef<AbortController | null>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const isRtl = isRtlLanguage(locale);
   const currentLanguage = findLanguageOption(locale);
-  const characterLimit = 20_000;
-  const isCurrentGenerateLoading = isImageGenerating || isImageEditing;
   const statusMessage = noticeKey ? t(noticeKey) : '';
 
   useEffect(() => {
@@ -265,15 +253,6 @@ function Home() {
       // Settings remain usable for this session if local storage is unavailable.
     }
   }, [generatorSettings]);
-
-  useEffect(() => {
-    try {
-      writeGeneratedImageHistory(generatedImages);
-      setHistoryWarning('');
-    } catch {
-      setHistoryWarning(t('status.historySaveFailed'));
-    }
-  }, [generatedImages, t]);
 
   useEffect(() => {
     if (!imageEditFile) {
@@ -485,11 +464,10 @@ function Home() {
   }, []);
 
   const handleTemporaryImageSaved = useCallback((
-    image: GeneratedImageHistoryItem,
+    _image: GeneratedImageHistoryItem,
     story: StoryRecord,
     savedImage: StoryImageRecord,
   ) => {
-    setGeneratedImages((current) => current.filter((item) => item.id !== image.id));
     setPendingStorySave(null);
     setActiveStory({
       ...story,
@@ -497,16 +475,10 @@ function Home() {
       storageBytes: story.storageBytes + savedImage.sizeBytes,
     });
     selectSection('stories');
-    if (imageEditResult?.id === image.id) {
-      setImageEditResult(null);
-      setImageEditFile(null);
-      setImageEditPrompt('');
-    }
-  }, [imageEditResult]);
+  }, [selectSection]);
 
   const handleImageEditFile = (file: File | undefined) => {
     setImageEditError('');
-    setImageEditResult(null);
     if (!file) {
       setImageEditFile(null);
       return;
@@ -527,16 +499,11 @@ function Home() {
     setImageEditFile(file);
   };
 
-  const imageCountOptions = [
-    { value: '1', label: t('options.imageCountOne') },
-    { value: '2', label: t('options.imageCountTwo') },
-    { value: '4', label: t('options.imageCountFour') },
-  ];
-
   const executeChatImageAgent = useCallback(
     async (
       cmd: ImageAgentCommand,
       autoNavigate: boolean,
+      chatMeta?: { chatId?: string; chatTitle?: string },
     ): Promise<ChatAgentRunResult> => {
       if (!user) {
         return {
@@ -584,20 +551,32 @@ function Home() {
           effectivePrompt,
           requestedImages,
           controller.signal,
+          {
+            aspectRatio: generatorSettings.aspectRatio,
+            preferredProvider: generatorSettings.modelId,
+          },
         );
-        const batch: GeneratedImageHistoryItem[] = result.images.map(
-          (image) => ({
-            id: crypto.randomUUID(),
+
+        const savedIds: string[] = [];
+        for (const image of result.images) {
+          const saved = await saveStudioImage({
             prompt: promptToGenerate,
-            createdAt: Date.now(),
-            imageData: image.imageData,
-            provider: image.provider,
-            ...(image.savedToFactory ? { savedToFactory: true } : {}),
-          }),
-        );
-        setGeneratedImages((current) =>
-          [...batch, ...current].slice(0, MAX_PERSISTED_IMAGES),
-        );
+            modelId: image.provider || generatorSettings.modelId || 'auto',
+            aspectRatio: generatorSettings.aspectRatio,
+            mode: 'create',
+            source: 'chat-agent',
+            sourceChatId: chatMeta?.chatId,
+            sourceChatTitle: chatMeta?.chatTitle,
+            savedToFactory: Boolean(image.savedToFactory),
+            imageSource: image.imageData,
+          });
+          savedIds.push(saved.id);
+        }
+
+        if (savedIds[0] && autoNavigate) {
+          setHighlightedImageId(savedIds[0]);
+        }
+
         if (result.failedCount > 0 || result.skippedCount > 0) {
           setImageError(
             t('status.partialImageFailure', {
@@ -617,10 +596,7 @@ function Home() {
           ok: true,
           target: 'image',
           navigated: autoNavigate,
-          generatedImages: result.images.map((item) => ({
-            url: item.imageData,
-            provider: item.provider,
-          })),
+          savedImageIds: savedIds,
         };
       } catch (err) {
         const msg =
@@ -643,7 +619,7 @@ function Home() {
         setIsImageGenerating(false);
       }
     },
-    [t, user],
+    [generatorSettings.aspectRatio, generatorSettings.modelId, selectSection, t, user],
   );
 
   const executeChatStoryAgent = useCallback(
@@ -724,11 +700,23 @@ function Home() {
         };
       }
     },
-    [t, user],
+    [selectSection, t, user],
   );
 
-  const openImageWorkspaceFromChat = useCallback(() => {
+  const openImageWorkspaceFromChat = useCallback((imageId?: string) => {
+    if (imageId) {
+      setHighlightedImageId(imageId);
+    }
     selectSection('image');
+  }, [selectSection]);
+
+  const openChatFromImageStudio = useCallback((chatId: string) => {
+    selectSection('chat');
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent('yfactory:open-chat-conversation', { detail: { chatId } }),
+      );
+    }, 60);
   }, [selectSection]);
 
   const openStoryWorkspaceFromChat = useCallback((storyId?: string) => {
@@ -752,7 +740,7 @@ function Home() {
       );
     }
     selectSection('stories');
-  }, []);
+  }, [selectSection]);
 
   const handleGenerate = async () => {
     setNoticeKey('');
@@ -810,19 +798,24 @@ function Home() {
         effectivePrompt,
         totalImages,
         controller.signal,
+        {
+          aspectRatio: generatorSettings.aspectRatio,
+          preferredProvider: generatorSettings.modelId,
+        },
       );
-      const batch: GeneratedImageHistoryItem[] = result.images.map((image) => ({
-        id: crypto.randomUUID(),
-        prompt: promptToGenerate,
-        createdAt: Date.now(),
-        imageData: image.imageData,
-        provider: image.provider,
-        ...(image.savedToFactory ? { savedToFactory: true } : {}),
-      }));
 
-      setGeneratedImages((current) =>
-        [...batch, ...current].slice(0, MAX_PERSISTED_IMAGES),
-      );
+      for (const image of result.images) {
+        await saveStudioImage({
+          prompt: promptToGenerate,
+          modelId: image.provider || generatorSettings.modelId || 'auto',
+          aspectRatio: generatorSettings.aspectRatio,
+          mode: 'create',
+          source: 'studio',
+          savedToFactory: Boolean(image.savedToFactory),
+          imageSource: image.imageData,
+        });
+      }
+
       if (result.failedCount > 0 || result.skippedCount > 0) {
         setImageError(
           t('status.partialImageFailure', {
@@ -880,13 +873,16 @@ function Home() {
         effectiveEditPrompt,
         referenceImage,
       );
-      setImageEditResult({
-        id: crypto.randomUUID(),
+      const saved = await saveStudioImage({
         prompt: promptToEdit,
-        createdAt: Date.now(),
-        imageData: edited.imageData,
-        provider: edited.provider,
+        modelId: edited.provider || 'agnes',
+        aspectRatio: '1:1',
+        mode: 'edit',
+        source: 'studio',
+        savedToFactory: false,
+        imageSource: edited.imageData,
       });
+      setHighlightedImageId(saved.id);
       void sendYFactoryNotification(
         locale.startsWith('ar') ? 'اكتمل تعديل الصورة' : 'Image Edit Ready',
         promptToEdit.slice(0, 90),
@@ -910,28 +906,35 @@ function Home() {
     }
   };
 
-  const handleDownloadImage = async (imageData: string, index: number) => {
-    setDownloadingImageIndex(index);
+  const handleDownloadStudioRecord = async (
+    record: ImageStudioRecord,
+    previewUrl: string,
+  ) => {
+    setDownloadingRecordId(record.id);
     setImageError('');
     try {
+      const shortId = record.id.slice(0, 8);
       openYFactoryExportSheet({
-        title: `YFactory Image ${index + 1}`,
-        baseFilename: `yfactory-image-${index + 1}`,
+        title: `YFactory Image ${shortId}`,
+        baseFilename: `yfactory-image-${shortId}`,
         extension: 'png',
         formatBadge: 'PNG',
-        mimeType: 'image/png',
+        mimeType: record.mimeType || 'image/png',
         prepare: async () => {
-          const response = await fetch(imageData);
-          if (!response.ok) {
-            throw new Error(`Image download failed with status ${response.status}.`);
+          let imageBlob = record.blob;
+          if (!imageBlob) {
+            const response = await fetch(previewUrl);
+            if (!response.ok) {
+              throw new Error(`Image download failed with status ${response.status}.`);
+            }
+            imageBlob = await response.blob();
           }
-          const imageBlob = await response.blob();
           const extension =
             imageBlob.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
           const { buildUniqueExportFilename } = await import('@/lib/yfactoryExportBus');
           return {
             blob: imageBlob,
-            filename: buildUniqueExportFilename(`yfactory-image-${index + 1}`, extension),
+            filename: buildUniqueExportFilename(`yfactory-image-${shortId}`, extension),
             mimeType: imageBlob.type || 'image/png',
           };
         },
@@ -939,7 +942,7 @@ function Home() {
     } catch {
       setImageError(t('status.imageDownloadFailed'));
     } finally {
-      setDownloadingImageIndex(null);
+      setDownloadingRecordId(null);
     }
   };
 
@@ -1102,19 +1105,17 @@ function Home() {
               </div>
             )}
           </div>
+          <button
+            className="settings-button"
+            type="button"
+            aria-label={t('labels.settings')}
+            data-testid="button-settings"
+            onClick={() => setLocation('/settings')}
+          >
+            <Settings size={18} aria-hidden="true" />
+          </button>
         </div>
       </header>
-      <div className="settings-row">
-        <button
-          className="settings-button"
-          type="button"
-          aria-label={t('labels.settings')}
-          data-testid="button-settings"
-          onClick={() => setLocation('/settings')}
-        >
-          <Settings size={19} />
-        </button>
-      </div>
 
       <main className="main">
         <nav
@@ -1292,324 +1293,39 @@ function Home() {
 
         {activeSection === 'image' && (
           <ErrorBoundary FallbackComponent={MediaTabFallback}>
-          <>
-        <section className="composer" aria-label={t('labels.prompt')}>
-          <div className="prompt-icon" aria-hidden="true">
-            <Sparkles size={19} />
-          </div>
-          <textarea
-            className="prompt-box"
-            value={prompt}
-            maxLength={characterLimit}
-            onChange={(event) => {
-              const value = event.currentTarget?.value ?? '';
-              setPrompt(value);
-              setNoticeKey('');
-              setImageError('');
-            }}
-            placeholder={t('prompt.image')}
-            aria-label={t('labels.prompt')}
-            data-testid="input-generation-prompt"
-          />
-          <div className="char-count" aria-live="polite" data-testid="text-character-count">
-            {t('labels.characterCount', { count: prompt.length, max: characterLimit })}
-          </div>
-        </section>
-
-        <section
-          className="controls image-controls"
-          aria-label={t('labels.imageCount')}
-          data-testid="image-controls"
-        >
-          <div className="control-group">
-            <label className="control-label" htmlFor="image-count">
-              <ImageIcon size={16} />
-              {t('labels.imageCount')}
-            </label>
-            <Select
-              dir={isRtl ? 'rtl' : 'ltr'}
-              value={generatorSettings.imageCount}
-              onValueChange={(value) => setGeneratorSettings((current) => ({
-                ...current,
-                imageCount: value as GeneratorSettings['imageCount'],
-              }))}
-            >
-              <SelectTrigger
-                className="control-select"
-                id="image-count"
-                data-testid="select-image-count"
-                aria-label={t('labels.imageCount')}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent className="custom-select-content">
-                {imageCountOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value} className="custom-select-item">
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </section>
-
-        <section className="image-edit-panel" aria-labelledby="image-edit-title" data-testid="image-edit-panel">
-            <div className="image-edit-heading">
-              <div>
-                <h2 id="image-edit-title">{t('imageEdit.title')}</h2>
-                <p>{t('imageEdit.description')}</p>
-              </div>
-              <input
-                ref={imageEditInputRef}
-                className="visually-hidden"
-                type="file"
-                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                aria-label={t('imageEdit.reference')}
-                data-testid="input-image-edit-reference"
-                onChange={(event) => {
-                  handleImageEditFile(event.currentTarget.files?.[0]);
-                  event.currentTarget.value = '';
-                }}
-              />
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="image-edit-upload"
-                  onClick={() => setImageEditCameraOpen(true)}
-                  disabled={isImageEditing}
-                  data-testid="button-image-edit-camera"
-                >
-                  <Camera size={17} aria-hidden="true" />
-                  <span>{locale.startsWith('ar') ? 'كاميرا' : 'Camera'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="image-edit-upload"
-                  onClick={() => imageEditInputRef.current?.click()}
-                  disabled={isImageEditing}
-                  data-testid="button-image-edit-upload"
-                >
-                  <ImagePlus size={17} aria-hidden="true" />
-                  <span>{imageEditFile ? imageEditFile.name : t('imageEdit.chooseReference')}</span>
-                </button>
-              </div>
-            </div>
-            <label className="image-edit-prompt-label" htmlFor="image-edit-prompt">
-              {t('imageEdit.prompt')}
-            </label>
-            <textarea
-              id="image-edit-prompt"
-              className="image-edit-prompt"
-              value={imageEditPrompt}
-              maxLength={20_000}
-              onChange={(event) => {
-                setImageEditPrompt(event.currentTarget.value);
+            <ImageStudioPanel
+              locale={locale}
+              isRtl={isRtl}
+              prompt={prompt}
+              onPromptChange={(value) => {
+                setPrompt(value);
+                setNoticeKey('');
+                setImageError('');
+              }}
+              generatorSettings={generatorSettings}
+              onSettingsChange={setGeneratorSettings}
+              isImageGenerating={isImageGenerating}
+              onGenerate={() => void handleGenerate()}
+              imageError={imageError}
+              statusMessage={statusMessage}
+              imageEditFile={imageEditFile}
+              imageEditPreviewUrl={imageEditPreviewUrl}
+              imageEditPrompt={imageEditPrompt}
+              onImageEditPromptChange={(value) => {
+                setImageEditPrompt(value);
                 setImageEditError('');
               }}
-              placeholder={t('imageEdit.promptPlaceholder')}
-              data-testid="input-image-edit-prompt"
+              onSelectEditFile={handleImageEditFile}
+              onOpenCamera={() => setImageEditCameraOpen(true)}
+              isImageEditing={isImageEditing}
+              onGenerateEdit={() => void handleImageEdit()}
+              imageEditError={imageEditError}
+              onDownloadRecord={(rec, url) => void handleDownloadStudioRecord(rec, url)}
+              downloadingRecordId={downloadingRecordId}
+              highlightedImageId={highlightedImageId}
+              onClearHighlightedImage={() => setHighlightedImageId(null)}
+              onOpenChat={openChatFromImageStudio}
             />
-            <button
-              type="button"
-              className="generate image-edit-generate"
-              onClick={() => void handleImageEdit()}
-              disabled={isImageEditing || !imageEditFile || !imageEditPrompt.trim()}
-              aria-busy={isImageEditing}
-              data-testid="button-image-edit-generate"
-            >
-              {isImageEditing
-                ? <LoaderCircle className="loading-spinner" size={18} />
-                : <Sparkles size={18} />}
-              <span>{isImageEditing ? t('imageEdit.loading') : t('imageEdit.generate')}</span>
-            </button>
-            {imageEditError && (
-              <div className="notice notice-error" role="alert" data-testid="image-edit-error">
-                {imageEditError}
-              </div>
-            )}
-            {imageEditResult && imageEditPreviewUrl && (
-              <div className="image-edit-result-grid" data-testid="image-edit-result">
-                <figure>
-                  <figcaption>{t('imageEdit.original')}</figcaption>
-                  <img src={imageEditPreviewUrl} alt={t('imageEdit.original')} />
-                </figure>
-                <figure>
-                  <figcaption>{t('imageEdit.edited')}</figcaption>
-                  <img src={imageEditResult.imageData} alt={t('imageEdit.edited')} />
-                  <div className="image-edit-result-actions">
-                    <button
-                      className="factory-save-button"
-                      type="button"
-                      onClick={() => {
-                        setPendingStorySave(imageEditResult);
-                        selectSection('stories');
-                        setImageEditError('');
-                      }}
-                      data-testid="button-image-edit-save"
-                    >
-                      <Save size={14} aria-hidden="true" />
-                      <span>{t('imageEdit.save')}</span>
-                    </button>
-                    <button
-                      className="factory-quiet-button"
-                      type="button"
-                      disabled={downloadingImageIndex === -2}
-                      aria-busy={downloadingImageIndex === -2}
-                      onClick={() => void handleDownloadImage(imageEditResult.imageData, -2)}
-                      data-testid="button-image-edit-download"
-                    >
-                      <Download size={14} aria-hidden="true" />
-                      <span>{downloadingImageIndex === -2 ? t('labels.downloading') : t('labels.download')}</span>
-                    </button>
-                  </div>
-                </figure>
-              </div>
-            )}
-        </section>
-
-        <button
-          type="button"
-          className={`generate${isCurrentGenerateLoading ? ' is-loading' : ''}`}
-          onClick={() => void handleGenerate()}
-          disabled={isCurrentGenerateLoading}
-          aria-busy={isCurrentGenerateLoading}
-          data-testid="button-generate"
-        >
-          {isCurrentGenerateLoading ? (
-            <LoaderCircle className="loading-spinner" size={19} />
-          ) : (
-            <Sparkles size={19} />
-          )}
-          <span>
-            {isImageGenerating
-              ? t('generate.imageLoading')
-              : isImageEditing
-                ? t('imageEdit.loading')
-                : t('generate.button')}
-          </span>
-        </button>
-        {imageError && (
-          <div className="notice notice-error" role="alert" data-testid="image-generation-error">
-            {imageError}
-          </div>
-        )}
-        {historyWarning && (
-          <div className="notice notice-error" role="status" data-testid="image-history-warning">
-            {historyWarning}
-          </div>
-        )}
-        {statusMessage && (
-          <div className="notice" role="status" aria-live="polite" data-testid="status-response">
-            {statusMessage}
-          </div>
-        )}
-
-        <div className="results-heading">
-          <h2>{t('labels.recentGenerations')}</h2>
-          <span>{generatedImages.length}</span>
-        </div>
-        <section
-          className="results"
-          aria-label={`${t('tabs.image')} — ${t('labels.results')}`}
-          data-testid="results-grid"
-        >
-          {Array.from(
-            { length: Math.max(4, generatedImages.length) },
-            (_, index) => (
-            <div
-              className={`result-tile${generatedImages[index] ? ' image-tile' : ''}`}
-              key={`image-${index}`}
-              data-testid={`result-tile-image-${index + 1}`}
-            >
-              {generatedImages[index] ? (
-                <div className="generated-image-wrap">
-                  <img
-                    className="generated-image"
-                    src={generatedImages[index].imageData}
-                    alt={t('labels.generatedImage')}
-                    loading="lazy"
-                    data-testid={`generated-image-${index + 1}`}
-                    onError={() => {
-                      setImageError(t('status.imageGenerateFailed'));
-                      const failedImage = generatedImages[index];
-                      if (failedImage) {
-                        setGeneratedImages((current) =>
-                          current.filter((image) => image.id !== failedImage.id),
-                        );
-                      }
-                    }}
-                  />
-                  <button
-                    className="image-download"
-                    type="button"
-                    disabled={downloadingImageIndex === index}
-                    aria-busy={downloadingImageIndex === index}
-                    onClick={() =>
-                      void handleDownloadImage(
-                        generatedImages[index].imageData,
-                        index,
-                      )
-                    }
-                    data-testid={`button-download-image-${generatedImages[index].id}`}
-                  >
-                    <Download size={14} aria-hidden="true" />
-                    <span>
-                      {downloadingImageIndex === index
-                        ? t('labels.downloading')
-                        : t('labels.download')}
-                    </span>
-                  </button>
-                  {!generatedImages[index].savedToFactory ? (
-                    <div className="temporary-image-actions">
-                      <button
-                        className="factory-save-button"
-                        type="button"
-                        onClick={() => {
-                          setPendingStorySave(generatedImages[index]);
-                          selectSection('stories');
-                          setImageError('');
-                        }}
-                        data-testid={`button-save-temporary-${generatedImages[index].id}`}
-                      >
-                        <Save size={14} aria-hidden="true" />
-                        <span>{t('stories.saveToFactory')}</span>
-                      </button>
-                      <button
-                        className="factory-quiet-button"
-                        type="button"
-                        onClick={() =>
-                          setGeneratedImages((current) =>
-                            current.filter(
-                              (image) => image.id !== generatedImages[index].id,
-                            ),
-                          )
-                        }
-                        data-testid={`button-delete-temporary-${generatedImages[index].id}`}
-                      >
-                        <Trash2 size={14} aria-hidden="true" />
-                        <span>{t('stories.deleteTemporary')}</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="factory-saved-badge">
-                      <BookOpen size={13} />
-                      {t('stories.savedToFactory')}
-                    </span>
-                  )}
-                </div>
-              ) : (
-                <div
-                  className="result-inner"
-                  aria-label={t('tabs.image')}
-                >
-                  <ImagePlus size={36} strokeWidth={1.5} />
-                </div>
-              )}
-            </div>
-            ),
-          )}
-        </section>
-          </>
           </ErrorBoundary>
         )}
       </main>

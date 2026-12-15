@@ -11,7 +11,7 @@ import {
   type ParsedCloudflareCredential,
 } from "@/lib/directAiTransport";
 
-export type BrowserImageAspectRatio = "16:9" | "9:16" | "1:1";
+export type BrowserImageAspectRatio = "16:9" | "9:16" | "1:1" | "3:4";
 
 export type BrowserGeneratedImageAsset = {
   dataUrl: string;
@@ -66,6 +66,7 @@ const POLLINATIONS_SIZES: Record<
   "16:9": { width: 1344, height: 756 },
   "9:16": { width: 756, height: 1344 },
   "1:1": { width: 1024, height: 1024 },
+  "3:4": { width: 896, height: 1152 },
 };
 
 export function parseCloudinaryCredentialBrowser(
@@ -411,7 +412,7 @@ async function requestOpenAiImageDirect(
   const size =
     aspectRatio === "16:9"
       ? "1536x1024"
-      : aspectRatio === "9:16"
+      : aspectRatio === "9:16" || aspectRatio === "3:4"
         ? "1024x1536"
         : "1024x1024";
   const { controller, cleanup } = createTimedSignal(45_000, signal);
@@ -588,49 +589,55 @@ export async function generateImageDirectBrowser(
     listDecryptedBrowserProviderKeys(["z-ai", "zhipu-ai", "glm"]),
   ]);
 
-  const attempts: Array<() => Promise<BrowserGeneratedImageAsset>> = [];
+  const attempts: Array<{ provider: string; run: () => Promise<BrowserGeneratedImageAsset> }> = [];
 
   for (const key of agnesKeys) {
-    attempts.push(async () => {
-      try {
-        const res = await requestAgnesDirect(
-          key.value,
-          fullPrompt,
-          aspectRatio,
-          key.customBaseUrl,
-          options.signal,
-        );
-        void clearBrowserKeyFailure(key.id);
-        return res;
-      } catch (err) {
-        if (err instanceof BrowserImageEngineError) {
-          if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
-          else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
+    attempts.push({
+      provider: "agnes",
+      run: async () => {
+        try {
+          const res = await requestAgnesDirect(
+            key.value,
+            fullPrompt,
+            aspectRatio,
+            key.customBaseUrl,
+            options.signal,
+          );
+          void clearBrowserKeyFailure(key.id);
+          return res;
+        } catch (err) {
+          if (err instanceof BrowserImageEngineError) {
+            if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
+            else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
+          }
+          throw err;
         }
-        throw err;
-      }
+      },
     });
   }
 
   for (const key of openaiKeys) {
-    attempts.push(async () => {
-      try {
-        const res = await requestOpenAiImageDirect(
-          key.value,
-          fullPrompt,
-          aspectRatio,
-          key.customBaseUrl,
-          options.signal,
-        );
-        void clearBrowserKeyFailure(key.id);
-        return res;
-      } catch (err) {
-        if (err instanceof BrowserImageEngineError) {
-          if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
-          else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
+    attempts.push({
+      provider: "openai",
+      run: async () => {
+        try {
+          const res = await requestOpenAiImageDirect(
+            key.value,
+            fullPrompt,
+            aspectRatio,
+            key.customBaseUrl,
+            options.signal,
+          );
+          void clearBrowserKeyFailure(key.id);
+          return res;
+        } catch (err) {
+          if (err instanceof BrowserImageEngineError) {
+            if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
+            else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
+          }
+          throw err;
         }
-        throw err;
-      }
+      },
     });
   }
 
@@ -639,38 +646,54 @@ export async function generateImageDirectBrowser(
     if (!key.customBaseUrl) continue;
     const parsed = parseCloudflareCredentialBrowser(key.value);
     if (!parsed) continue;
-    attempts.push(async () => {
-      try {
-        const res = await requestCloudflareRelayDirect(
-          parsed,
-          fullPrompt,
-          key.customBaseUrl!,
-          options.signal,
-        );
-        void clearBrowserKeyFailure(key.id);
-        return res;
-      } catch (err) {
-        if (err instanceof BrowserImageEngineError) {
-          if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
-          else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
+    attempts.push({
+      provider: "cloudflare",
+      run: async () => {
+        try {
+          const res = await requestCloudflareRelayDirect(
+            parsed,
+            fullPrompt,
+            key.customBaseUrl!,
+            options.signal,
+          );
+          void clearBrowserKeyFailure(key.id);
+          return res;
+        } catch (err) {
+          if (err instanceof BrowserImageEngineError) {
+            if (err.code === "auth_failed") void recordBrowserKeyFailure(key.id, 401);
+            else if (err.code === "rate_limited") void recordBrowserKeyFailure(key.id, 429);
+          }
+          throw err;
         }
-        throw err;
-      }
+      },
     });
   }
 
   for (const key of glmKeys) {
     if (!key.customBaseUrl) continue;
-    attempts.push(() =>
-      requestGlmRelayDirect(key.value, fullPrompt, key.customBaseUrl!, options.signal),
-    );
+    attempts.push({
+      provider: "glm",
+      run: () =>
+        requestGlmRelayDirect(key.value, fullPrompt, key.customBaseUrl!, options.signal),
+    });
   }
 
   // Always include Pollinations free browser-direct fallback at the end
-  attempts.push(() => requestPollinationsDirect(fullPrompt, aspectRatio, options.signal));
+  attempts.push({
+    provider: "pollinations",
+    run: () => requestPollinationsDirect(fullPrompt, aspectRatio, options.signal),
+  });
+
+  const preferred = options.preferredProvider?.trim().toLowerCase();
+  const orderedAttempts = preferred
+    ? [
+        ...attempts.filter((a) => a.provider === preferred),
+        ...attempts.filter((a) => a.provider !== preferred),
+      ]
+    : attempts;
 
   let lastError: BrowserImageEngineError | null = null;
-  for (const runAttempt of attempts) {
+  for (const { run: runAttempt } of orderedAttempts) {
     if (options.signal?.aborted) {
       throw new BrowserImageEngineError("Generation cancelled.", "timeout");
     }

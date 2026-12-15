@@ -51,6 +51,13 @@ export class StorySceneStartError extends Error {
   }
 }
 
+export type StoryVisualBible = {
+  characterSheet: string;
+  artStyle: string;
+  colorPalette: string;
+  negativeConstraints: string;
+};
+
 export type StoryRecord = {
   id: string;
   storyName: string;
@@ -64,6 +71,7 @@ export type StoryRecord = {
   keepOneProvider: boolean;
   lockedProvider?: string;
   providerSwitchPending: boolean;
+  visualBible?: StoryVisualBible;
 };
 
 export type StoryImageRecord = {
@@ -171,6 +179,28 @@ function normalizeStory(id: string, data: DocumentData): StoryRecord {
       ? { lockedProvider: data.lockedProvider }
       : {}),
     providerSwitchPending: data.providerSwitchPending === true,
+    ...(data.visualBible && typeof data.visualBible === "object"
+      ? {
+          visualBible: {
+            characterSheet:
+              typeof (data.visualBible as Record<string, unknown>).characterSheet === "string"
+                ? ((data.visualBible as Record<string, unknown>).characterSheet as string)
+                : "",
+            artStyle:
+              typeof (data.visualBible as Record<string, unknown>).artStyle === "string"
+                ? ((data.visualBible as Record<string, unknown>).artStyle as string)
+                : "",
+            colorPalette:
+              typeof (data.visualBible as Record<string, unknown>).colorPalette === "string"
+                ? ((data.visualBible as Record<string, unknown>).colorPalette as string)
+                : "",
+            negativeConstraints:
+              typeof (data.visualBible as Record<string, unknown>).negativeConstraints === "string"
+                ? ((data.visualBible as Record<string, unknown>).negativeConstraints as string)
+                : "",
+          },
+        }
+      : {}),
   };
 }
 

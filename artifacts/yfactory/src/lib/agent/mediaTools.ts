@@ -39,10 +39,9 @@ import type {
 import { requireSignedInUid } from "../e2eeBrowserVault";
 import { firestore } from "../firebase";
 import {
-  readGeneratedImageHistory,
-  writeGeneratedImageHistory,
-  type GeneratedImageHistoryItem,
-} from "../generationStorage";
+  saveStudioImage,
+  type ImageStudioAspectRatio,
+} from "../imageStudio/imageStore";
 import {
   createStory,
   MAX_STORY_IMAGES,
@@ -52,6 +51,7 @@ import {
   type StoryAspectRatio,
   type StoryImageRecord,
   type StoryRecord,
+  type StoryVisualBible,
 } from "../stories";
 import type {
   AiVideoEditPlan,
@@ -96,12 +96,15 @@ export type CompactImageAssetHandle = {
 
 export type GenerateImagesBatchInput = {
   prompts: Array<{ prompt: string; label?: string }>;
-  visualBible?: string;
+  visualBible?: string | StoryVisualBible;
   aspectRatio?: StoryAspectRatio;
   /** Optional canonical asset ref (`asset:img:*`, `story:*`) used for visual consistency conditioning. */
   referenceAssetRef?: string;
-  /** Also mirror generated items to the Image tab history store (default true). */
+  /** Also persist generated items to the Image Studio IndexedDB store (default true). */
   saveToImageHistory?: boolean;
+  /** Optional chat source metadata when triggered by Chat Agent. */
+  sourceChatId?: string;
+  sourceChatTitle?: string;
   signal?: AbortSignal;
   onProgress?: (event: MediaPipelineProgressEvent) => void;
 };
@@ -121,6 +124,7 @@ export type StorySummaryHandle = {
   imageCount: number;
   characterTraits: string[];
   coverRef: string;
+  visualBible?: StoryVisualBible;
 };
 
 export type StorySceneHandle = {
@@ -142,7 +146,7 @@ export type StoryDetailHandle = StorySummaryHandle & {
 export type CreateAndImportStoryInput = {
   title: string;
   language?: string;
-  visualBible?: string;
+  visualBible?: string | StoryVisualBible;
   aspectRatio?: StoryAspectRatio;
   characterTraits?: string[];
   scenes: Array<{
@@ -159,6 +163,7 @@ export type CreateAndImportStoryResult = {
   storyName: string;
   aspectRatio: StoryAspectRatio;
   coverRef: string;
+  visualBible: StoryVisualBible;
   scenes: StorySceneHandle[];
 };
 
@@ -176,7 +181,7 @@ export type GenerateStoryImagesInput = {
   /** Optional prompt override for targeted regeneration (e.g. "أعد المشهد الثالث"). */
   customPromptOverride?: string;
   aspectRatio?: StoryAspectRatio;
-  visualBible?: string;
+  visualBible?: string | StoryVisualBible;
   signal?: AbortSignal;
   onProgress?: (event: MediaPipelineProgressEvent) => void;
 };
@@ -187,6 +192,7 @@ export type GenerateStoryImagesResult = {
   storyName: string;
   aspectRatio: StoryAspectRatio;
   coverRef: string;
+  visualBible: StoryVisualBible;
   scenes: StorySceneHandle[];
   generatedCount: number;
   failedSceneNumbers: number[];
@@ -213,6 +219,8 @@ export type MediaToolsAdapter = {
     prompt: string,
     options: { aspectRatio: StoryAspectRatio; signal?: AbortSignal },
   ) => Promise<{ dataUrl: string; provider: string; sizeBytes: number }>;
+  /** Whether the active image model natively supports reference-image conditioning. */
+  supportsReferenceConditioning?: boolean;
   editImageWithReference?: (
     prompt: string,
     referenceDataUrl: string,
@@ -226,6 +234,10 @@ export type MediaToolsAdapter = {
   createStoryWithScenes?: (
     input: CreateAndImportStoryInput,
   ) => Promise<CreateAndImportStoryResult>;
+  persistStoryVisualBible?: (
+    storyId: string,
+    visualBible: StoryVisualBible,
+  ) => Promise<void>;
   markSceneStatus?: (
     storyId: string,
     sceneId: string,
@@ -257,7 +269,15 @@ export type MediaToolsAdapter = {
     totalScenes: number;
     storyName: string;
   }) => Promise<{ narration: string; motionPrompt: string }>;
-  mirrorToImageHistory?: (item: GeneratedImageHistoryItem) => void;
+  saveToImageStudio?: (params: {
+    id: string;
+    prompt: string;
+    modelId: string;
+    aspectRatio: ImageStudioAspectRatio;
+    sourceChatId?: string;
+    sourceChatTitle?: string;
+    imageSource: string;
+  }) => Promise<void>;
 };
 
 /* ==================== DEFAULT BROWSER / FIRESTORE ADAPTER ==================== */
@@ -290,7 +310,120 @@ function normalizeStoryDoc(id: string, data: DocumentData): StoryRecord {
     keepOneProvider: data.keepOneProvider === true,
     ...(typeof data.lockedProvider === "string" ? { lockedProvider: data.lockedProvider } : {}),
     providerSwitchPending: data.providerSwitchPending === true,
+    ...(data.visualBible && typeof data.visualBible === "object"
+      ? {
+          visualBible: {
+            characterSheet:
+              typeof (data.visualBible as Record<string, unknown>).characterSheet === "string"
+                ? ((data.visualBible as Record<string, unknown>).characterSheet as string)
+                : "",
+            artStyle:
+              typeof (data.visualBible as Record<string, unknown>).artStyle === "string"
+                ? ((data.visualBible as Record<string, unknown>).artStyle as string)
+                : "",
+            colorPalette:
+              typeof (data.visualBible as Record<string, unknown>).colorPalette === "string"
+                ? ((data.visualBible as Record<string, unknown>).colorPalette as string)
+                : "",
+            negativeConstraints:
+              typeof (data.visualBible as Record<string, unknown>).negativeConstraints === "string"
+                ? ((data.visualBible as Record<string, unknown>).negativeConstraints as string)
+                : "",
+          },
+        }
+      : {}),
   };
+}
+
+const DEFAULT_ART_STYLE =
+  "cinematic storybook illustration, consistent character proportions, crisp linework, soft volumetric lighting, film-grade framing";
+const DEFAULT_COLOR_PALETTE =
+  "warm amber gold highlights, deep matte twilight shadows, harmonious natural tones";
+const DEFAULT_NEGATIVE_CONSTRAINTS =
+  "no text overlay, no watermark, no collage, no split panels, no character redesign, no outfit drift";
+
+/**
+ * Builds or normalizes a concrete English `StoryVisualBible` (`characterSheet`,
+ * `artStyle`, `colorPalette`, `negativeConstraints`) so EVERY story — including
+ * legacy stories with no `visualBible` — locks character & style consistency before Scene 1.
+ */
+export function buildStoryVisualBible(params: {
+  storyName: string;
+  script?: string;
+  characterTraits?: string[];
+  existing?: StoryVisualBible;
+  override?: string | StoryVisualBible;
+}): StoryVisualBible {
+  const fromExisting = params.existing;
+  const fromOverrideObj =
+    params.override && typeof params.override === "object" ? params.override : undefined;
+  const fromOverrideStr =
+    typeof params.override === "string" ? stripBase64DataUris(params.override).trim() : "";
+
+  const traitsJoined = (params.characterTraits ?? [])
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .join(", ");
+
+  const cleanTitle = stripBase64DataUris(params.storyName || "").trim();
+  const scriptExcerpt = stripBase64DataUris(params.script || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+
+  const fallbackCharacterSheet = traitsJoined
+    ? `Consistent lead character(s) for "${cleanTitle}": ${traitsJoined}; identical face, hair, clothing, and silhouette across every scene`
+    : scriptExcerpt
+      ? `Consistent recurring protagonist from "${cleanTitle}" (${scriptExcerpt}); identical face, proportions, outfit, and accessories across every scene`
+      : `Consistent recurring protagonist from "${cleanTitle || "YFactory Story"}"; identical face, proportions, outfit, and accessories across every scene`;
+
+  const characterSheet = (
+    fromOverrideObj?.characterSheet?.trim() ||
+    fromExisting?.characterSheet?.trim() ||
+    (fromOverrideStr ? fromOverrideStr : "") ||
+    fallbackCharacterSheet
+  ).slice(0, 420);
+
+  const artStyle = (
+    fromOverrideObj?.artStyle?.trim() ||
+    fromExisting?.artStyle?.trim() ||
+    DEFAULT_ART_STYLE
+  ).slice(0, 260);
+
+  const colorPalette = (
+    fromOverrideObj?.colorPalette?.trim() ||
+    fromExisting?.colorPalette?.trim() ||
+    DEFAULT_COLOR_PALETTE
+  ).slice(0, 220);
+
+  const negativeConstraints = (
+    fromOverrideObj?.negativeConstraints?.trim() ||
+    fromExisting?.negativeConstraints?.trim() ||
+    DEFAULT_NEGATIVE_CONSTRAINTS
+  ).slice(0, 240);
+
+  return {
+    characterSheet,
+    artStyle,
+    colorPalette,
+    negativeConstraints,
+  };
+}
+
+/**
+ * Programmatically PREPENDS the verbatim `visualBible.characterSheet` and
+ * `visualBible.artStyle` (plus palette & negative constraints) to EVERY scene prompt.
+ */
+export function prependVisualBibleToPrompt(
+  scenePrompt: string,
+  visualBible: StoryVisualBible,
+): string {
+  const cleanPrompt = stripBase64DataUris(scenePrompt).trim();
+  const prefix = `[CHARACTER SHEET: ${visualBible.characterSheet}] [ART STYLE: ${visualBible.artStyle}] [PALETTE: ${visualBible.colorPalette}] [AVOID: ${visualBible.negativeConstraints}]`;
+  if (cleanPrompt.startsWith("[CHARACTER SHEET:")) {
+    return cleanPrompt;
+  }
+  return `${prefix} Scene: ${cleanPrompt}`;
 }
 
 function normalizeSceneDoc(
@@ -376,13 +509,45 @@ async function defaultPersistStoryImageBytes(
   };
 }
 
-function defaultMirrorToImageHistory(item: GeneratedImageHistoryItem): void {
+async function defaultSaveToImageStudio(params: {
+  id: string;
+  prompt: string;
+  modelId: string;
+  aspectRatio: ImageStudioAspectRatio;
+  sourceChatId?: string;
+  sourceChatTitle?: string;
+  imageSource: string;
+}): Promise<void> {
   try {
-    const existing = readGeneratedImageHistory();
-    const next = [item, ...existing.filter((x) => x.id !== item.id)];
-    writeGeneratedImageHistory(next);
+    await saveStudioImage({
+      id: params.id,
+      prompt: params.prompt,
+      modelId: params.modelId,
+      aspectRatio: params.aspectRatio,
+      mode: "create",
+      source: "chat-agent",
+      sourceChatId: params.sourceChatId,
+      sourceChatTitle: params.sourceChatTitle,
+      savedToFactory: false,
+      imageSource: params.imageSource,
+    });
   } catch {
-    // Do not fail pipeline if localStorage quota is full
+    // Do not fail pipeline if IndexedDB is temporarily unavailable
+  }
+}
+
+async function defaultPersistStoryVisualBible(
+  storyId: string,
+  visualBible: StoryVisualBible,
+): Promise<void> {
+  try {
+    const uid = requireSignedInUid();
+    const db = requireDb();
+    await updateDoc(doc(db, "users", uid, "stories", storyId), {
+      visualBible,
+    });
+  } catch {
+    // Non-fatal in offline/test adapters
   }
 }
 
@@ -402,6 +567,7 @@ async function defaultListStories(): Promise<StorySummaryHandle[]> {
       imageCount: s.imageCount,
       characterTraits: s.characterTraits,
       coverRef: makeStoryCoverRef(s.id),
+      ...(s.visualBible ? { visualBible: s.visualBible } : {}),
     };
   });
 }
@@ -462,6 +628,7 @@ async function defaultGetStory(storyId: string): Promise<{
       imageCount: s.imageCount,
       characterTraits: s.characterTraits,
       coverRef: makeStoryCoverRef(s.id),
+      ...(s.visualBible ? { visualBible: s.visualBible } : {}),
       scenes,
     },
     snapshot,
@@ -482,12 +649,19 @@ async function defaultCreateStoryWithScenes(
     .map((sc, i) => `Scene ${i + 1}: ${sc.narration?.trim() || sc.prompt.trim()}`)
     .join("\n\n");
 
+  const visualBible = buildStoryVisualBible({
+    storyName: title,
+    script: combinedScript,
+    characterTraits: input.characterTraits,
+    override: input.visualBible,
+  });
+
   const traits = (input.characterTraits ?? [])
     .map((t) => t.trim().slice(0, 80))
     .filter(Boolean)
     .slice(0, 3);
-  if (traits.length === 0 && input.visualBible?.trim()) {
-    traits.push(input.visualBible.trim().slice(0, 80));
+  if (traits.length === 0) {
+    traits.push(visualBible.characterSheet.slice(0, 80));
   }
 
   await updateStorySettings(
@@ -499,6 +673,7 @@ async function defaultCreateStoryWithScenes(
     },
     "",
   );
+  await defaultPersistStoryVisualBible(storyId, visualBible);
   await updateStoryTargetCount(storyId, Math.max(1, clampedScenes.length), "");
   await updateStoryScript(uid, storyId, combinedScript.slice(0, 20_000));
 
@@ -510,9 +685,7 @@ async function defaultCreateStoryWithScenes(
   clampedScenes.forEach((sc, idx) => {
     const sceneNumber = idx + 1;
     const imgRef = doc(imagesCol);
-    const fullPrompt = input.visualBible?.trim()
-      ? `${sc.prompt.trim()}. Visual consistency: ${input.visualBible.trim()}`
-      : sc.prompt.trim();
+    const fullPrompt = prependVisualBibleToPrompt(sc.prompt, visualBible);
 
     batch.set(imgRef, {
       url: "",
@@ -530,7 +703,7 @@ async function defaultCreateStoryWithScenes(
       batchTotal: clampedScenes.length,
       motionPrompt: sc.motionPrompt?.trim() ?? "",
       narration: sc.narration?.trim() ?? "",
-      negativeText: "",
+      negativeText: visualBible.negativeConstraints,
       aspectRatio,
     });
 
@@ -565,6 +738,7 @@ async function defaultCreateStoryWithScenes(
     storyName: title,
     aspectRatio,
     coverRef: makeStoryCoverRef(storyId),
+    visualBible,
     scenes: createdScenes,
   };
 }
@@ -636,11 +810,13 @@ function getDefaultAdapter(): MediaToolsAdapter {
         aspectRatio: options.aspectRatio,
         signal: options.signal,
       }),
+    supportsReferenceConditioning: false,
     editImageWithReference: (prompt, referenceDataUrl, signal) =>
       editImageWithReferenceDirect(prompt, referenceDataUrl, signal),
     listStories: defaultListStories,
     getStory: defaultGetStory,
     createStoryWithScenes: defaultCreateStoryWithScenes,
+    persistStoryVisualBible: defaultPersistStoryVisualBible,
     markSceneStatus: defaultMarkSceneStatus,
     checkpointSceneSuccess: defaultCheckpointSceneSuccess,
     persistStoryImageBytes: defaultPersistStoryImageBytes,
@@ -648,7 +824,7 @@ function getDefaultAdapter(): MediaToolsAdapter {
       const res = await generateSceneTextBrowser(params);
       return { narration: res.narration, motionPrompt: res.motionPrompt };
     },
-    mirrorToImageHistory: defaultMirrorToImageHistory,
+    saveToImageStudio: defaultSaveToImageStudio,
   };
 }
 
@@ -665,14 +841,18 @@ export function initFirestoreStoryAssetBridge(): void {
 
 /* ==================== TOOL 1: SEQUENTIAL BACKGROUND IMAGE GENERATION ==================== */
 
-function mergeVisualBible(prompt: string, visualBible?: string): string {
+function mergeVisualBible(prompt: string, visualBible?: string | StoryVisualBible): string {
   const cleanPrompt = stripBase64DataUris(prompt).trim();
-  const cleanBible = visualBible ? stripBase64DataUris(visualBible).trim() : "";
+  if (!visualBible) return cleanPrompt;
+  if (typeof visualBible === "object") {
+    return prependVisualBibleToPrompt(cleanPrompt, visualBible);
+  }
+  const cleanBible = stripBase64DataUris(visualBible).trim();
   if (!cleanBible) return cleanPrompt;
   if (cleanPrompt.toLowerCase().includes(cleanBible.slice(0, 24).toLowerCase())) {
     return cleanPrompt;
   }
-  return `${cleanPrompt}. Consistent visual style: ${cleanBible}`;
+  return `[VISUAL BIBLE: ${cleanBible}] ${cleanPrompt}`;
 }
 
 async function resolveReferenceDataUrl(ref?: string): Promise<string | null> {
@@ -694,7 +874,7 @@ async function resolveReferenceDataUrl(ref?: string): Promise<string | null> {
 /**
  * Generates 1 or a sequence of scene images strictly sequentially (`Concurrency = 1`)
  * via the existing browser-direct BYOK Image pipeline, persists outputs to IndexedDB
- * (`asset:img:<id>`) and the existing Image tab history, and returns ONLY compact refs.
+ * (`asset:img:<id>` + `imageStore.ts` with `source: "chat-agent"`), and returns ONLY compact refs.
  */
 export async function generateImagesBatch(
   input: GenerateImagesBatchInput,
@@ -736,8 +916,13 @@ export async function generateImagesBatch(
       let generatedDataUrl = "";
       let provider = "direct";
 
-      // Optional reference-image conditioning when supported by active model
-      if (referenceDataUrl && adapter.editImageWithReference && i > 0) {
+      // Optional reference-image conditioning ONLY when active model supports it
+      if (
+        referenceDataUrl &&
+        adapter.supportsReferenceConditioning &&
+        adapter.editImageWithReference &&
+        i > 0
+      ) {
         try {
           const edited = await adapter.editImageWithReference(
             enrichedPrompt,
@@ -775,17 +960,18 @@ export async function generateImagesBatch(
         referenceDataUrl = generatedDataUrl;
       }
 
-      // Mirror to existing Image tab history without dumping huge un-compressed base64
-      if (input.saveToImageHistory !== false && adapter.mirrorToImageHistory) {
-        const historyUrl = saved.remoteUrl || generatedDataUrl;
-        if (historyUrl.startsWith("https://") || historyUrl.startsWith("data:image/")) {
-          adapter.mirrorToImageHistory({
+      // Persist permanently to IndexedDB Image Studio store (never raw Base64 in localStorage)
+      if (input.saveToImageHistory !== false && adapter.saveToImageStudio) {
+        const studioSource = saved.remoteUrl || generatedDataUrl;
+        if (studioSource.startsWith("https://") || studioSource.startsWith("data:image/")) {
+          await adapter.saveToImageStudio({
             id: saved.id,
             prompt: item.prompt.slice(0, 400),
-            createdAt: saved.createdAt,
-            imageData: historyUrl,
-            savedToFactory: Boolean(saved.remoteUrl),
-            provider,
+            modelId: provider,
+            aspectRatio,
+            sourceChatId: input.sourceChatId,
+            sourceChatTitle: input.sourceChatTitle,
+            imageSource: studioSource,
           });
         }
       }
@@ -856,13 +1042,8 @@ export async function createAndImportStory(
 
 /**
  * Generates or regenerates My Stories scene images strictly sequentially (`Concurrency = 1`)
- * with checkpoint-per-scene persistence and AbortController stop support.
- *
- * Modes:
- * - `"all"`             -> generates all scenes in the story
- * - `"missing_only"`    -> resumes cleanly, generating only pending/failed/empty scenes
- * - `"specific_scenes"` -> regenerates only 1-based `sceneNumbers` (with optional `customPromptOverride`)
- * - `"cover"`           -> regenerates scene 1 (cover) with optional `customPromptOverride`
+ * with locked verbatim `visualBible` prepended to every scene prompt, checkpoint-per-scene
+ * persistence into My Stories (NEVER into Image Studio), and AbortController stop support.
  */
 export async function generateStoryImages(
   input: GenerateStoryImagesInput,
@@ -881,6 +1062,19 @@ export async function generateStoryImages(
 
   const { story, snapshot } = loaded;
   const aspectRatio: StoryAspectRatio = input.aspectRatio ?? story.aspectRatio ?? "9:16";
+
+  // Lock & persist concrete English Visual Bible BEFORE generating Scene 1 (including legacy stories)
+  const lockedVisualBible = buildStoryVisualBible({
+    storyName: story.storyName,
+    script: story.script,
+    characterTraits: story.characterTraits,
+    existing: story.visualBible,
+    override: input.visualBible,
+  });
+  if (!story.visualBible || input.visualBible) {
+    await adapter.persistStoryVisualBible?.(story.storyId, lockedVisualBible);
+  }
+
   const snapshotMap = new Map<number, StorySceneAssetEntry>();
   for (const entry of snapshot.scenes) {
     snapshotMap.set(entry.sceneNumber, { ...entry });
@@ -915,6 +1109,12 @@ export async function generateStoryImages(
   let generatedCount = 0;
   let aborted = false;
 
+  // Optional Scene 1 / cover reference conditioning ONLY when active model supports it
+  let sceneOneReferenceDataUrl: string | null =
+    snapshot.coverUrl && snapshot.coverUrl.startsWith("data:image/")
+      ? snapshot.coverUrl
+      : null;
+
   for (let i = 0; i < scenesToRun.length; i += 1) {
     if (input.signal?.aborted) {
       aborted = true;
@@ -936,24 +1136,68 @@ export async function generateStoryImages(
       (input.mode === "specific_scenes" || input.mode === "cover")
         ? input.customPromptOverride.trim()
         : scene.prompt;
-    const finalPrompt = mergeVisualBible(basePrompt, input.visualBible);
+    const finalPrompt = prependVisualBibleToPrompt(basePrompt, lockedVisualBible);
 
     try {
-      const asset = await adapter.generateImage(finalPrompt, {
+      let generatedDataUrl = "";
+      let provider = "direct";
+      let sizeBytes = 0;
+
+      if (
+        sceneOneReferenceDataUrl &&
+        scene.sceneNumber > 1 &&
+        adapter.supportsReferenceConditioning &&
+        adapter.editImageWithReference
+      ) {
+        try {
+          const edited = await adapter.editImageWithReference(
+            finalPrompt,
+            sceneOneReferenceDataUrl,
+            input.signal,
+          );
+          generatedDataUrl = edited.imageData;
+          provider = edited.provider;
+          sizeBytes = generatedDataUrl.length;
+        } catch {
+          // Clean fallback to text-only verbatim visualBible
+        }
+      }
+
+      if (!generatedDataUrl) {
+        const asset = await adapter.generateImage(finalPrompt, {
+          aspectRatio,
+          signal: input.signal,
+        });
+        generatedDataUrl = asset.dataUrl;
+        provider = asset.provider;
+        sizeBytes = asset.sizeBytes;
+      }
+
+      if (scene.sceneNumber === 1 && generatedDataUrl.startsWith("data:image/")) {
+        sceneOneReferenceDataUrl = generatedDataUrl;
+      }
+
+      // Persist binary locally in assetBridge IndexedDB (for instant offline/video playback),
+      // strictly separate from Image Studio's Recent Generations store.
+      const localAsset = await saveMediaAsset({
+        id: `story_${story.storyId}_s${scene.sceneNumber}`,
+        label: `${story.storyName} — Scene ${scene.sceneNumber}`,
         aspectRatio,
-        signal: input.signal,
-      });
+        provider,
+        prompt: finalPrompt,
+        source: generatedDataUrl,
+      }).catch(() => null);
 
       const persisted = adapter.persistStoryImageBytes
         ? await adapter.persistStoryImageBytes(
             story.storyId,
-            asset.dataUrl,
+            generatedDataUrl,
             scene.sceneNumber,
             input.signal,
           )
         : {
-            url: asset.dataUrl,
-            sizeBytes: asset.sizeBytes,
+            url: generatedDataUrl,
+            sizeBytes,
             storagePath: `memory/${story.storyId}/scene-${scene.sceneNumber}`,
           };
 
@@ -983,7 +1227,7 @@ export async function generateStoryImages(
           url: persisted.url,
           sizeBytes: persisted.sizeBytes,
           storagePath: persisted.storagePath,
-          provider: asset.provider,
+          provider,
           thumbnailUrl: persisted.thumbnailUrl,
           publicId: persisted.publicId,
           folder: persisted.folder,
@@ -997,6 +1241,7 @@ export async function generateStoryImages(
       snapshotMap.set(scene.sceneNumber, {
         sceneNumber: scene.sceneNumber,
         url: persisted.url,
+        blob: localAsset?.blob,
         status: "done",
         narration,
         motionPrompt,
@@ -1021,11 +1266,12 @@ export async function generateStoryImages(
       const orderedEntries = Array.from(snapshotMap.values()).sort(
         (a, b) => a.sceneNumber - b.sceneNumber,
       );
-      const coverEntry = orderedEntries.find((e) => e.url && e.status !== "failed");
+      const coverEntry = orderedEntries.find((e) => (e.url || e.blob) && e.status !== "failed");
       registerStoryAssetSnapshot({
         storyId: story.storyId,
         storyName: story.storyName,
         coverUrl: coverEntry?.url,
+        coverBlob: coverEntry?.blob,
         scenes: orderedEntries,
       });
     } catch (err) {
@@ -1055,6 +1301,7 @@ export async function generateStoryImages(
     storyName: story.storyName,
     aspectRatio,
     coverRef: makeStoryCoverRef(story.storyId),
+    visualBible: lockedVisualBible,
     scenes: updatedScenes,
     generatedCount,
     failedSceneNumbers,

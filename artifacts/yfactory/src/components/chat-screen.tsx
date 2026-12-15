@@ -288,12 +288,13 @@ type ChatScreenProps = {
   onExecuteImageAgent?: (
     cmd: ImageAgentCommand,
     autoNavigate: boolean,
+    chatMeta?: { chatId?: string; chatTitle?: string },
   ) => Promise<ChatAgentRunResult>;
   onExecuteStoryAgent?: (
     cmd: StoryAgentCommand,
     autoNavigate: boolean,
   ) => Promise<ChatAgentRunResult>;
-  onOpenImagePage?: () => void;
+  onOpenImagePage?: (imageId?: string) => void;
   onOpenStoryPage?: (storyId?: string) => void;
   onOpenCodePage?: () => void;
   onOpenStudentsPage?: () => void;
@@ -1360,6 +1361,19 @@ export default function ChatScreen({
     },
     [getIdToken, showToast, ui.saveErr],
   );
+
+  useEffect(() => {
+    const onOpenChatConv = (event: Event) => {
+      const detail = (event as CustomEvent<{ chatId?: string }>).detail;
+      if (detail?.chatId) {
+        void openConv(detail.chatId, modelsRef.current);
+      }
+    };
+    window.addEventListener("yfactory:open-chat-conversation", onOpenChatConv);
+    return () => {
+      window.removeEventListener("yfactory:open-chat-conversation", onOpenChatConv);
+    };
+  }, [openConv]);
 
   const refreshVaultReadiness = useCallback(async () => {
     if (!getIdToken) return;
@@ -2491,6 +2505,8 @@ ${candidate}` : candidate));
         visualBible: cmd.visualBible,
         aspectRatio: cmd.aspectRatio,
         referenceAssetRef: cmd.referenceAssetRef,
+        sourceChatId: activeConvId ?? undefined,
+        sourceChatTitle: convTitle || undefined,
         signal: pipelineAbort.signal,
         onProgress: (ev) => updateStage(formatPipelineStageLabel(ev)),
       });
@@ -2528,10 +2544,10 @@ ${candidate}` : candidate));
 
       const summary = batchRes.ok
         ? locale.toLowerCase().startsWith("ar")
-          ? `تم توليد ${batchRes.assets.length} صور${appendedBlock ? " وتجميع الفيديو جاهزاً للتشغيل." : " وحفظها في الصور."}`
+          ? `تم توليد ${batchRes.assets.length} صور${appendedBlock ? " وتجميع الفيديو جاهزاً للتشغيل." : " وحفظها في استوديو الصور."}`
           : locale.toLowerCase().startsWith("fr")
-            ? `${batchRes.assets.length} visuels générés${appendedBlock ? " et vidéo assemblée." : " dans Image."}`
-            : `Generated ${batchRes.assets.length} visual(s)${appendedBlock ? " and composed the playable video." : " in Image."}`
+            ? `${batchRes.assets.length} visuels générés${appendedBlock ? " et vidéo assemblée." : " dans Studio Image."}`
+            : `Generated ${batchRes.assets.length} visual(s)${appendedBlock ? " and composed the playable video." : " in Image Studio."}`
         : undefined;
 
       const updated = baseMsgs.map((m) =>
@@ -2543,6 +2559,7 @@ ${candidate}` : candidate));
                 command: cmd,
                 status: batchRes.assets.length > 0 ? ("done" as const) : ("error" as const),
                 generatedAssetCount: batchRes.assets.length,
+                ...(batchRes.assets[0]?.id ? { savedImageId: batchRes.assets[0].id } : {}),
                 ...(summary ? { resultSummary: summary } : {}),
                 ...(batchRes.failed.length > 0 && batchRes.assets.length === 0
                   ? { errorMessage: batchRes.failed[0]?.error }
@@ -2801,14 +2818,17 @@ ${candidate}` : candidate));
         if (created) setAgentTasks((prev) => [created, ...prev]);
       }
 
-      const res = await onExecuteImageAgent(cmd, autoNav);
+      const res = await onExecuteImageAgent(cmd, autoNav, {
+        chatId: activeConvId ?? undefined,
+        chatTitle: convTitle || undefined,
+      });
       if (tok && persistedId) {
         const patched = await patchClientAgentTask(tok, persistedId, {
           status: res.ok ? "completed" : "failed",
           progress: res.ok ? 100 : 0,
           stepLabel: res.ok ? "Images ready" : "Generation failed",
           resultSummary: res.ok
-            ? `Generated ${res.generatedImages?.length ?? cmd.count} image(s) in Image workspace.`
+            ? `Saved ${res.savedImageIds?.length ?? cmd.count} image(s) to Image Studio.`
             : null,
           errorMessage: res.errorMessage ?? null,
         }).catch(() => null);
@@ -2821,14 +2841,10 @@ ${candidate}` : candidate));
         m.id === msgId
           ? {
               ...m,
-              ...(res.generatedImages &&
-              res.generatedImages.length > 0 &&
-              !res.navigated
-                ? { generatedImages: res.generatedImages }
-                : {}),
               agentAction: {
                 command: cmd,
                 status: res.ok ? ("done" as const) : ("error" as const),
+                ...(res.savedImageIds?.[0] ? { savedImageId: res.savedImageIds[0] } : {}),
                 ...(persistedId ? { taskId: persistedId } : {}),
                 ...(res.errorMessage ? { errorMessage: res.errorMessage } : {}),
               },
@@ -2979,44 +2995,6 @@ ${candidate}` : candidate));
       );
       setMessages(updated);
       await persistMsgs(updated, selModel);
-    }
-  };
-
-  const runDirectImageAgent = async (
-    hist: ChatMessage[],
-    promptText: string,
-  ) => {
-    if (sending) return;
-    const imageEffective = resolveEffectivePermissions({
-      ...DEFAULT_CHAT_PERMISSIONS,
-      image: true,
-    });
-    const aid = makeMsgId();
-    const ats = Date.now();
-    const { command } = extractAgentCommand("", imageEffective, promptText, null);
-    if (!command || command.type !== "generate_image") return;
-
-    setFailCode("");
-    setCustomErr("");
-    setSending(true);
-    const initial: ChatMessage[] = [
-      ...hist,
-      {
-        id: aid,
-        role: "assistant",
-        text: ui.imgGenDone,
-        modelName: "Image Agent",
-        agentAction: { command, status: "running" },
-        feedback: null,
-        createdAt: ats,
-      },
-    ];
-    setMessages(initial);
-    try {
-      await persistMsgs(initial, selModel);
-      await executeAgentCommand(aid, command, initial, imageEffective);
-    } finally {
-      setSending(false);
     }
   };
 
@@ -3909,24 +3887,6 @@ ${candidate}` : candidate));
     const rawText = draft.trim();
     const pendingPastes = pastedCards;
 
-    if (imgGenMode && (models.length === 0 || !selModel)) {
-      const directPrompt = buildFullUserMessageForModel(rawText, pendingPastes).trim();
-      if (!directPrompt) return;
-      const uMsg: ChatMessage = {
-        id: makeMsgId(),
-        role: "user",
-        text: rawText,
-        ...(pendingPastes.length > 0 ? { pastedContents: pendingPastes } : {}),
-        createdAt: Date.now(),
-      };
-      setDraft("");
-      setPastedCards([]);
-      setEditId(null);
-      setMenu(null);
-      await runDirectImageAgent([...messages, uMsg], directPrompt);
-      return;
-    }
-
     if (!rawText && readyAttachments.length === 0 && pendingPastes.length === 0) return;
     if (models.length === 0 || !selModel) {
       setFailCode("missing_key");
@@ -4131,10 +4091,6 @@ ${candidate}` : candidate));
     const base = messages.slice(0, userIdx + 1);
     const prevUser = base[base.length - 1];
     if (!prevUser || prevUser.role !== "user") return;
-    if (target?.generatedImages && target.generatedImages.length > 0) {
-      await runDirectImageAgent(base, prevUser.text);
-      return;
-    }
     await runStream(base, undefined, undefined, undefined, {
       allowCooldownFallback: true,
     });
@@ -4151,10 +4107,6 @@ ${candidate}` : candidate));
     }
     if (idx < 0) return;
     const base = messages.slice(0, idx + 1);
-    if (imgGenMode) {
-      await runDirectImageAgent(base, messages[idx]!.text);
-      return;
-    }
     await runStream(base, undefined, undefined, undefined, {
       allowCooldownFallback: true,
     });
@@ -4178,10 +4130,6 @@ ${candidate}` : candidate));
     ];
     setEditId(null);
     setEditText("");
-    if (imgGenMode) {
-      await runDirectImageAgent(next, trimmed);
-      return;
-    }
     await runStream(next);
   };
 
@@ -5372,49 +5320,9 @@ ${candidate}` : candidate));
                         })()}
 
                         {(msg.text.trim().length > 0 ||
-                          (msg.generatedImages && msg.generatedImages.length > 0) ||
                           (msg.generatedFiles && msg.generatedFiles.length > 0) ||
                           Boolean(msg.agentAction)) && (
                           <>
-                            {msg.generatedImages &&
-                              msg.generatedImages.length > 0 && (
-                                <div className="chat-gen-images-grid">
-                                  {msg.generatedImages.map((img, i) => (
-                                    <div
-                                      className="chat-gen-image-card"
-                                      key={`${img.url.slice(0, 24)}-${i}`}
-                                    >
-                                      <button
-                                        type="button"
-                                        className="chat-gen-image-btn"
-                                        onClick={() => setLightboxUrl(img.url)}
-                                      >
-                                        <img
-                                          src={img.url}
-                                          alt={msg.text}
-                                          loading="lazy"
-                                        />
-                                      </button>
-                                      <div className="chat-gen-image-bar">
-                                        <span dir="ltr">{img.provider}</span>
-                                        <button
-                                          type="button"
-                                          className="chat-gen-dl-btn"
-                                          onClick={() =>
-                                            downloadGenImage(img.url, i)
-                                          }
-                                        >
-                                          <Download
-                                            size={13}
-                                            aria-hidden="true"
-                                          />
-                                          <span>{ui.downloadImg}</span>
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
                             {msg.text.trim().length > 0 && (
                               <ChatMarkdown
                                 content={msg.text}

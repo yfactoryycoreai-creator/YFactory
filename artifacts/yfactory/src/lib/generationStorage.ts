@@ -1,5 +1,7 @@
 export type GeneratorSettings = {
   imageCount: '1' | '2' | '4';
+  aspectRatio: '1:1' | '9:16' | '16:9' | '3:4';
+  modelId: 'auto' | 'agnes' | 'openai' | 'pollinations';
 };
 
 export type GeneratedImageHistoryItem = {
@@ -13,6 +15,8 @@ export type GeneratedImageHistoryItem = {
 
 export const DEFAULT_GENERATOR_SETTINGS: GeneratorSettings = {
   imageCount: '1',
+  aspectRatio: '1:1',
+  modelId: 'auto',
 };
 
 const SETTINGS_STORAGE_KEY = 'yfactory.generator-settings.v1';
@@ -23,6 +27,8 @@ const allowedValues: {
   [Key in keyof GeneratorSettings]: readonly GeneratorSettings[Key][];
 } = {
   imageCount: ['1', '2', '4'],
+  aspectRatio: ['1:1', '9:16', '16:9', '3:4'],
+  modelId: ['auto', 'agnes', 'openai', 'pollinations'],
 };
 
 function isAllowedSetting<Key extends keyof GeneratorSettings>(

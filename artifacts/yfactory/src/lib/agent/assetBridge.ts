@@ -16,6 +16,7 @@
  */
 
 import { readGeneratedImageHistory } from "../generationStorage";
+import { getStudioImageById } from "../imageStudio/imageStore";
 import type { StoryAspectRatio, StoryImageRecord } from "../stories";
 
 /* ==================== CANONICAL REF TYPES & PARSER ==================== */
@@ -413,6 +414,36 @@ export async function getMediaAssetRecord(
     } finally {
       db.close();
     }
+  }
+
+  // Check persistent Image Studio IndexedDB store
+  try {
+    const studioRec = await getStudioImageById(id);
+    if (studioRec && (studioRec.blob || (studioRec.remoteUrl && isSafeMediaUrl(studioRec.remoteUrl)))) {
+      const normalizedRatio: StoryAspectRatio =
+        studioRec.aspectRatio === "16:9" || studioRec.aspectRatio === "9:16"
+          ? studioRec.aspectRatio
+          : "1:1";
+      const mapped: StoredMediaAssetRecord = {
+        id: studioRec.id,
+        ref: makeImageAssetRef(studioRec.id),
+        label: studioRec.prompt.slice(0, 60) || studioRec.id,
+        aspectRatio: normalizedRatio,
+        mimeType: studioRec.mimeType || "image/webp",
+        sizeBytes: studioRec.sizeBytes || studioRec.blob?.size || 0,
+        width: studioRec.width,
+        height: studioRec.height,
+        provider: studioRec.modelId,
+        prompt: studioRec.prompt,
+        remoteUrl: studioRec.remoteUrl,
+        blob: studioRec.blob,
+        createdAt: studioRec.createdAt,
+      };
+      memoryAssetStore.set(id, mapped);
+      return mapped;
+    }
+  } catch {
+    // fall through to legacy history
   }
 
   // Backward compatibility: look up legacy Image tab history by id
