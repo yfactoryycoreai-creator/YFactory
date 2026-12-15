@@ -94,12 +94,19 @@ import {
   type CodeVideoClipDescriptor,
   type CodeVideoMediaAsset,
 } from "@/lib/codeVideo";
-import { VideoEditStudioModal, getVideoEditCopy } from "@/components/videoEdit";
+import { VideoEditStudioModal } from "@/components/videoEdit";
 import {
+  buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
+  extractCodeVideoSpecsFromMessages,
+  inspectLocalMediaFile,
+  toChatVideoEditSources,
   type AiVideoEditPlan,
+  type InspectedMediaMetadata,
+  type VideoEditProject,
   type VideoEditStudioSeed,
 } from "@/lib/videoEdit";
+import { formatDirectTransportDiagnostics } from "@/lib/directAiTransport";
 import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
@@ -477,6 +484,105 @@ function collectConversationCodeVideoAssets(
   return assets;
 }
 
+function collectConversationInspectedMedia(
+  list: ChatMessage[],
+  storyImages: StoryImageRecord[] = [],
+): InspectedMediaMetadata[] {
+  const items: InspectedMediaMetadata[] = [];
+  let videoIdx = 0;
+  let attImgIdx = 0;
+  let genImgIdx = 0;
+
+  for (const msg of list) {
+    if (msg.attachments && msg.attachments.length > 0) {
+      let previewCursor = 0;
+      for (const att of msg.attachments) {
+        if (att.kind === "video") {
+          items.push({
+            refId: `video:${videoIdx}`,
+            kind: "video",
+            name: att.name || `Video ${videoIdx + 1}`,
+            url: att.url,
+            durationSec: att.mediaMeta?.durationSec,
+            width: att.mediaMeta?.width,
+            height: att.mediaMeta?.height,
+            aspectRatio: att.mediaMeta?.aspectRatio,
+            hasAudio: att.mediaMeta?.hasAudio,
+          });
+          videoIdx += 1;
+        } else if (att.kind === "image") {
+          const url = att.url || msg.previewImages?.[previewCursor];
+          previewCursor += 1;
+          items.push({
+            refId: `attachment:${attImgIdx}`,
+            kind: "image",
+            name: att.name || `Image ${attImgIdx + 1}`,
+            url,
+            width: att.mediaMeta?.width,
+            height: att.mediaMeta?.height,
+            aspectRatio: att.mediaMeta?.aspectRatio,
+          });
+          attImgIdx += 1;
+        }
+      }
+    } else if (msg.previewImages && msg.previewImages.length > 0) {
+      for (const url of msg.previewImages) {
+        if (!url) continue;
+        items.push({
+          refId: `attachment:${attImgIdx}`,
+          kind: "image",
+          name: `Image ${attImgIdx + 1}`,
+          url,
+        });
+        attImgIdx += 1;
+      }
+    }
+
+    if (msg.generatedImages && msg.generatedImages.length > 0) {
+      for (const img of msg.generatedImages) {
+        if (!img.url) continue;
+        items.push({
+          refId: `generated:${genImgIdx}`,
+          kind: "image",
+          name: img.provider ? `Generated (${img.provider})` : `Generated ${genImgIdx + 1}`,
+          url: img.url,
+        });
+        genImgIdx += 1;
+      }
+    }
+  }
+
+  const codeVideos = extractCodeVideoSpecsFromMessages(list);
+  for (const cv of codeVideos) {
+    items.push({
+      refId: cv.refId,
+      kind: "code-video",
+      name: cv.title,
+      durationSec: cv.totalDurationSec,
+      aspectRatio: cv.spec.aspectRatio,
+      codeVideoSpec: cv.spec,
+      sceneSummary: cv.sceneSummary,
+    });
+  }
+
+  if (storyImages.length > 0) {
+    let storyIdx = 0;
+    for (const scene of storyImages) {
+      const url = scene.imageUrl || scene.url;
+      if (!url) continue;
+      items.push({
+        refId: `story:${storyIdx}`,
+        kind: "image",
+        name: `Scene ${(scene.sequence ?? scene.index ?? storyIdx) + 1}`,
+        url,
+      });
+      storyIdx += 1;
+    }
+  }
+
+  return items;
+}
+
 function buildCtx(
   list: ChatMessage[],
   story: StoryRecord | null,
@@ -525,6 +631,7 @@ function buildCtx(
   const storySuffix = activeStory ? buildStorySystemPrompt(activeStory) : "";
 
   let codeVideoMediaHint = "";
+  let attachedMediaMetaBlock = "";
   if (effective.canCodeVideo || effective.canVideoEdit) {
     const assets = collectConversationCodeVideoAssets(list, storyImages);
     const totalCount = assets.length + (lastImages?.length ?? 0);
@@ -538,6 +645,10 @@ function buildCtx(
         .join(" / ");
       codeVideoMediaHint = `Available media assets for ${targetBlocks}: ${refs.join(", ")}. Reference them using "src" or "source": "image:0", "attachment:0", "generated:0", or "story:0".`;
     }
+  }
+  if (effective.canVideoEdit) {
+    const inspected = collectConversationInspectedMedia(list, storyImages);
+    attachedMediaMetaBlock = buildAttachedMediaMetadataContext(inspected);
   }
 
   const extraScopes: SkillScope[] = [];
@@ -558,6 +669,7 @@ function buildCtx(
     baseSys,
     ...trailingBlocks,
     codeVideoMediaHint,
+    attachedMediaMetaBlock,
     effective.canVideoEdit && trailingBlocks.length > 0
       ? buildVideoEditActiveOverridePrompt()
       : "",
@@ -863,18 +975,16 @@ export default function ChatScreen({
     () => collectConversationCodeVideoAssets(messages, attachedStoryImages),
     [messages, attachedStoryImages],
   );
+  const conversationVideoEditSources = useMemo(
+    () =>
+      toChatVideoEditSources(
+        collectConversationInspectedMedia(messages, attachedStoryImages),
+      ),
+    [messages, attachedStoryImages],
+  );
   const [videoEditStudioOpen, setVideoEditStudioOpen] = useState(false);
   const [videoEditStudioSeed, setVideoEditStudioSeed] =
     useState<VideoEditStudioSeed | null>(null);
-  const videoEditCopy = useMemo(() => getVideoEditCopy(locale), [locale]);
-
-  const openEmptyVideoEditStudio = useCallback(() => {
-    setVideoEditStudioSeed({
-      title: videoEditCopy.studioTitlePlaceholder,
-      aspectRatio: "9:16",
-    });
-    setVideoEditStudioOpen(true);
-  }, [videoEditCopy.studioTitlePlaceholder]);
 
   const handleSendCodeVideoToEdit = useCallback(
     (clip: CodeVideoClipDescriptor) => {
@@ -890,15 +1000,18 @@ export default function ChatScreen({
   );
 
   const handleOpenVideoEditPlan = useCallback(
-    (plan: AiVideoEditPlan) => {
-      const initialProject = buildProjectFromAiEditPlan(
-        plan,
-        conversationCodeVideoAssets,
-      );
+    (plan: AiVideoEditPlan, prebuiltProject?: VideoEditProject) => {
+      const initialProject =
+        prebuiltProject ??
+        buildProjectFromAiEditPlan(
+          plan,
+          conversationCodeVideoAssets,
+          conversationVideoEditSources,
+        );
       setVideoEditStudioSeed({ initialProject });
       setVideoEditStudioOpen(true);
     },
-    [conversationCodeVideoAssets],
+    [conversationCodeVideoAssets, conversationVideoEditSources],
   );
   const [permissions, setPermissions] = useState<ChatPermissions>(
     () => ({ ...DEFAULT_CHAT_PERMISSIONS }),
@@ -1514,14 +1627,31 @@ export default function ChatScreen({
       try {
         let visionImage: ChatImageAttachment | undefined;
         let localPreviewUrl: string | undefined;
+        let mediaMeta: PendingAttachment["mediaMeta"];
 
         if (item.kind === "image") {
           try {
-            const res = await processImageAttachment(item.file, ctrl.signal);
+            const [res, inspected] = await Promise.all([
+              processImageAttachment(item.file, ctrl.signal),
+              inspectLocalMediaFile(item.file, "image"),
+            ]);
             visionImage = res.image;
             localPreviewUrl = res.previewUrl;
+            if (inspected.width || inspected.height) {
+              mediaMeta = inspected;
+            }
           } catch {
             // Very large raw image: still upload full original for preview & download
+          }
+        } else if (item.kind === "video") {
+          try {
+            localPreviewUrl = URL.createObjectURL(item.file);
+            const inspected = await inspectLocalMediaFile(item.file, "video");
+            if (inspected.durationSec || inspected.width || inspected.height) {
+              mediaMeta = inspected;
+            }
+          } catch {
+            // Continue gracefully if video metadata inspection is unavailable
           }
         }
         if (ctrl.signal.aborted) return;
@@ -1535,6 +1665,7 @@ export default function ChatScreen({
                     status: "uploading",
                     progress: 2,
                     ...(localPreviewUrl ? { previewUrl: localPreviewUrl } : {}),
+                    ...(mediaMeta ? { mediaMeta } : {}),
                   }
                 : a,
             ),
@@ -1578,6 +1709,7 @@ export default function ChatScreen({
                     remoteUrl: uploaded.url,
                     image: visionImage,
                     previewUrl: localPreviewUrl,
+                    ...(mediaMeta ? { mediaMeta } : {}),
                     textContent: uploaded.extractedText ?? undefined,
                     textPreview: uploaded.textPreview ?? undefined,
                     modelReadable: uploaded.modelReadable,
@@ -1601,6 +1733,24 @@ export default function ChatScreen({
                     uploadedBytes: item.file.size,
                     image: visionImage,
                     previewUrl: localPreviewUrl,
+                    ...(mediaMeta ? { mediaMeta } : {}),
+                    modelReadable: true,
+                    error: undefined,
+                  }
+                : a,
+            ),
+          );
+        } else if (item.kind === "video" && localPreviewUrl) {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === item.id
+                ? {
+                    ...a,
+                    status: "ready",
+                    progress: 100,
+                    uploadedBytes: item.file.size,
+                    previewUrl: localPreviewUrl,
+                    ...(mediaMeta ? { mediaMeta } : {}),
                     modelReadable: true,
                     error: undefined,
                   }
@@ -2629,6 +2779,31 @@ ${candidate}` : candidate));
         },
         {
           signal: ctrl.signal,
+          onRetry: ({ attempt, maxRetries, status }) => {
+            if (ctrl.signal.aborted || !isStillActiveSession()) return;
+            const retryLabel = tr(
+              `المزوّد مشغول، جارٍ إعادة المحاولة (${attempt}/${maxRetries})...`,
+              `Fournisseur occupé, nouvelle tentative (${attempt}/${maxRetries})...`,
+              `Provider busy, retrying (${attempt}/${maxRetries})...`,
+            );
+            const retryDetail = status
+              ? tr(
+                  `${modelDetailBase} · HTTP ${status} · إعادة المحاولة ${attempt}/${maxRetries}`,
+                  `${modelDetailBase} · HTTP ${status} · Tentative ${attempt}/${maxRetries}`,
+                  `${modelDetailBase} · HTTP ${status} · Retry ${attempt}/${maxRetries}`,
+                )
+              : tr(
+                  `${modelDetailBase} · إعادة المحاولة ${attempt}/${maxRetries}`,
+                  `${modelDetailBase} · Tentative ${attempt}/${maxRetries}`,
+                  `${modelDetailBase} · Retry ${attempt}/${maxRetries}`,
+                );
+            commitLiveSteps({
+              type: "update",
+              id: "stream",
+              label: retryLabel,
+              detail: retryDetail,
+            });
+          },
           onDelta: (chunk) => {
             if (ctrl.signal.aborted || pacer.isStopped()) return;
             acc += chunk;
@@ -2900,12 +3075,18 @@ ${candidate}` : candidate));
         err instanceof ChatApiError ? err.code : "timeout";
       const extraDetail =
         err instanceof ChatApiError && err.detail ? err.detail : "";
+      const diagBlock =
+        err instanceof ChatApiError && err.diagnostics
+          ? formatDirectTransportDiagnostics(err.diagnostics, locale)
+          : "";
       const baseErrLabel = t(`chat:${code}`);
       const failDetail = aborted
         ? tr("أوقف المستخدم التوليد", "Génération arrêtée par l'utilisateur", "Stopped by user")
-        : extraDetail && extraDetail !== baseErrLabel
-          ? `${baseErrLabel} — ${extraDetail}`
-          : baseErrLabel;
+        : diagBlock
+          ? `${baseErrLabel}\n${diagBlock}`
+          : extraDetail && extraDetail !== baseErrLabel
+            ? `${baseErrLabel} — ${extraDetail}`
+            : baseErrLabel;
 
       liveSteps = applyLiveStepEvent(liveSteps, {
         type: aborted ? "cancel" : "fail",
@@ -3377,8 +3558,13 @@ ${candidate}` : candidate));
         name: a.name,
         mimeType: a.mimeType,
         sizeBytes: a.sizeBytes,
-        ...(a.remoteUrl ? { url: a.remoteUrl } : {}),
+        ...(a.remoteUrl
+          ? { url: a.remoteUrl }
+          : a.kind === "video" && a.previewUrl
+            ? { url: a.previewUrl }
+            : {}),
         ...(a.textPreview ? { textPreview: a.textPreview } : {}),
+        ...(a.mediaMeta ? { mediaMeta: a.mediaMeta } : {}),
       })),
       ...(effectivePermissions.canStories && attachedStory
         ? [
@@ -4846,6 +5032,7 @@ ${candidate}` : candidate));
                                 locale={locale}
                                 onCopyLink={() => showToast(ui.copied)}
                                 codeVideoAssets={conversationCodeVideoAssets}
+                                videoEditSources={conversationVideoEditSources}
                                 allowCodeVideoJsonFallback={effectivePermissions.canCodeVideo}
                                 onSendCodeVideoToEdit={handleSendCodeVideoToEdit}
                                 onOpenVideoEditPlan={handleOpenVideoEditPlan}
@@ -5506,18 +5693,6 @@ ${candidate}` : candidate));
                       : "Code Video"}
                 </span>
               </button>
-              {effectivePermissions.canVideoEdit && (
-                <button
-                  type="button"
-                  className="chat-mode-pill is-active"
-                  onClick={openEmptyVideoEditStudio}
-                  disabled={sending}
-                  data-testid="button-chat-open-video-studio"
-                >
-                  <Scissors size={13} aria-hidden="true" />
-                  <span>{videoEditCopy.openStudioQuickBtn}</span>
-                </button>
-              )}
               {effectivePermissions.canStories && (
                 <button
                   type="button"
@@ -6589,7 +6764,8 @@ ${candidate}` : candidate));
             {liveSummary && (
               <div className="yf-kimi-summary-timeline">
                 {liveSummary.steps.map((step) => {
-                  const isOpen = Boolean(expandedSummaryStep[step.id]);
+                  const isOpen =
+                    expandedSummaryStep[step.id] ?? step.status === "failed";
                   const detailText = step.detail?.trim() ?? "";
                   const hasDetail = detailText.length > 0;
                   const isAction = isActionStepKind(step.kind);

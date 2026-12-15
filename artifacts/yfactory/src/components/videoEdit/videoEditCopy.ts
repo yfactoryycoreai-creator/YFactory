@@ -87,6 +87,16 @@ export type VideoEditStudioCopy = {
   summarySpeedLabel: string;
   summaryInvalidTitle: string;
   summaryInvalidSub: string;
+  // Inline AI-Edited Video Player Card
+  inlinePlayerBadge: string;
+  inlineWhatEdited: string;
+  inlineExportBtn: string;
+  inlineFineTuneBtn: string;
+  inlineAudioMuted: string;
+  inlineAudioVolume: (pct: number) => string;
+  inlineNoMediaHint: string;
+  inlineTrimSummary: (start: string, end: string) => string;
+  inlineSplitSummary: (at: string) => string;
 };
 
 export function getVideoEditCopy(locale: string): VideoEditStudioCopy {
@@ -190,6 +200,15 @@ export function getVideoEditCopy(locale: string): VideoEditStudioCopy {
       summarySpeedLabel: "سرعة",
       summaryInvalidTitle: "تعذر قراءة أوامر المونتاج",
       summaryInvalidSub: "يمكنك فتح الاستوديو يدوياً وتطبيق التعديلات مباشرة.",
+      inlinePlayerBadge: "مونتاج بالذكاء الاصطناعي",
+      inlineWhatEdited: "تعديلات الذكاء الاصطناعي",
+      inlineExportBtn: "تصدير الفيديو",
+      inlineFineTuneBtn: "ضبط يدوي",
+      inlineAudioMuted: "كتم الصوت",
+      inlineAudioVolume: (pct) => `الصوت: ${pct}%`,
+      inlineNoMediaHint: "أرفق فيديو أو صورة في المحادثة لمعاينة التعديلات مباشرة على ملفك.",
+      inlineTrimSummary: (start, end) => `قص المقطع: ${start}ث ← ${end}ث`,
+      inlineSplitSummary: (at) => `تقسيم عند ${at}ث`,
     };
   }
 
@@ -292,6 +311,15 @@ export function getVideoEditCopy(locale: string): VideoEditStudioCopy {
       summarySpeedLabel: "Vitesse",
       summaryInvalidTitle: "Plan de montage invalide",
       summaryInvalidSub: "Vous pouvez ouvrir le studio manuellement pour éditer.",
+      inlinePlayerBadge: "Montage vidéo IA",
+      inlineWhatEdited: "Ce que l’IA a modifié",
+      inlineExportBtn: "Exporter la vidéo",
+      inlineFineTuneBtn: "Ajuster manuellement",
+      inlineAudioMuted: "Audio coupé",
+      inlineAudioVolume: (pct) => `Volume : ${pct}%`,
+      inlineNoMediaHint: "Joignez une vidéo ou photo dans le chat pour prévisualiser vos médias.",
+      inlineTrimSummary: (start, end) => `Découpe : ${start}s → ${end}s`,
+      inlineSplitSummary: (at) => `Scindé à ${at}s`,
     };
   }
 
@@ -393,5 +421,14 @@ export function getVideoEditCopy(locale: string): VideoEditStudioCopy {
     summarySpeedLabel: "Speed",
     summaryInvalidTitle: "Could not read video edit plan",
     summaryInvalidSub: "You can still open Video Edit Studio manually.",
+    inlinePlayerBadge: "AI-Edited Video",
+    inlineWhatEdited: "What the AI edited",
+    inlineExportBtn: "Export Video",
+    inlineFineTuneBtn: "Fine-tune manually",
+    inlineAudioMuted: "Audio muted",
+    inlineAudioVolume: (pct) => `Volume: ${pct}%`,
+    inlineNoMediaHint: "Attach a video or photo in chat to preview edits directly on your media.",
+    inlineTrimSummary: (start, end) => `Trimmed: ${start}s → ${end}s`,
+    inlineSplitSummary: (at) => `Split at ${at}s`,
   };
 }

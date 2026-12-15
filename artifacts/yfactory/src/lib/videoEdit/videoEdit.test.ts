@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   addClip,
   addTextOverlay,
+  buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
   createAudioClip,
   createEmptyVideoEditProject,
@@ -12,11 +13,14 @@ import {
   deleteClip,
   duplicateClip,
   extractAiVideoEditBlocks,
+  extractCodeVideoSpecsFromMessages,
+  inferAspectRatioLabel,
   MAX_HISTORY,
   parseAiVideoEditPlan,
   recomputeProjectDuration,
   reorderClip,
   splitClipAtTime,
+  toChatVideoEditSources,
   trimClip,
   updateClipFilter,
   updateClipSpeed,
@@ -227,7 +231,7 @@ test("chatAgent permissions: Video Edit enabled prompt teaches yfactory-edit wit
   assert.ok(promptVideoEditOnly.includes("Video Edit (ENABLED"));
   assert.ok(promptVideoEditOnly.includes("```yfactory-edit"));
   assert.ok(
-    promptVideoEditOnly.includes("ACTIVE CAPABILITY OVERRIDE — VIDEO EDIT STUDIO IS ENABLED RIGHT NOW"),
+    promptVideoEditOnly.includes("ACTIVE CAPABILITY OVERRIDE — AI-FIRST VIDEO EDIT IS ENABLED RIGHT NOW"),
   );
   assert.ok(!promptVideoEditOnly.includes("SCHEDULED FOR NEXT RELEASE"));
   assert.ok(!promptVideoEditOnly.includes("Video Edit (OFF"));
@@ -242,5 +246,91 @@ test("chatAgent permissions: Video Edit enabled prompt teaches yfactory-edit wit
 
   const promptOff = buildPermissionAwareSystemPrompt(DEFAULT_CHAT_PERMISSIONS, null);
   assert.ok(promptOff.includes("Video Edit (OFF"));
-  assert.ok(!promptOff.includes("VIDEO EDIT STUDIO IS ENABLED RIGHT NOW"));
+  assert.ok(!promptOff.includes("AI-FIRST VIDEO EDIT IS ENABLED RIGHT NOW"));
+});
+
+test("mediaInspector & inline yfactory-edit: injects [Attached Media Metadata] and applies trim, split, audio, and Code Video edits", () => {
+  assert.equal(inferAspectRatioLabel(1080, 1920), "9:16");
+  assert.equal(inferAspectRatioLabel(1920, 1080), "16:9");
+  assert.equal(inferAspectRatioLabel(1080, 1080), "1:1");
+
+  const codeVideoReply = [
+    "Here is your promo video:",
+    "```yfactory-video",
+    JSON.stringify({
+      title: "Launch Reel",
+      aspectRatio: "9:16",
+      fps: 30,
+      scenes: [
+        { id: "s1", durationSec: 4, layers: [{ type: "text", text: "Intro" }] },
+        { id: "s2", durationSec: 5, layers: [{ type: "text", text: "Features" }] },
+      ],
+    }),
+    "```",
+  ].join("\n");
+
+  const extractedCodeVideos = extractCodeVideoSpecsFromMessages([
+    { role: "assistant", text: codeVideoReply },
+  ]);
+  assert.equal(extractedCodeVideos.length, 1);
+  assert.equal(extractedCodeVideos[0]!.refId, "code-video:0");
+  assert.equal(extractedCodeVideos[0]!.totalDurationSec, 9);
+
+  const inspected = [
+    {
+      refId: "video:0",
+      kind: "video" as const,
+      name: "demo.mp4",
+      url: "blob:demo-video",
+      durationSec: 12.4,
+      width: 1080,
+      height: 1920,
+      aspectRatio: "9:16",
+      hasAudio: true,
+    },
+    {
+      refId: extractedCodeVideos[0]!.refId,
+      kind: "code-video" as const,
+      name: extractedCodeVideos[0]!.title,
+      durationSec: extractedCodeVideos[0]!.totalDurationSec,
+      aspectRatio: extractedCodeVideos[0]!.spec.aspectRatio,
+      codeVideoSpec: extractedCodeVideos[0]!.spec,
+      sceneSummary: extractedCodeVideos[0]!.sceneSummary,
+    },
+  ];
+
+  const metaBlock = buildAttachedMediaMetadataContext(inspected);
+  assert.ok(metaBlock.includes("[Attached Media Metadata]"));
+  assert.ok(metaBlock.includes('video:0 ("demo.mp4")'));
+  assert.ok(metaBlock.includes("duration=12.4s"));
+  assert.ok(metaBlock.includes("1080x1920"));
+  assert.ok(metaBlock.includes("audio=yes"));
+  assert.ok(metaBlock.includes('code-video:0 ("Launch Reel")'));
+
+  const editSources = toChatVideoEditSources(inspected);
+  const parsedPlan = parseAiVideoEditPlan(
+    JSON.stringify({
+      title: "Edited Demo",
+      aspectRatio: "9:16",
+      globalFilter: "warm-gold",
+      audio: { muted: true, volume: 0.4 },
+      clips: [
+        { source: "video:0", trimStartSec: 1, trimEndSec: 7, splitAtSec: 3 },
+        { source: "code-video:0", speed: 1.5 },
+      ],
+      textOverlays: [{ text: "عرض خاص", startSec: 0.5, durationSec: 2.5 }],
+    }),
+  );
+  assert.equal(parsedPlan.ok, true);
+  if (!parsedPlan.ok) return;
+
+  const project = buildProjectFromAiEditPlan(parsedPlan.plan, [], editSources);
+  // video:0 split into 2 segments + code-video:0 = 3 clips on timeline
+  assert.equal(project.tracks.videoTrack.length, 3);
+  assert.equal(project.tracks.videoTrack[0]!.muted, true);
+  assert.equal(project.tracks.videoTrack[0]!.filter, "warm-gold");
+  assert.equal(project.tracks.videoTrack[2]!.sourceType, "code-video");
+  assert.equal(project.tracks.videoTrack[2]!.speed, 1.5);
+  assert.equal(project.tracks.overlayTrack.length, 1);
+  assert.equal(project.tracks.overlayTrack[0]!.text, "عرض خاص");
 });

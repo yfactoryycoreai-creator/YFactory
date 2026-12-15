@@ -237,14 +237,15 @@ export function buildCodeVideoActiveOverridePrompt(): string {
  */
 export function buildVideoEditActiveOverridePrompt(): string {
   return [
-    `ACTIVE CAPABILITY OVERRIDE — VIDEO EDIT STUDIO IS ENABLED RIGHT NOW:`,
-    `- Video Edit Studio IS ENABLED in YFactory right now (100% browser-side HTML5 Canvas + Web Audio + MediaRecorder timeline editor).`,
+    `ACTIVE CAPABILITY OVERRIDE — AI-FIRST VIDEO EDIT IS ENABLED RIGHT NOW:`,
+    `- Video Edit IS ENABLED in YFactory right now (100% browser-side HTML5 Canvas + Web Audio engine rendered directly inline inside chat).`,
     `- Ignore any earlier message claiming Video Edit is disabled or coming soon.`,
-    `- NEVER route video editing to paid/cloud video servers or tell the user to use external editors like CapCut, Premiere, or FFmpeg CLI.`,
-    `- Whenever the user asks to edit, trim, cut, speed up/slow down, apply filters, change aspect ratio, or add Arabic/English captions/titles to videos or images, reply briefly in their language and IMMEDIATELY output ONE valid fenced \`\`\`yfactory-edit JSON block so YFactory renders the interactive Video Edit Summary Card and opens Video Edit Studio with those edits pre-applied.`,
+    `- NEVER route video editing to paid/cloud video servers or tell the user to use external editors or open a manual editor.`,
+    `- Whenever the user asks to edit, trim, split, cut, speed up/slow down, apply filters, change aspect ratio, adjust audio, or add Arabic/English captions/titles to an existing video, image, or Code Video clip, reply briefly in their language and IMMEDIATELY output ONE valid fenced \`\`\`yfactory-edit JSON block using the exact durations and refIds from [Attached Media Metadata] when provided.`,
+    `- YFactory applies your edit plan automatically and renders an interactive playable + exportable AI-Edited Video card directly in chat.`,
     `- Use strictly valid JSON (no comments, no trailing commas). Compact valid example:`,
     '```yfactory-edit',
-    '{"title":"مونتاج سريع","summary":"قص المقطع وإضافة فلتر سينمائي وعنوان عربي","aspectRatio":"9:16","globalFilter":"cinematic","globalSpeed":1,"clips":[{"source":"attachment:0","trimStartSec":0,"trimEndSec":6,"speed":1,"filter":"cinematic","fitMode":"cover"}],"textOverlays":[{"text":"عنوان بارز","startSec":0.5,"durationSec":3,"x":0.5,"y":0.8,"fontSize":46,"color":"#f4f4f5","bgStyle":"pill","animation":"slide-up"}]}',
+    '{"title":"مونتاج سريع","summary":"قص المقطع وإضافة فلتر سينمائي وعنوان عربي","aspectRatio":"9:16","globalFilter":"cinematic","globalSpeed":1,"audio":{"muted":false,"volume":1},"clips":[{"source":"video:0","trimStartSec":0,"trimEndSec":6,"speed":1,"filter":"cinematic","fitMode":"cover"}],"textOverlays":[{"text":"عنوان بارز","startSec":0.5,"durationSec":3,"x":0.5,"y":0.8,"fontSize":46,"color":"#f4f4f5","bgStyle":"pill","animation":"slide-up"}]}',
     '```',
   ].join('\n');
 }
@@ -387,9 +388,9 @@ export function buildPermissionAwareSystemPrompt(
 export function buildCombinedVideoToolsDisambiguationPrompt(): string {
   return [
     `COMBINED VIDEO TOOLS GUIDANCE (BOTH VIDEO EDIT & CODE VIDEO ACTIVE):`,
-    `- Use \`\`\`yfactory-edit when the user wants to edit, trim, cut, adjust speed, apply filters, change aspect ratio, or add captions/overlays to existing video clips or images.`,
-    `- Use \`\`\`yfactory-video when the user wants to create a new animated video, reel, short, slideshow, or motion graphic from scratch.`,
-    `- Emit ONLY the block that matches the user's request (do not emit conflicting blocks unless the user explicitly asks for both).`,
+    `- If the user asks to create or redesign a full motion-graphics video, reel, short, slideshow, or explainer from scratch -> emit \`\`\`yfactory-video.`,
+    `- If the user asks to edit, trim, split, speed-adjust, caption, filter, or adjust audio on an existing video, image, or Code Video clip -> emit \`\`\`yfactory-edit.`,
+    `- Emit ONLY the block matching the request (never emit conflicting blocks unless the user explicitly asks for both).`,
   ].join('\n');
 }
 

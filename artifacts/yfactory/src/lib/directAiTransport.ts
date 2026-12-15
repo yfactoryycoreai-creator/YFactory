@@ -39,22 +39,50 @@ export type DirectTransportErrorCode =
   | "bad_prompt"
   | "timeout";
 
+export type DirectTransportErrorKind =
+  | "http"
+  | "timeout"
+  | "network_cors"
+  | "empty_response"
+  | "config";
+
+export type DirectTransportDiagnostics = {
+  providerId: string;
+  modelId: string;
+  httpStatus: number | null;
+  errorKind: DirectTransportErrorKind;
+  elapsedMs: number;
+  upstreamMessage?: string;
+  attempts?: number;
+};
+
+export type DirectRetryInfo = {
+  attempt: number;
+  maxRetries: number;
+  status: number | null;
+  delayMs: number;
+  providerId: string;
+};
+
 export class DirectTransportError extends Error {
   readonly code: DirectTransportErrorCode;
   readonly httpStatus: number | null;
   readonly providerId: string;
+  readonly diagnostics?: DirectTransportDiagnostics;
 
   constructor(
     providerId: string,
     code: DirectTransportErrorCode,
     message: string,
     httpStatus: number | null = null,
+    diagnostics?: DirectTransportDiagnostics,
   ) {
     super(message);
     this.name = "DirectTransportError";
     this.providerId = providerId;
     this.code = code;
     this.httpStatus = httpStatus;
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -399,12 +427,134 @@ function isZeroPrice(val: unknown): boolean {
   return false;
 }
 
+export const FIRST_BYTE_TIMEOUT_MS = 120_000;
+export const STREAM_STALL_TIMEOUT_MS = 90_000;
+export const DEFAULT_TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [1500, 3000];
+
+const SECRET_REDACTION_RE =
+  /\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{8,}|gsk_[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9_-]{8,}|x-goog-api-key[:=]\s*\S+|api[_-]?key[:=]\s*\S+)\b/gi;
+
+export function sanitizeDiagnosticSnippet(
+  raw: string | undefined | null,
+  maxLen = 220,
+): string | undefined {
+  if (!raw) return undefined;
+  let extracted = raw.trim();
+  if (!extracted) return undefined;
+
+  if (extracted.startsWith("{") || extracted.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(extracted) as unknown;
+      const obj = Array.isArray(parsed)
+        ? (parsed[0] as Record<string, unknown> | undefined)
+        : (parsed as Record<string, unknown> | undefined);
+      const errObj =
+        obj && typeof obj.error === "object" && obj.error !== null
+          ? (obj.error as Record<string, unknown>)
+          : obj;
+      const msgParts: string[] = [];
+      if (typeof errObj?.status === "string" && errObj.status.trim()) {
+        msgParts.push(errObj.status.trim());
+      }
+      if (typeof errObj?.message === "string" && errObj.message.trim()) {
+        msgParts.push(errObj.message.trim());
+      } else if (typeof obj?.message === "string" && obj.message.trim()) {
+        msgParts.push(obj.message.trim());
+      } else if (typeof obj?.detail === "string" && obj.detail.trim()) {
+        msgParts.push(obj.detail.trim());
+      }
+      if (msgParts.length > 0) {
+        extracted = msgParts.join(": ");
+      }
+    } catch {
+      // Fall back to raw text sanitization
+    }
+  }
+
+  const cleaned = extracted
+    .replace(SECRET_REDACTION_RE, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
+export function formatDirectTransportDiagnostics(
+  diag: DirectTransportDiagnostics,
+  locale = "en",
+): string {
+  const lower = (locale || "en").toLowerCase();
+  const isAr = lower.startsWith("ar");
+  const isFr = lower.startsWith("fr");
+  const elapsedSec = (Math.max(100, diag.elapsedMs) / 1000).toFixed(1);
+
+  const statusText =
+    diag.httpStatus !== null
+      ? `HTTP ${diag.httpStatus}`
+      : diag.errorKind === "timeout"
+        ? isAr
+          ? "انتهاء المهلة (Timeout)"
+          : isFr
+            ? "Délai dépassé (Timeout)"
+            : "Timeout"
+        : diag.errorKind === "network_cors"
+          ? isAr
+            ? "خطأ شبكة / CORS"
+            : isFr
+              ? "Erreur réseau / CORS"
+              : "Network/CORS error"
+          : diag.errorKind === "empty_response"
+            ? isAr
+              ? "استجابة فارغة"
+              : isFr
+                ? "Réponse vide"
+                : "Empty response"
+            : isAr
+              ? "خطأ إعداد"
+              : isFr
+                ? "Erreur de configuration"
+                : "Configuration error";
+
+  const providerLine = isAr
+    ? `المزوّد: ${diag.providerId} · النموذج: ${diag.modelId}`
+    : isFr
+      ? `Fournisseur : ${diag.providerId} · Modèle : ${diag.modelId}`
+      : `Provider: ${diag.providerId} · Model: ${diag.modelId}`;
+
+  const statusLine = isAr
+    ? `الحالة: ${statusText} · المدة: ${elapsedSec}ث${diag.attempts && diag.attempts > 1 ? ` · المحاولات: ${diag.attempts}` : ""}`
+    : isFr
+      ? `Statut : ${statusText} · Durée : ${elapsedSec}s${diag.attempts && diag.attempts > 1 ? ` · Tentatives : ${diag.attempts}` : ""}`
+      : `Status: ${statusText} · Elapsed: ${elapsedSec}s${diag.attempts && diag.attempts > 1 ? ` · Attempts: ${diag.attempts}` : ""}`;
+
+  const upstream = sanitizeDiagnosticSnippet(diag.upstreamMessage, 220);
+  if (!upstream) {
+    return `${providerLine}\n${statusLine}`;
+  }
+  const detailLine = isAr
+    ? `رسالة المزوّد: ${upstream}`
+    : isFr
+      ? `Réponse du fournisseur : ${upstream}`
+      : `Upstream: ${upstream}`;
+  return `${providerLine}\n${statusLine}\n${detailLine}`;
+}
+
 function createLinkedSignal(
   timeoutMs: number,
   externalSignal?: AbortSignal,
-): { controller: AbortController; cleanup: () => void } {
+): {
+  controller: AbortController;
+  cleanup: () => void;
+  didTimeout: () => boolean;
+  disarmTimeout: () => void;
+  resetTimeout: (nextMs: number) => void;
+} {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
   const onAbort = () => controller.abort();
   if (externalSignal) {
     if (externalSignal.aborted) {
@@ -413,10 +563,31 @@ function createLinkedSignal(
       externalSignal.addEventListener("abort", onAbort, { once: true });
     }
   }
+
+  const disarmTimeout = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const resetTimeout = (nextMs: number) => {
+    disarmTimeout();
+    if (!controller.signal.aborted) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, nextMs);
+    }
+  };
+
   return {
     controller,
+    didTimeout: () => timedOut,
+    disarmTimeout,
+    resetTimeout,
     cleanup: () => {
-      clearTimeout(timer);
+      disarmTimeout();
       if (externalSignal) {
         externalSignal.removeEventListener("abort", onAbort);
       }
@@ -424,29 +595,42 @@ function createLinkedSignal(
   };
 }
 
-function toOpenAiMessages(messages: DirectChatMessage[]) {
-  return messages.map((msg) => {
-    if (!msg.images || msg.images.length === 0 || msg.role !== "user") {
-      return { role: msg.role, content: msg.content };
+export function toOpenAiMessages(messages: DirectChatMessage[]) {
+  const out: Array<{
+    role: DirectChatMessage["role"];
+    content: string | Array<Record<string, unknown>>;
+  }> = [];
+  for (const msg of messages) {
+    const cleanText = typeof msg.content === "string" ? msg.content.trim() : "";
+    const hasImages = Boolean(msg.images && msg.images.length > 0 && msg.role === "user");
+    if (!hasImages) {
+      if (!cleanText) continue;
+      out.push({ role: msg.role, content: cleanText });
+      continue;
     }
-    return {
-      role: msg.role,
-      content: [
-        { type: "text", text: msg.content },
-        ...msg.images.map((img) => ({
-          type: "image_url",
-          image_url: { url: img.dataUrl },
-        })),
-      ],
-    };
-  });
+    const parts: Array<Record<string, unknown>> = [];
+    if (cleanText) {
+      parts.push({ type: "text", text: cleanText });
+    }
+    for (const img of msg.images!) {
+      parts.push({
+        type: "image_url",
+        image_url: { url: img.dataUrl },
+      });
+    }
+    if (parts.length > 0) {
+      out.push({ role: msg.role, content: parts });
+    }
+  }
+  return out;
 }
 
-function toAnthropicMessages(messages: DirectChatMessage[]) {
+export function toAnthropicMessages(messages: DirectChatMessage[]) {
   const out: Array<{ role: "user" | "assistant"; content: string | Array<Record<string, unknown>> }> = [];
   for (const msg of messages) {
     if (msg.role === "system") continue;
     const role: "user" | "assistant" = msg.role === "assistant" ? "assistant" : "user";
+    const cleanText = typeof msg.content === "string" ? msg.content.trim() : "";
     const hasImages = Boolean(msg.images && msg.images.length > 0 && role === "user");
     const blocks: Array<Record<string, unknown>> = [];
     if (hasImages) {
@@ -464,19 +648,23 @@ function toAnthropicMessages(messages: DirectChatMessage[]) {
           });
         }
       }
-      blocks.push({ type: "text", text: msg.content });
+      if (cleanText) {
+        blocks.push({ type: "text", text: cleanText });
+      }
     }
+    if (!hasImages && !cleanText) continue;
+    if (hasImages && blocks.length === 0) continue;
 
     const prev = out[out.length - 1];
     if (prev && prev.role === role) {
       if (typeof prev.content === "string" && !hasImages) {
-        prev.content = `${prev.content}\n\n${msg.content}`;
+        prev.content = `${prev.content}\n\n${cleanText}`;
       } else {
         const prevBlocks =
           typeof prev.content === "string"
             ? [{ type: "text", text: prev.content }]
             : prev.content;
-        const nextBlocks = hasImages ? blocks : [{ type: "text", text: msg.content }];
+        const nextBlocks = hasImages ? blocks : [{ type: "text", text: cleanText }];
         prev.content = [...prevBlocks, ...nextBlocks];
       }
       continue;
@@ -484,16 +672,17 @@ function toAnthropicMessages(messages: DirectChatMessage[]) {
 
     out.push({
       role,
-      content: hasImages ? blocks : msg.content,
+      content: hasImages ? blocks : cleanText,
     });
   }
   return out;
 }
 
-function toGeminiPayload(messages: DirectChatMessage[]) {
+export function toGeminiPayload(messages: DirectChatMessage[]) {
   const systemText = messages
     .filter((m) => m.role === "system")
-    .map((m) => m.content)
+    .map((m) => m.content.trim())
+    .filter(Boolean)
     .join("\n\n")
     .trim();
 
@@ -501,6 +690,7 @@ function toGeminiPayload(messages: DirectChatMessage[]) {
   for (const msg of messages) {
     if (msg.role === "system") continue;
     const role: "user" | "model" = msg.role === "assistant" ? "model" : "user";
+    const cleanText = typeof msg.content === "string" ? msg.content.trim() : "";
     const parts: Array<Record<string, unknown>> = [];
     if (msg.images && msg.images.length > 0 && role === "user") {
       for (const img of msg.images) {
@@ -516,11 +706,25 @@ function toGeminiPayload(messages: DirectChatMessage[]) {
         }
       }
     }
-    parts.push({ text: msg.content });
+    if (cleanText) {
+      parts.push({ text: cleanText });
+    }
+    if (parts.length === 0) continue;
 
     const prev = contents[contents.length - 1];
     if (prev && prev.role === role) {
-      prev.parts.push(...parts);
+      const lastPrevPart = prev.parts[prev.parts.length - 1];
+      if (
+        parts.length === 1 &&
+        typeof parts[0]?.text === "string" &&
+        lastPrevPart &&
+        typeof lastPrevPart.text === "string" &&
+        Object.keys(lastPrevPart).length === 1
+      ) {
+        lastPrevPart.text = `${lastPrevPart.text}\n\n${parts[0].text}`;
+      } else {
+        prev.parts.push(...parts);
+      }
     } else {
       contents.push({ role, parts });
     }
@@ -624,24 +828,42 @@ export function resolveDirectProviderRoute(params: {
 
 async function classifyHttpError(
   providerId: string,
+  modelId: string,
   response: Response,
+  elapsedMs: number,
 ): Promise<DirectTransportError> {
   const status = response.status;
   const bodyText = await response.clone().text().catch(() => "");
+  const upstreamMessage = sanitizeDiagnosticSnippet(bodyText, 220);
+  const diagnostics: DirectTransportDiagnostics = {
+    providerId,
+    modelId,
+    httpStatus: status,
+    errorKind: "http",
+    elapsedMs: Math.max(1, elapsedMs),
+    ...(upstreamMessage ? { upstreamMessage } : {}),
+  };
+
   if (status === 401 || status === 403) {
     return new DirectTransportError(
       providerId,
       "auth_failed",
-      `API key rejected by ${providerId} (HTTP ${status}).`,
+      upstreamMessage
+        ? `API key rejected by ${providerId} (HTTP ${status}): ${upstreamMessage}`
+        : `API key rejected by ${providerId} (HTTP ${status}).`,
       status,
+      diagnostics,
     );
   }
   if (status === 429) {
     return new DirectTransportError(
       providerId,
       "rate_limited",
-      `Rate limit reached on ${providerId} (HTTP 429).`,
+      upstreamMessage
+        ? `Rate limit reached on ${providerId} (HTTP 429): ${upstreamMessage}`
+        : `Rate limit reached on ${providerId} (HTTP 429).`,
       status,
+      diagnostics,
     );
   }
   const isUnknownModel =
@@ -654,23 +876,30 @@ async function classifyHttpError(
     return new DirectTransportError(
       providerId,
       "model_not_found",
-      `Model not found on ${providerId} (HTTP ${status}).`,
+      upstreamMessage
+        ? `Model not found on ${providerId} (HTTP ${status}): ${upstreamMessage}`
+        : `Model not found on ${providerId} (HTTP ${status}).`,
       status,
+      diagnostics,
     );
   }
   if (status >= 500) {
     return new DirectTransportError(
       providerId,
       "timeout",
-      `Provider server error (HTTP ${status}).`,
+      upstreamMessage
+        ? `Provider server error (HTTP ${status}): ${upstreamMessage}`
+        : `Provider server error (HTTP ${status}).`,
       status,
+      diagnostics,
     );
   }
   return new DirectTransportError(
     providerId,
     "bad_prompt",
-    bodyText.slice(0, 240) || `Provider rejected request (HTTP ${status}).`,
+    upstreamMessage || `Provider rejected request (HTTP ${status}).`,
     status,
+    diagnostics,
   );
 }
 
@@ -739,6 +968,38 @@ function extractGeminiText(parsed: Record<string, unknown>): string {
     .join("");
 }
 
+function isTransientRetryableError(err: unknown): boolean {
+  if (!(err instanceof DirectTransportError)) return false;
+  if (err.httpStatus === 502 || err.httpStatus === 503 || err.httpStatus === 504) {
+    return true;
+  }
+  if (err.httpStatus === null && err.diagnostics?.errorKind === "network_cors") {
+    return true;
+  }
+  return false;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DirectStreamAbortedError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DirectStreamAbortedError());
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
 async function executeSingleAttempt(params: {
   providerId: string;
   wireFormat: DirectWireFormat;
@@ -750,9 +1011,11 @@ async function executeSingleAttempt(params: {
   stream: boolean;
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
+  firstByteTimeoutMs?: number;
 }): Promise<string> {
-  const { controller, cleanup } = createLinkedSignal(
-    params.stream ? 90_000 : 60_000,
+  const attemptStartedAt = Date.now();
+  const { controller, cleanup, didTimeout, resetTimeout } = createLinkedSignal(
+    params.firstByteTimeoutMs ?? FIRST_BYTE_TIMEOUT_MS,
     params.signal,
   );
 
@@ -770,6 +1033,14 @@ async function executeSingleAttempt(params: {
           "auth_failed",
           "Invalid Cloudflare key format. Save your key as accountId:apiToken.",
           400,
+          {
+            providerId: "cloudflare",
+            modelId: params.model,
+            httpStatus: 400,
+            errorKind: "config",
+            elapsedMs: Math.max(1, Date.now() - attemptStartedAt),
+            upstreamMessage: "Invalid Cloudflare key format (expected accountId:apiToken).",
+          },
         );
       }
       const cfEndpoints = buildCloudflareEndpoints(params.baseUrl, cfCred.accountId);
@@ -791,7 +1062,8 @@ async function executeSingleAttempt(params: {
     } else if (params.wireFormat === "anthropic") {
       const systemText = params.messages
         .filter((m) => m.role === "system")
-        .map((m) => m.content)
+        .map((m) => m.content.trim())
+        .filter(Boolean)
         .join("\n\n")
         .trim();
       url = `${params.baseUrl}/messages`;
@@ -842,22 +1114,70 @@ async function executeSingleAttempt(params: {
       ) {
         throw new DirectStreamAbortedError();
       }
+      const elapsedMs = Math.max(1, Date.now() - attemptStartedAt);
+      if (didTimeout()) {
+        throw new DirectTransportError(
+          params.providerId,
+          "timeout",
+          `Request timed out waiting for ${params.providerId} after ${Math.round(elapsedMs / 1000)}s.`,
+          null,
+          {
+            providerId: params.providerId,
+            modelId: params.model,
+            httpStatus: null,
+            errorKind: "timeout",
+            elapsedMs,
+            upstreamMessage: `No first byte received within ${Math.round((params.firstByteTimeoutMs ?? FIRST_BYTE_TIMEOUT_MS) / 1000)}s.`,
+          },
+        );
+      }
+      const rawMsg = err instanceof Error ? sanitizeDiagnosticSnippet(err.message, 180) : undefined;
       throw new DirectTransportError(
         params.providerId,
         "timeout",
         `Direct browser request to ${params.providerId} failed (network or CORS restriction).`,
+        null,
+        {
+          providerId: params.providerId,
+          modelId: params.model,
+          httpStatus: null,
+          errorKind: "network_cors",
+          elapsedMs,
+          upstreamMessage: rawMsg || "Browser fetch failed (network error or CORS restriction).",
+        },
       );
     }
 
     if (!response.ok) {
-      throw await classifyHttpError(params.providerId, response);
+      throw await classifyHttpError(
+        params.providerId,
+        params.model,
+        response,
+        Date.now() - attemptStartedAt,
+      );
     }
+
+    // Headers received — switch from first-byte timeout to per-chunk stall timeout.
+    resetTimeout(STREAM_STALL_TIMEOUT_MS);
 
     const contentType = response.headers.get("content-type") ?? "";
     if (!params.stream || contentType.includes("application/json") || !response.body) {
       const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       if (!json) {
-        throw new DirectTransportError(params.providerId, "timeout", "Empty provider response.");
+        throw new DirectTransportError(
+          params.providerId,
+          "timeout",
+          "Empty provider response.",
+          null,
+          {
+            providerId: params.providerId,
+            modelId: params.model,
+            httpStatus: response.status,
+            errorKind: "empty_response",
+            elapsedMs: Math.max(1, Date.now() - attemptStartedAt),
+            upstreamMessage: "Provider returned an empty or non-JSON body.",
+          },
+        );
       }
       let text = "";
       if (params.wireFormat === "gemini") {
@@ -879,7 +1199,20 @@ async function executeSingleAttempt(params: {
         }
       }
       if (!text.trim()) {
-        throw new DirectTransportError(params.providerId, "timeout", "Provider returned empty text.");
+        throw new DirectTransportError(
+          params.providerId,
+          "timeout",
+          "Provider returned empty text.",
+          null,
+          {
+            providerId: params.providerId,
+            modelId: params.model,
+            httpStatus: response.status,
+            errorKind: "empty_response",
+            elapsedMs: Math.max(1, Date.now() - attemptStartedAt),
+            upstreamMessage: "Provider completed with zero text tokens.",
+          },
+        );
       }
       params.onDelta?.(text);
       return text;
@@ -925,6 +1258,7 @@ async function executeSingleAttempt(params: {
         const { done, value } = await reader.read();
         if (params.signal?.aborted) throw new DirectStreamAbortedError();
         if (done) break;
+        resetTimeout(STREAM_STALL_TIMEOUT_MS);
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? "";
@@ -937,14 +1271,44 @@ async function executeSingleAttempt(params: {
     } catch (err) {
       if (params.signal?.aborted) throw new DirectStreamAbortedError();
       if (fullText.trim()) return fullText;
-      throw new DirectTransportError(params.providerId, "timeout", "Stream interrupted.");
+      const elapsedMs = Math.max(1, Date.now() - attemptStartedAt);
+      throw new DirectTransportError(
+        params.providerId,
+        "timeout",
+        didTimeout() ? "Stream timed out waiting for next chunk." : "Stream interrupted.",
+        null,
+        {
+          providerId: params.providerId,
+          modelId: params.model,
+          httpStatus: null,
+          errorKind: didTimeout() ? "timeout" : "network_cors",
+          elapsedMs,
+          upstreamMessage:
+            err instanceof Error
+              ? sanitizeDiagnosticSnippet(err.message, 180)
+              : "SSE stream closed before completion.",
+        },
+      );
     } finally {
       reader.releaseLock();
     }
 
     if (params.signal?.aborted) throw new DirectStreamAbortedError();
     if (!fullText.trim()) {
-      throw new DirectTransportError(params.providerId, "timeout", "Empty stream output.");
+      throw new DirectTransportError(
+        params.providerId,
+        "timeout",
+        "Empty stream output.",
+        null,
+        {
+          providerId: params.providerId,
+          modelId: params.model,
+          httpStatus: response.status,
+          errorKind: "empty_response",
+          elapsedMs: Math.max(1, Date.now() - attemptStartedAt),
+          upstreamMessage: "SSE stream completed with zero text tokens.",
+        },
+      );
     }
     return fullText;
   } finally {
@@ -961,13 +1325,19 @@ export async function runDirectChatWithFailover(params: {
   stream: boolean;
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
+  onRetry?: (info: DirectRetryInfo) => void;
   onKeySuccess?: (keyId: string) => void;
   onKeyFailure?: (keyId: string, status: number | null) => void;
+  /** Backoff delays in ms for transient 502/503/504/network retries (defaults to [1500, 3000]). */
+  retryDelaysMs?: readonly number[];
+  /** Override first-byte timeout in ms (defaults to 120_000). */
+  firstByteTimeoutMs?: number;
 }): Promise<{
   reply: string;
   keyIdUsed: string;
   usedFallback: "none" | "user_relay" | "openrouter";
 }> {
+  const overallStartedAt = Date.now();
   const resolved = resolveDirectProviderRoute({
     providerId: params.providerId,
     model: params.model,
@@ -979,14 +1349,32 @@ export async function runDirectChatWithFailover(params: {
   const outgoingMessages =
     sanitizedMessages.length > 0 ? sanitizedMessages : params.messages;
 
+  const retryDelays = params.retryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+  const maxTransientRetries = retryDelays.length;
+  const hasMultipleKeys = resolved.keysToUse.length > 1;
+  let transientRetriesUsed = 0;
+  let totalAttempts = 0;
   let lastError: unknown = null;
-  for (const candidate of resolved.keysToUse) {
+
+  // Track keys that hard-failed (401/403/429) so we don't spin on them during transient retries.
+  const excludedKeyIds = new Set<string>();
+  let keyCursor = 0;
+
+  while (true) {
+    const remainingKeys = resolved.keysToUse.filter((k) => !excludedKeyIds.has(k.id));
+    if (remainingKeys.length === 0) break;
+
+    const candidate = remainingKeys[keyCursor % remainingKeys.length]!;
+    keyCursor += 1;
+    totalAttempts += 1;
+
     let emittedAnyDelta = false;
     const baseUrl = candidate.customBaseUrl?.trim()
       ? resolved.effectiveProviderId === "cloudflare"
         ? normalizeCloudflareBaseUrl(candidate.customBaseUrl)
         : cleanBaseUrl(candidate.customBaseUrl)
       : resolved.baseUrl;
+
     const runAttempt = (useStream: boolean) =>
       executeSingleAttempt({
         providerId: resolved.effectiveProviderId,
@@ -998,11 +1386,13 @@ export async function runDirectChatWithFailover(params: {
         messages: outgoingMessages,
         stream: useStream,
         signal: params.signal,
+        firstByteTimeoutMs: params.firstByteTimeoutMs,
         onDelta: (chunk) => {
           if (chunk) emittedAnyDelta = true;
           params.onDelta?.(chunk);
         },
       });
+
     try {
       const reply = await runAttempt(params.stream);
       params.onKeySuccess?.(candidate.id);
@@ -1013,15 +1403,17 @@ export async function runDirectChatWithFailover(params: {
       };
     } catch (err) {
       if (err instanceof DirectStreamAbortedError) throw err;
+
       // If SSE returned empty output / interrupted before any text arrived, retry once non-streaming on the same key.
       if (
         params.stream &&
         !emittedAnyDelta &&
         err instanceof DirectTransportError &&
         err.code === "timeout" &&
-        err.httpStatus === null
+        err.diagnostics?.errorKind === "empty_response"
       ) {
         try {
+          totalAttempts += 1;
           const fallbackReply = await runAttempt(false);
           params.onKeySuccess?.(candidate.id);
           return {
@@ -1034,26 +1426,82 @@ export async function runDirectChatWithFailover(params: {
           err = fallbackErr;
         }
       }
+
       lastError = err;
+
       if (err instanceof DirectTransportError) {
         if (err.code === "auth_failed" || err.code === "rate_limited") {
+          excludedKeyIds.add(candidate.id);
           params.onKeyFailure?.(candidate.id, err.httpStatus);
           continue;
         }
-        if (err.code === "timeout" && (err.httpStatus === null || err.httpStatus >= 500)) {
-          params.onKeyFailure?.(candidate.id, err.httpStatus);
+
+        // Transient 502/503/504 or temporary network hiccup -> automatic backoff retry + key rotation.
+        if (isTransientRetryableError(err) && transientRetriesUsed < maxTransientRetries) {
+          const delayMs = retryDelays[transientRetriesUsed] ?? 1500;
+          transientRetriesUsed += 1;
+          params.onRetry?.({
+            attempt: transientRetriesUsed,
+            maxRetries: maxTransientRetries,
+            status: err.httpStatus,
+            delayMs,
+            providerId: resolved.effectiveProviderId,
+          });
+          await sleepWithAbort(delayMs, params.signal);
           continue;
+        }
+
+        // Only record cooldown on 5xx/network failure when the user has multiple keys to rotate away from;
+        // NEVER lock the user's only key into a blocking cooldown on a single 503.
+        if (err.code === "timeout" && (err.httpStatus === null || err.httpStatus >= 500)) {
+          excludedKeyIds.add(candidate.id);
+          if (hasMultipleKeys) {
+            params.onKeyFailure?.(candidate.id, err.httpStatus);
+          }
+          if (remainingKeys.length > 1) {
+            continue;
+          }
         }
       }
-      throw err;
+
+      break;
     }
   }
 
+  if (lastError instanceof DirectTransportError) {
+    const mergedDiag: DirectTransportDiagnostics = {
+      providerId: lastError.diagnostics?.providerId ?? resolved.effectiveProviderId,
+      modelId: lastError.diagnostics?.modelId ?? resolved.effectiveModel,
+      httpStatus: lastError.httpStatus,
+      errorKind:
+        lastError.diagnostics?.errorKind ??
+        (lastError.httpStatus !== null ? "http" : "timeout"),
+      elapsedMs: Math.max(1, Date.now() - overallStartedAt),
+      upstreamMessage: lastError.diagnostics?.upstreamMessage,
+      attempts: Math.max(1, totalAttempts),
+    };
+    throw new DirectTransportError(
+      lastError.providerId,
+      lastError.code,
+      lastError.message,
+      lastError.httpStatus,
+      mergedDiag,
+    );
+  }
   if (lastError instanceof Error) throw lastError;
   throw new DirectTransportError(
     params.providerId,
     "missing_key",
     `All API keys failed for ${params.providerId}.`,
+    null,
+    {
+      providerId: resolved.effectiveProviderId,
+      modelId: resolved.effectiveModel,
+      httpStatus: null,
+      errorKind: "config",
+      elapsedMs: Math.max(1, Date.now() - overallStartedAt),
+      attempts: Math.max(1, totalAttempts),
+    },
   );
 }
 
