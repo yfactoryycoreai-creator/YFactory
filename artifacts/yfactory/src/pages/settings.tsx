@@ -8,7 +8,6 @@ import {
   Check,
   ChevronRight,
   Globe2,
-  GraduationCap,
   HardDrive,
   Home,
   Image as ImageIcon,
@@ -124,10 +123,12 @@ function getSectionMeta(
 ): { label: string; desc: string } {
   if (section === 'chat') {
     return {
-      label: isAr ? 'الدردشة (Chat)' : isFr ? 'Discussion (Chat)' : 'Chat',
+      label: isAr ? 'الوكيل (Agent)' : 'Agent',
       desc: isAr
-        ? 'ابدأ مباشرةً بمحادثة جديدة ونظيفة عند فتح التطبيق'
-        : 'Open directly into a clean new AI chat on launch',
+        ? 'ابدأ مباشرةً بمحادثة جديدة ونظيفة مع الوكيل عند فتح التطبيق'
+        : isFr
+          ? 'Ouvrir directement une nouvelle session Agent au lancement'
+          : 'Open directly into a clean new AI Agent workspace on launch',
     };
   }
   if (section === 'image') {
@@ -138,19 +139,11 @@ function getSectionMeta(
         : 'Launch straight into image generation and editing',
     };
   }
-  if (section === 'stories') {
-    return {
-      label: isAr ? 'قصصي (My Stories)' : isFr ? 'Mes histoires' : 'My Stories',
-      desc: isAr
-        ? 'افتح مصنع القصص المصوّرة وناشر كتب PDF مباشرةً'
-        : 'Launch into Story Factory & PDF Book Publisher',
-    };
-  }
   return {
-    label: isAr ? 'الطلاب (Students)' : isFr ? 'Étudiants' : 'Students',
+    label: isAr ? 'قصصي (My Stories)' : isFr ? 'Mes histoires' : 'My Stories',
     desc: isAr
-      ? 'افتح المدرس الذكي والامتحانات التفاعلية مباشرةً'
-      : 'Launch into AI Teacher & interactive study studio',
+      ? 'افتح مصنع القصص المصوّرة وناشر كتب PDF مباشرةً'
+      : 'Launch into Story Factory & PDF Book Publisher',
   };
 }
 
@@ -816,7 +809,6 @@ export default function SettingsPage({
                   { id: 'chat', icon: <MessageCircle size={18} /> },
                   { id: 'image', icon: <ImageIcon size={18} /> },
                   { id: 'stories', icon: <BookOpen size={18} /> },
-                  { id: 'students', icon: <GraduationCap size={18} /> },
                 ] as const
               ).map(({ id, icon }) => {
                 const active = defaultSec === id;

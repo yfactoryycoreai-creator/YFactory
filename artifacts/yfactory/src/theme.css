@@ -561,62 +561,38 @@
   }
 }
 
-/* === Batch 10: Responsive Six Main Sections Navigation Bar === */
+/* === 3-Tab Symmetrical Bottom Navigation Bar (Image / Agent / My Stories) === */
 
-.tabs.tabs-six {
-  display: flex;
-  flex-wrap: nowrap;
+.tabs.tabs-three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: stretch;
   gap: 6px;
   padding: 6px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scroll-snap-type: x proximity;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
+  overflow: visible;
 }
 
-.tabs.tabs-six::-webkit-scrollbar {
-  display: none;
-}
-
-.tabs.tabs-six .tab {
-  flex: 0 0 auto;
-  min-width: 86px;
-  min-height: 58px;
-  padding: 8px 12px;
+.tabs.tabs-three .tab {
+  min-width: 0;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 6px;
   gap: 5px;
-  scroll-snap-align: center;
   white-space: nowrap;
   border-radius: 15px;
   transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
 }
 
-.tabs.tabs-six .tab span {
+.tabs.tabs-three .tab span {
   font-size: 12.5px;
   font-weight: 560;
   line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.tabs.tabs-six .tab.tab-driftgrav-link {
-  text-decoration: none;
-}
-
-@media (min-width: 720px) {
-  .tabs.tabs-six {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    overflow-x: visible;
-  }
-
-  .tabs.tabs-six .tab {
-    min-width: 0;
-    width: 100%;
-    padding: 9px 8px;
-  }
-}
-
-:root[data-theme="light"] .tabs.tabs-six .tab.active {
+:root[data-theme="light"] .tabs.tabs-three .tab.active {
   background: color-mix(in srgb, var(--app-accent) 16%, #ffffff);
   color: var(--app-accent-text);
 }

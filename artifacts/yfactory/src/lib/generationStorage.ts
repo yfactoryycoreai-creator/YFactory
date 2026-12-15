@@ -1,7 +1,7 @@
 export type GeneratorSettings = {
   imageCount: '1' | '2' | '4';
   aspectRatio: '1:1' | '9:16' | '16:9' | '3:4';
-  modelId: 'auto' | 'agnes' | 'openai' | 'pollinations';
+  modelId: string;
 };
 
 export type GeneratedImageHistoryItem = {
@@ -23,22 +23,27 @@ const SETTINGS_STORAGE_KEY = 'yfactory.generator-settings.v1';
 const IMAGE_HISTORY_STORAGE_KEY = 'yfactory.image-history.v1';
 export const MAX_PERSISTED_IMAGES = 8;
 
-const allowedValues: {
-  [Key in keyof GeneratorSettings]: readonly GeneratorSettings[Key][];
-} = {
-  imageCount: ['1', '2', '4'],
-  aspectRatio: ['1:1', '9:16', '16:9', '3:4'],
-  modelId: ['auto', 'agnes', 'openai', 'pollinations'],
-};
+const allowedImageCounts: readonly GeneratorSettings['imageCount'][] = ['1', '2', '4'];
+const allowedAspectRatios: readonly GeneratorSettings['aspectRatio'][] = [
+  '1:1',
+  '9:16',
+  '16:9',
+  '3:4',
+];
 
 function isAllowedSetting<Key extends keyof GeneratorSettings>(
   key: Key,
   value: unknown,
 ): value is GeneratorSettings[Key] {
-  return (
-    typeof value === 'string' &&
-    (allowedValues[key] as readonly string[]).includes(value)
-  );
+  if (typeof value !== 'string') return false;
+  if (key === 'imageCount') {
+    return (allowedImageCounts as readonly string[]).includes(value);
+  }
+  if (key === 'aspectRatio') {
+    return (allowedAspectRatios as readonly string[]).includes(value);
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 260;
 }
 
 export function readGeneratorSettings(): GeneratorSettings {

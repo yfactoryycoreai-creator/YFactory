@@ -85,6 +85,17 @@ const IDB_NAME = "yfactory_e2ee_keystore_v1";
 const IDB_STORE = "keys";
 const PBKDF2_ITERATIONS = 250_000;
 
+export const E2EE_VAULT_UPDATED_EVENT = "yfactory:e2ee-vault-updated";
+
+function notifyVaultUpdated(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent(E2EE_VAULT_UPDATED_EVENT));
+  } catch {
+    // ignore event dispatch errors in non-browser runtimes
+  }
+}
+
 let activePassphrase: string | null = null;
 
 export function setVaultSyncPassphrase(passphrase: string | null): void {
@@ -555,6 +566,7 @@ export async function addBrowserVaultKey(
 
   batch.set(keyRef, newDoc);
   await batch.commit();
+  notifyVaultUpdated();
 
   return {
     id: keyRef.id,
@@ -635,6 +647,7 @@ export async function updateBrowserVaultKey(
     await updateDoc(keyRef, updates);
   }
 
+  notifyVaultUpdated();
   const refreshed = await getDoc(keyRef);
   if (!refreshed.exists()) return null;
   const { meta } = await docToMetadata(
@@ -674,6 +687,7 @@ export async function deleteBrowserVaultKey(
       await updateDoc(first.ref, { isDefault: true });
     }
   }
+  notifyVaultUpdated();
   return true;
 }
 
@@ -693,6 +707,7 @@ export async function addBrowserVaultKeyModel(
     : [];
   const nextModels = [...new Set([...existing, cleanModel])].slice(0, 100);
   await updateDoc(keyRef, { models: nextModels, updatedAt: serverTimestamp() });
+  notifyVaultUpdated();
   const refreshed = await getDoc(keyRef);
   if (!refreshed.exists()) return null;
   return (await docToMetadata(uid, refreshed.id, refreshed.data() as StoredE2eeDoc)).meta;
@@ -713,6 +728,7 @@ export async function removeBrowserVaultKeyModel(
     : [];
   const nextModels = existing.filter((m) => m !== cleanModel);
   await updateDoc(keyRef, { models: nextModels, updatedAt: serverTimestamp() });
+  notifyVaultUpdated();
   const refreshed = await getDoc(keyRef);
   if (!refreshed.exists()) return null;
   return (await docToMetadata(uid, refreshed.id, refreshed.data() as StoredE2eeDoc)).meta;
