@@ -162,6 +162,18 @@ import {
   type AgentTaskItem,
 } from "@/lib/agentTasksApi";
 import {
+  buildCodeVideoSpecFromAssets,
+  buildVideoEditPlanFromAssets,
+  createAndImportStory,
+  generateImagesBatch,
+  generateStoryImages,
+  getStory,
+  initFirestoreStoryAssetBridge,
+  listStories,
+  registerStoryImagesForBridge,
+  type MediaPipelineProgressEvent,
+} from "@/lib/agent";
+import {
   buildCodeVideoActiveOverridePrompt,
   buildCombinedVideoToolsDisambiguationPrompt,
   buildPermissionAwareSystemPrompt,
@@ -960,6 +972,10 @@ export default function ChatScreen({
   const [attachedStory, setAttachedStory] = useState<StoryRecord | null>(null);
   const [attachedStoryImages, setAttachedStoryImages] = useState<StoryImageRecord[]>([]);
   useEffect(() => {
+    initFirestoreStoryAssetBridge();
+  }, []);
+
+  useEffect(() => {
     if (!user?.uid || !attachedStory?.id) {
       setAttachedStoryImages([]);
       return;
@@ -967,10 +983,13 @@ export default function ChatScreen({
     return subscribeToStoryImages(
       user.uid,
       attachedStory.id,
-      (imgs) => setAttachedStoryImages(imgs),
+      (imgs) => {
+        setAttachedStoryImages(imgs);
+        registerStoryImagesForBridge(attachedStory.id, imgs, attachedStory.storyName);
+      },
       () => setAttachedStoryImages([]),
     );
-  }, [user?.uid, attachedStory?.id]);
+  }, [user?.uid, attachedStory?.id, attachedStory?.storyName]);
   const conversationCodeVideoAssets = useMemo(
     () => collectConversationCodeVideoAssets(messages, attachedStoryImages),
     [messages, attachedStoryImages],
@@ -2382,6 +2401,52 @@ ${candidate}` : candidate));
     abortRef.current?.abort();
   };
 
+  const formatPipelineStageLabel = useCallback(
+    (ev: MediaPipelineProgressEvent): string => {
+      const lower = locale.toLowerCase();
+      const isAr = lower.startsWith("ar");
+      const isFr = lower.startsWith("fr");
+      const cur = ev.current ?? 1;
+      const tot = ev.total ?? 1;
+      switch (ev.stage) {
+        case "creating_story":
+          return isAr
+            ? "جارٍ إنشاء القصة في قصصي..."
+            : isFr
+              ? "Création de l’histoire dans Mes Histoires..."
+              : "Creating story in My Stories...";
+        case "loading_story":
+          return isAr
+            ? "جارٍ قراءة مشاهد قصصي..."
+            : isFr
+              ? "Lecture des scènes de Mes Histoires..."
+              : "Loading My Stories scenes...";
+        case "generating_image":
+          return isAr
+            ? `جارٍ توليد المشهد البصري ${cur}/${tot}...`
+            : isFr
+              ? `Génération du visuel ${cur}/${tot}...`
+              : `Generating visual ${cur}/${tot}...`;
+        case "generating_scene":
+          return isAr
+            ? `جارٍ توليد مشهد القصة ${cur}/${tot}...`
+            : isFr
+              ? `Génération de la scène ${cur}/${tot}...`
+              : `Generating story scene ${cur}/${tot}...`;
+        case "composing_video":
+          return isAr
+            ? "جارٍ تجميع مشاهد الفيديو..."
+            : isFr
+              ? "Composition des scènes vidéo..."
+              : "Composing video scenes...";
+        case "done":
+        default:
+          return isAr ? "اكتمل التنفيذ" : isFr ? "Terminé" : "Completed";
+      }
+    },
+    [locale],
+  );
+
   const executeAgentCommand = async (
     msgId: string,
     cmd: ChatAgentCommand,
@@ -2391,6 +2456,333 @@ ${candidate}` : candidate));
     if (!isCommandPermitted(cmd, effective)) return;
     const autoNav = readChatAutoNavigate();
     const tok = getIdToken ? await getIdToken().catch(() => null) : null;
+
+    if (cmd.type === "generate_images_batch") {
+      const pipelineAbort = new AbortController();
+      abortRef.current = pipelineAbort;
+
+      const updateStage = (stageLabel: string) => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  agentAction: {
+                    command: cmd,
+                    status: "running" as const,
+                    stageLabel,
+                  },
+                }
+              : m,
+          ),
+        );
+      };
+
+      updateStage(
+        formatPipelineStageLabel({
+          stage: "generating_image",
+          current: 1,
+          total: cmd.prompts.length,
+        }),
+      );
+
+      const batchRes = await generateImagesBatch({
+        prompts: cmd.prompts.map((p) => ({ prompt: p.prompt, label: p.label })),
+        visualBible: cmd.visualBible,
+        aspectRatio: cmd.aspectRatio,
+        referenceAssetRef: cmd.referenceAssetRef,
+        signal: pipelineAbort.signal,
+        onProgress: (ev) => updateStage(formatPipelineStageLabel(ev)),
+      });
+
+      let appendedBlock = "";
+      if (batchRes.assets.length > 0 && cmd.handoffTo !== "none") {
+        updateStage(formatPipelineStageLabel({ stage: "composing_video" }));
+        const videoItems = batchRes.assets.map((asset, idx) => {
+          const orig = cmd.prompts[idx];
+          return {
+            ref: asset.ref,
+            headline: orig?.headline ?? orig?.label ?? asset.label,
+            subtitle: orig?.subtitle,
+            durationSec: orig?.durationSec ?? 4,
+          };
+        });
+
+        if (cmd.handoffTo === "code_video" && effective.canCodeVideo) {
+          const spec = buildCodeVideoSpecFromAssets({
+            title: cmd.title,
+            aspectRatio: cmd.aspectRatio,
+            items: videoItems,
+          });
+          appendedBlock = `\n\n\`\`\`yfactory-video\n${JSON.stringify(spec)}\n\`\`\``;
+        } else if (cmd.handoffTo === "video_edit" && effective.canVideoEdit) {
+          const plan = buildVideoEditPlanFromAssets({
+            title: cmd.title,
+            aspectRatio: cmd.aspectRatio,
+            filter: cmd.filter,
+            items: videoItems,
+          });
+          appendedBlock = `\n\n\`\`\`yfactory-edit\n${JSON.stringify(plan)}\n\`\`\``;
+        }
+      }
+
+      const summary = batchRes.ok
+        ? locale.toLowerCase().startsWith("ar")
+          ? `تم توليد ${batchRes.assets.length} صور${appendedBlock ? " وتجميع الفيديو جاهزاً للتشغيل." : " وحفظها في الصور."}`
+          : locale.toLowerCase().startsWith("fr")
+            ? `${batchRes.assets.length} visuels générés${appendedBlock ? " et vidéo assemblée." : " dans Image."}`
+            : `Generated ${batchRes.assets.length} visual(s)${appendedBlock ? " and composed the playable video." : " in Image."}`
+        : undefined;
+
+      const updated = baseMsgs.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              text: appendedBlock ? `${m.text.trim()}${appendedBlock}` : m.text,
+              agentAction: {
+                command: cmd,
+                status: batchRes.assets.length > 0 ? ("done" as const) : ("error" as const),
+                generatedAssetCount: batchRes.assets.length,
+                ...(summary ? { resultSummary: summary } : {}),
+                ...(batchRes.failed.length > 0 && batchRes.assets.length === 0
+                  ? { errorMessage: batchRes.failed[0]?.error }
+                  : {}),
+              },
+            }
+          : m,
+      );
+      setMessages(updated);
+      await persistMsgs(updated, selModel);
+      return;
+    }
+
+    if (cmd.type === "story_pipeline") {
+      const pipelineAbort = new AbortController();
+      abortRef.current = pipelineAbort;
+
+      const updateStage = (stageLabel: string, storyId?: string) => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  agentAction: {
+                    command: cmd,
+                    status: "running" as const,
+                    stageLabel,
+                    ...(storyId ? { storyId } : {}),
+                  },
+                }
+              : m,
+          ),
+        );
+      };
+
+      try {
+        if (cmd.action === "list") {
+          updateStage(formatPipelineStageLabel({ stage: "loading_story" }));
+          const list = await listStories();
+          const lines = list
+            .slice(0, 12)
+            .map((s) => `- **${s.storyName}** (${s.imageCount}/${s.targetCount}, ${s.aspectRatio})`);
+          const summaryText =
+            lines.length > 0
+              ? `\n\n${lines.join("\n")}`
+              : "";
+          const updated = baseMsgs.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  text: summaryText ? `${m.text.trim()}${summaryText}` : m.text,
+                  agentAction: {
+                    command: cmd,
+                    status: "done" as const,
+                    resultSummary: `${list.length} stories`,
+                  },
+                }
+              : m,
+          );
+          setMessages(updated);
+          await persistMsgs(updated, selModel);
+          return;
+        }
+
+        if (cmd.action === "get" && cmd.storyId) {
+          updateStage(formatPipelineStageLabel({ stage: "loading_story" }), cmd.storyId);
+          const detail = await getStory({ storyId: cmd.storyId });
+          if (!detail) throw new Error("Story not found.");
+          let appendedBlock = "";
+          if (cmd.handoffTo !== "none") {
+            updateStage(formatPipelineStageLabel({ stage: "composing_video" }), detail.storyId);
+            const items = detail.scenes.map((sc) => ({
+              ref: sc.ref,
+              headline: detail.storyName,
+              subtitle: sc.narration || sc.prompt.slice(0, 110),
+              durationSec: 4,
+            }));
+            if (cmd.handoffTo === "code_video" && effective.canCodeVideo) {
+              appendedBlock = `\n\n\`\`\`yfactory-video\n${JSON.stringify(
+                buildCodeVideoSpecFromAssets({
+                  title: detail.storyName,
+                  aspectRatio: detail.aspectRatio,
+                  items,
+                }),
+              )}\n\`\`\``;
+            } else if (cmd.handoffTo === "video_edit" && effective.canVideoEdit) {
+              appendedBlock = `\n\n\`\`\`yfactory-edit\n${JSON.stringify(
+                buildVideoEditPlanFromAssets({
+                  title: detail.storyName,
+                  aspectRatio: detail.aspectRatio,
+                  filter: cmd.filter,
+                  items,
+                }),
+              )}\n\`\`\``;
+            }
+          }
+          const updated = baseMsgs.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  text: appendedBlock ? `${m.text.trim()}${appendedBlock}` : m.text,
+                  agentAction: {
+                    command: cmd,
+                    status: "done" as const,
+                    storyId: detail.storyId,
+                    resultSummary: `${detail.storyName} (${detail.scenes.length})`,
+                  },
+                }
+              : m,
+          );
+          setMessages(updated);
+          await persistMsgs(updated, selModel);
+          return;
+        }
+
+        let targetStoryId = cmd.storyId ?? attachedStory?.id ?? null;
+        let targetTitle = cmd.title ?? attachedStory?.storyName ?? "YFactory Story";
+        let targetAspect = cmd.aspectRatio;
+
+        if (cmd.action === "create_and_import") {
+          updateStage(formatPipelineStageLabel({ stage: "creating_story" }));
+          const created = await createAndImportStory({
+            title: targetTitle,
+            language: cmd.language,
+            visualBible: cmd.visualBible,
+            aspectRatio: cmd.aspectRatio,
+            characterTraits: cmd.characterTraits,
+            scenes:
+              cmd.scenes && cmd.scenes.length > 0
+                ? cmd.scenes
+                : [{ prompt: targetTitle, narration: targetTitle }],
+            onProgress: (ev) => updateStage(formatPipelineStageLabel(ev)),
+          });
+          targetStoryId = created.storyId;
+          targetTitle = created.storyName;
+          targetAspect = created.aspectRatio;
+          setAttachedStory({
+            id: created.storyId,
+            storyName: created.storyName,
+            script: created.scenes.map((s) => s.narration || s.prompt).join("\n\n"),
+            createdAt: new Date(),
+            imageCount: 0,
+            storageBytes: 0,
+            targetCount: created.scenes.length,
+            aspectRatio: created.aspectRatio,
+            characterTraits: cmd.characterTraits ?? [],
+            keepOneProvider: true,
+            providerSwitchPending: false,
+          });
+        }
+
+        if (!targetStoryId) {
+          throw new Error("No story selected. Create or select a story in My Stories first.");
+        }
+
+        const genRes = await generateStoryImages({
+          storyId: targetStoryId,
+          mode: cmd.mode ?? (cmd.action === "create_and_import" ? "all" : "missing_only"),
+          sceneNumbers: cmd.sceneNumbers,
+          customPromptOverride: cmd.customPromptOverride,
+          aspectRatio: targetAspect,
+          visualBible: cmd.visualBible,
+          signal: pipelineAbort.signal,
+          onProgress: (ev) => updateStage(formatPipelineStageLabel(ev), targetStoryId!),
+        });
+
+        let appendedBlock = "";
+        if (genRes.scenes.length > 0 && cmd.handoffTo !== "none") {
+          updateStage(formatPipelineStageLabel({ stage: "composing_video" }), genRes.storyId);
+          const videoItems = genRes.scenes.map((sc) => ({
+            ref: sc.ref,
+            headline: sc.sceneNumber === 1 ? genRes.storyName : undefined,
+            subtitle: sc.narration || sc.prompt.slice(0, 120),
+            durationSec: 4,
+          }));
+          if (cmd.handoffTo === "code_video" && effective.canCodeVideo) {
+            appendedBlock = `\n\n\`\`\`yfactory-video\n${JSON.stringify(
+              buildCodeVideoSpecFromAssets({
+                title: genRes.storyName,
+                aspectRatio: genRes.aspectRatio,
+                items: videoItems,
+              }),
+            )}\n\`\`\``;
+          } else if (cmd.handoffTo === "video_edit" && effective.canVideoEdit) {
+            appendedBlock = `\n\n\`\`\`yfactory-edit\n${JSON.stringify(
+              buildVideoEditPlanFromAssets({
+                title: genRes.storyName,
+                aspectRatio: genRes.aspectRatio,
+                filter: cmd.filter,
+                items: videoItems,
+              }),
+            )}\n\`\`\``;
+          }
+        }
+
+        const doneCount = genRes.scenes.filter((s) => s.status === "done").length;
+        const summary = locale.toLowerCase().startsWith("ar")
+          ? `تم حفظ "${genRes.storyName}" (${doneCount}/${genRes.scenes.length} مشاهد)${appendedBlock ? " وتجميع الفيديو جاهزاً." : "."}`
+          : locale.toLowerCase().startsWith("fr")
+            ? `« ${genRes.storyName} » enregistrée (${doneCount}/${genRes.scenes.length} scènes)${appendedBlock ? " et vidéo prête." : "."}`
+            : `Saved "${genRes.storyName}" (${doneCount}/${genRes.scenes.length} scenes)${appendedBlock ? " and assembled playable video." : "."}`;
+
+        const updated = baseMsgs.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                text: appendedBlock ? `${m.text.trim()}${appendedBlock}` : m.text,
+                agentAction: {
+                  command: cmd,
+                  status: doneCount > 0 || genRes.ok ? ("done" as const) : ("error" as const),
+                  storyId: genRes.storyId,
+                  resultSummary: summary,
+                  ...(genRes.failedSceneNumbers.length > 0
+                    ? { failedSceneNumbers: genRes.failedSceneNumbers }
+                    : {}),
+                },
+              }
+            : m,
+        );
+        setMessages(updated);
+        await persistMsgs(updated, selModel);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : "Story pipeline failed.";
+        const updated = baseMsgs.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                agentAction: {
+                  command: cmd,
+                  status: "error" as const,
+                  errorMessage: errMsg,
+                },
+              }
+            : m,
+        );
+        setMessages(updated);
+        await persistMsgs(updated, selModel);
+      }
+      return;
+    }
 
     if (cmd.type === "generate_image") {
       if (!onExecuteImageAgent) return;
@@ -5126,6 +5518,30 @@ ${candidate}` : candidate));
                                 onOpenProviderCenter={(pid) => {
                                   if (onOpenProviderCenter) onOpenProviderCenter(pid);
                                   else onOpenSecrets();
+                                }}
+                                onRetryMissing={(retryStoryId) => {
+                                  const existingCmd = msg.agentAction?.command;
+                                  const handoff =
+                                    existingCmd && existingCmd.type === "story_pipeline"
+                                      ? existingCmd.handoffTo
+                                      : "none";
+                                  const retryCmd: ChatAgentCommand = {
+                                    type: "story_pipeline",
+                                    action: "generate_images",
+                                    storyId: retryStoryId,
+                                    aspectRatio:
+                                      existingCmd && existingCmd.type === "story_pipeline"
+                                        ? existingCmd.aspectRatio
+                                        : attachedStory?.aspectRatio ?? "9:16",
+                                    mode: "missing_only",
+                                    handoffTo: handoff,
+                                  };
+                                  void executeAgentCommand(
+                                    msg.id,
+                                    retryCmd,
+                                    messages,
+                                    effectivePermissions,
+                                  );
                                 }}
                               />
                             )}

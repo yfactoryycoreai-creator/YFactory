@@ -1,3 +1,4 @@
+import { isCanonicalAssetRef } from "../agent/assetBridge";
 import type { CodeVideoMediaAsset, CodeVideoSpec } from "../codeVideo/types";
 import {
   addTextOverlay,
@@ -290,17 +291,25 @@ function resolveMediaByRef(
   sources: ChatVideoEditMediaSource[],
   fallbackIdx: number,
 ): ChatVideoEditMediaSource | null {
+  if (ref) {
+    const exact = sources.find((s) => s.id === ref);
+    if (exact) return exact;
+    if (isCanonicalAssetRef(ref)) {
+      return {
+        id: ref,
+        kind: "image",
+        url: ref,
+        label: ref,
+        durationSec: DEFAULT_IMAGE_CLIP_DURATION_SEC,
+      };
+    }
+    const idxMatch = /^(?:code-video|image|video|clip|attachment|generated|story):(\d+)$/i.exec(ref);
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]);
+      if (Number.isFinite(idx) && sources[idx]) return sources[idx]!;
+    }
+  }
   if (sources.length === 0) return null;
-  if (!ref) {
-    return sources[fallbackIdx] ?? sources[0] ?? null;
-  }
-  const exact = sources.find((s) => s.id === ref);
-  if (exact) return exact;
-  const idxMatch = /^(?:code-video|image|video|clip|attachment|generated|story):(\d+)$/i.exec(ref);
-  if (idxMatch) {
-    const idx = Number(idxMatch[1]);
-    if (Number.isFinite(idx) && sources[idx]) return sources[idx]!;
-  }
   return sources[fallbackIdx] ?? sources[0] ?? null;
 }
 
@@ -386,7 +395,7 @@ export function buildProjectFromAiEditPlan(
     };
   };
 
-  if (plan.clips.length > 0 && combinedSources.length > 0) {
+  if (plan.clips.length > 0) {
     plan.clips.forEach((instr, idx) => {
       const media = resolveMediaByRef(instr.source, combinedSources, idx);
       if (!media) return;

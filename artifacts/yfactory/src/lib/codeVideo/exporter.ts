@@ -1,3 +1,4 @@
+import { createAssetUrlScope } from "../agent/assetBridge";
 import { buildUniqueExportFilename } from "../yfactoryExportBus";
 import { preloadCodeVideoMedia, renderCodeVideoFrame } from "./renderer";
 import {
@@ -191,10 +192,14 @@ export async function exportCodeVideoToBlob(
     throw new DOMException("Export cancelled", "AbortError");
   }
 
-  const mediaMap = await preloadCodeVideoMedia(spec, options.mediaAssets ?? []);
+  const urlScope = createAssetUrlScope();
+  const mediaMap = await preloadCodeVideoMedia(spec, options.mediaAssets ?? [], {
+    urlScope,
+  });
   const scriptCache = new Map();
 
   if (options.signal?.aborted) {
+    urlScope.dispose();
     throw new DOMException("Export cancelled", "AbortError");
   }
 
@@ -202,6 +207,7 @@ export async function exportCodeVideoToBlob(
   renderCodeVideoFrame(ctx, spec, 0, { width, height, mediaMap, scriptCache });
 
   if (typeof canvas.captureStream !== "function") {
+    urlScope.dispose();
     throw new Error("Canvas stream capture is not supported in this browser.");
   }
 
@@ -249,6 +255,7 @@ export async function exportCodeVideoToBlob(
       audioHandle?.stop();
       combinedStream.getTracks().forEach((track) => track.stop());
       options.signal?.removeEventListener("abort", handleAbort);
+      urlScope.dispose();
     };
 
     const handleAbort = () => {

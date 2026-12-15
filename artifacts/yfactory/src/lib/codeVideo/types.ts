@@ -58,7 +58,9 @@ export type CodeVideoBackground =
   | {
       type: "image";
       src: string;
+      assetRef?: string;
       dim?: number;
+      vignette?: boolean | number;
       kenBurns?: CodeVideoKenBurns;
     };
 
@@ -90,6 +92,7 @@ export type CodeVideoTextLayer = {
 export type CodeVideoImageLayer = {
   type: "image";
   src: string;
+  assetRef?: string;
   x?: number;
   y?: number;
   width?: number;
@@ -98,6 +101,7 @@ export type CodeVideoImageLayer = {
   fit?: "cover" | "contain";
   kenBurns?: CodeVideoKenBurns;
   dim?: number;
+  vignette?: boolean | number;
   borderColor?: string;
   animation?: "fade" | "scale-pop" | "slide-up" | "none";
   delaySec?: number;

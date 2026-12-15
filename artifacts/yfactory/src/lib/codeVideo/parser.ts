@@ -195,13 +195,23 @@ function parseBackground(raw: unknown, palette: CodeVideoPalette): CodeVideoBack
     };
   }
   if (type === "image") {
-    const src = asOptionalString(raw.src) ?? asOptionalString(raw.ref) ?? "";
+    const src =
+      asOptionalString(raw.assetRef) ??
+      asOptionalString(raw.src) ??
+      asOptionalString(raw.ref) ??
+      "";
     if (src) {
       const kb = asString(raw.kenBurns, "zoom-in") as CodeVideoKenBurns;
+      const vignette =
+        typeof raw.vignette === "boolean"
+          ? raw.vignette
+          : asOptionalNumber(raw.vignette, 0, 0.9);
       return {
         type: "image",
         src,
-        dim: asNumber(raw.dim, 0.45, 0, 0.9),
+        ...(asOptionalString(raw.assetRef) ? { assetRef: asOptionalString(raw.assetRef) } : {}),
+        dim: asNumber(raw.dim, 0.42, 0, 0.9),
+        ...(vignette !== undefined ? { vignette } : {}),
         kenBurns: VALID_KEN_BURNS.has(kb) ? kb : "zoom-in",
       };
     }
@@ -279,7 +289,7 @@ function parseLayer(raw: unknown): CodeVideoLayer | null {
 
     case "image":
     case "img": {
-      const src = asOptionalString(raw.src ?? raw.ref ?? raw.url) ?? "";
+      const src = asOptionalString(raw.assetRef ?? raw.src ?? raw.ref ?? raw.url) ?? "";
       if (!src) return null;
       const kb = asString(raw.kenBurns, "zoom-in") as CodeVideoKenBurns;
       const animRaw = asString(raw.animation, "fade");
@@ -287,9 +297,14 @@ function parseLayer(raw: unknown): CodeVideoLayer | null {
         animRaw === "scale-pop" || animRaw === "slide-up" || animRaw === "none"
           ? animRaw
           : "fade";
+      const vignette =
+        typeof raw.vignette === "boolean"
+          ? raw.vignette
+          : asOptionalNumber(raw.vignette, 0, 0.9);
       return {
         type: "image",
         src,
+        ...(asOptionalString(raw.assetRef) ? { assetRef: asOptionalString(raw.assetRef) } : {}),
         x: asOptionalNumber(raw.x, 0, 1),
         y: asOptionalNumber(raw.y, 0, 1),
         width: asOptionalNumber(raw.width, 0.1, 1),
@@ -298,6 +313,7 @@ function parseLayer(raw: unknown): CodeVideoLayer | null {
         fit: raw.fit === "contain" ? "contain" : "cover",
         kenBurns: VALID_KEN_BURNS.has(kb) ? kb : "zoom-in",
         dim: asOptionalNumber(raw.dim, 0, 0.9),
+        ...(vignette !== undefined ? { vignette } : {}),
         borderColor: asOptionalString(raw.borderColor),
         animation,
         delaySec: asOptionalNumber(raw.delaySec ?? raw.delay, 0, 30),

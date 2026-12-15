@@ -5,9 +5,11 @@ import {
   Check,
   Code2,
   Cpu,
+  Film,
   GraduationCap,
   Image,
   LoaderCircle,
+  RotateCcw,
   Sparkles,
 } from "lucide-react";
 import type { ChatAgentCommand } from "@/lib/chatAgent";
@@ -15,11 +17,14 @@ import type { ChatAgentCommand } from "@/lib/chatAgent";
 export type ChatAgentCardState = {
   command: ChatAgentCommand;
   status: "running" | "done" | "error";
+  stageLabel?: string;
   taskId?: string;
   storyId?: string;
   providerId?: string;
   resultSummary?: string;
   errorMessage?: string;
+  failedSceneNumbers?: number[];
+  generatedAssetCount?: number;
 };
 
 type ChatAgentCardProps = {
@@ -30,12 +35,16 @@ type ChatAgentCardProps = {
   onOpenCodePage?: () => void;
   onOpenStudentsPage?: () => void;
   onOpenProviderCenter?: (providerId?: string) => void;
+  onRetryMissing?: (storyId: string) => void;
 };
 
 function getCopy(lang: string) {
-  if (lang.startsWith("ar")) {
+  const lower = lang.toLowerCase();
+  if (lower.startsWith("ar")) {
     return {
       imgAgent: "أمر توليد صور",
+      imgBatchAgent: "سلسلة الصور ← الفيديو",
+      storyPipelineAgent: "مسار قصصي ← الفيديو",
       storyAgent: "أمر قصصي",
       codeAgent: "وكيل البرمجة (IDE)",
       studentsAgent: "منصة الطلاب",
@@ -43,18 +52,46 @@ function getCopy(lang: string) {
       running: "جارٍ التنفيذ...",
       done: "تم التنفيذ",
       failed: "تعذّر التنفيذ",
-      openImg: "فتح الصور",
-      openStory: "فتح قصصي",
+      openImg: "فتح في الصور",
+      openStory: "فتح في قصصي",
       openCode: "فتح Code",
       openStudents: "فتح الطلاب",
       openProvider: "فتح مركز المزودين",
+      retryMissing: "إعادة توليد الناقص",
       imgUnit: "صور",
       sceneUnit: "مشهد",
       genStarted: "مع بدء توليد المشاهد",
+      videoLinked: "فيديو جاهز",
+    };
+  }
+  if (lower.startsWith("fr")) {
+    return {
+      imgAgent: "Agent Image",
+      imgBatchAgent: "Visuels → Vidéo",
+      storyPipelineAgent: "Mes Histoires → Vidéo",
+      storyAgent: "Agent Mes Histoires",
+      codeAgent: "YFactory Code (IDE)",
+      studentsAgent: "Agent Étudiants",
+      providerAgent: "Centre Fournisseurs",
+      running: "Exécution...",
+      done: "Terminé",
+      failed: "Échec",
+      openImg: "Ouvrir dans Image",
+      openStory: "Ouvrir dans Mes Histoires",
+      openCode: "Ouvrir Code",
+      openStudents: "Ouvrir Étudiants",
+      openProvider: "Ouvrir Fournisseurs",
+      retryMissing: "Réessayer les manquants",
+      imgUnit: "img",
+      sceneUnit: "scènes",
+      genStarted: "Rendu démarré",
+      videoLinked: "Vidéo prête",
     };
   }
   return {
     imgAgent: "Image Agent",
+    imgBatchAgent: "Visuals → Video",
+    storyPipelineAgent: "My Stories → Video",
     storyAgent: "My Stories Agent",
     codeAgent: "YFactory Code (IDE)",
     studentsAgent: "Students Agent",
@@ -62,14 +99,16 @@ function getCopy(lang: string) {
     running: "Executing...",
     done: "Completed",
     failed: "Action failed",
-    openImg: "Open Image",
-    openStory: "Open Story",
+    openImg: "Open in Image",
+    openStory: "Open in My Stories",
     openCode: "Open Code",
     openStudents: "Open Students",
     openProvider: "Open Provider Center",
+    retryMissing: "Retry missing",
     imgUnit: "img",
     sceneUnit: "scenes",
     genStarted: "Rendering started",
+    videoLinked: "Video ready",
   };
 }
 
@@ -81,6 +120,7 @@ export default function ChatAgentCard({
   onOpenCodePage,
   onOpenStudentsPage,
   onOpenProviderCenter,
+  onRetryMissing,
 }: ChatAgentCardProps) {
   const copy = getCopy(locale);
   const { command, status } = state;
@@ -103,6 +143,71 @@ export default function ChatAgentCard({
                   <Sparkles size={11} aria-hidden="true" />
                   {command.count} {copy.imgUnit}
                 </span>
+              </div>
+            </>
+          ),
+        };
+      case "generate_images_batch":
+        return {
+          icon:
+            command.handoffTo !== "none" ? (
+              <Film size={16} aria-hidden="true" />
+            ) : (
+              <Image size={16} aria-hidden="true" />
+            ),
+          label: command.handoffTo !== "none" ? copy.imgBatchAgent : copy.imgAgent,
+          openLabel: copy.openImg,
+          onOpen: onOpenImagePage,
+          body: (
+            <>
+              <p className="chat-agent-prompt" dir="auto">
+                {command.title}
+              </p>
+              <div className="chat-agent-meta">
+                <span className="chat-agent-chip">
+                  {state.generatedAssetCount ?? command.prompts.length} {copy.imgUnit}
+                </span>
+                <span className="chat-agent-chip">{command.aspectRatio}</span>
+                {command.handoffTo !== "none" && status === "done" && (
+                  <span className="chat-agent-chip is-highlight">{copy.videoLinked}</span>
+                )}
+              </div>
+            </>
+          ),
+        };
+      case "story_pipeline":
+        return {
+          icon:
+            command.handoffTo !== "none" ? (
+              <Film size={16} aria-hidden="true" />
+            ) : (
+              <BookOpen size={16} aria-hidden="true" />
+            ),
+          label:
+            command.handoffTo !== "none"
+              ? copy.storyPipelineAgent
+              : copy.storyAgent,
+          openLabel: copy.openStory,
+          onOpen: onOpenStoryPage
+            ? () => onOpenStoryPage(state.storyId ?? command.storyId ?? undefined)
+            : undefined,
+          body: (
+            <>
+              {command.title && (
+                <p className="chat-agent-prompt" dir="auto">
+                  {command.title}
+                </p>
+              )}
+              <div className="chat-agent-meta">
+                {command.scenes && command.scenes.length > 0 && (
+                  <span className="chat-agent-chip">
+                    {command.scenes.length} {copy.sceneUnit}
+                  </span>
+                )}
+                <span className="chat-agent-chip">{command.aspectRatio}</span>
+                {command.handoffTo !== "none" && status === "done" && (
+                  <span className="chat-agent-chip is-highlight">{copy.videoLinked}</span>
+                )}
               </div>
             </>
           ),
@@ -194,10 +299,17 @@ export default function ChatAgentCard({
 
   const statusText =
     status === "running"
-      ? copy.running
+      ? state.stageLabel || copy.running
       : status === "done"
         ? copy.done
         : copy.failed;
+
+  const hasRetryMissing =
+    Boolean(onRetryMissing) &&
+    Boolean(state.storyId) &&
+    Array.isArray(state.failedSceneNumbers) &&
+    state.failedSceneNumbers.length > 0 &&
+    status !== "running";
 
   return (
     <div
@@ -242,17 +354,35 @@ export default function ChatAgentCard({
         </p>
       )}
 
-      {meta.onOpen && (
-        <div className="chat-agent-card-footer">
-          <button
-            type="button"
-            className="chat-agent-open-btn"
-            onClick={meta.onOpen}
-            data-testid={`button-agent-open-${command.type}`}
-          >
-            <span>{meta.openLabel}</span>
-            <ArrowUpRight size={14} aria-hidden="true" />
-          </button>
+      {(meta.onOpen || hasRetryMissing) && (
+        <div
+          className="chat-agent-card-footer"
+          style={{ display: "flex", flexWrap: "wrap", gap: 8 }}
+        >
+          {meta.onOpen && (
+            <button
+              type="button"
+              className="chat-agent-open-btn"
+              onClick={meta.onOpen}
+              data-testid={`button-agent-open-${command.type}`}
+            >
+              <span>{meta.openLabel}</span>
+              <ArrowUpRight size={14} aria-hidden="true" />
+            </button>
+          )}
+          {hasRetryMissing && state.storyId && (
+            <button
+              type="button"
+              className="chat-agent-open-btn"
+              onClick={() => onRetryMissing?.(state.storyId!)}
+              data-testid="button-agent-retry-missing"
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              <span>
+                {copy.retryMissing} ({state.failedSceneNumbers!.length})
+              </span>
+            </button>
+          )}
         </div>
       )}
     </div>

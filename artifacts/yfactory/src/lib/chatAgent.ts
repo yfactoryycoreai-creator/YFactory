@@ -67,6 +67,44 @@ export type ImageAgentCommand = {
   count: '1' | '2' | '4';
 };
 
+export type ImageBatchVideoCommand = {
+  type: 'generate_images_batch';
+  title: string;
+  aspectRatio: StoryAspectRatio;
+  visualBible?: string;
+  referenceAssetRef?: string;
+  prompts: Array<{
+    prompt: string;
+    label?: string;
+    headline?: string;
+    subtitle?: string;
+    durationSec?: number;
+  }>;
+  handoffTo: 'code_video' | 'video_edit' | 'none';
+  filter?: 'none' | 'cinematic' | 'warm-gold' | 'noir' | 'vivid' | 'cool';
+};
+
+export type StoryPipelineCommand = {
+  type: 'story_pipeline';
+  action: 'list' | 'get' | 'create_and_import' | 'generate_images';
+  storyId?: string | null;
+  title?: string;
+  language?: string;
+  visualBible?: string;
+  aspectRatio: StoryAspectRatio;
+  characterTraits?: string[];
+  scenes?: Array<{
+    prompt: string;
+    narration?: string;
+    motionPrompt?: string;
+  }>;
+  mode?: 'all' | 'missing_only' | 'specific_scenes' | 'cover';
+  sceneNumbers?: number[];
+  customPromptOverride?: string;
+  handoffTo: 'code_video' | 'video_edit' | 'none';
+  filter?: 'none' | 'cinematic' | 'warm-gold' | 'noir' | 'vivid' | 'cool';
+};
+
 export type StoryAgentCommand = {
   type: 'story_setup';
   storyId?: string | null;
@@ -106,6 +144,8 @@ export type AiFileSpec = {
 
 export type ChatAgentCommand =
   | ImageAgentCommand
+  | ImageBatchVideoCommand
+  | StoryPipelineCommand
   | StoryAgentCommand
   | CodeAgentCommand
   | StudentsAgentCommand
@@ -203,7 +243,9 @@ export function isCommandPermitted(
   effective: EffectiveChatPermissions,
 ): boolean {
   if (cmd.type === 'generate_image') return effective.canImage;
+  if (cmd.type === 'generate_images_batch') return effective.canImage;
   if (cmd.type === 'story_setup') return effective.canStories;
+  if (cmd.type === 'story_pipeline') return effective.canStories;
   if (cmd.type === 'provider_recommend') return effective.fullAgent;
   if (cmd.type === 'code_workspace_task') return false;
   if (cmd.type === 'student_study_assist') return false;
@@ -347,6 +389,33 @@ export function buildPermissionAwareSystemPrompt(
     );
   } else {
     disabledTools.push('Code Video (OFF — do NOT emit yfactory-video blocks; never route to paid AI video models)');
+  }
+
+  if (effective.canImage && (effective.canCodeVideo || effective.canVideoEdit)) {
+    const preferredTarget = effective.canCodeVideo ? 'code_video' : 'video_edit';
+    enabledTools.push(
+      [
+        `- Unified Cross-Tool Chaining: Prompt -> Visuals -> Cinematic Video (ENABLED):`,
+        `  When the user asks for a visual ad, reel, promo, or explainer video with custom AI-generated visuals in a single turn, DO NOT stop at a text plan and NEVER emit raw Base64. Reply briefly in their language and emit ONE \`\`\`yfactory-action block:`,
+        `  {"type":"generate_images_batch","title":"Video Title","aspectRatio":"9:16","visualBible":"consistent lighting, palette, character/art style","prompts":[{"prompt":"vivid English scene 1 prompt","label":"Scene 1","headline":"Short Arabic/English headline","subtitle":"Caption text","durationSec":4}],"handoffTo":"${preferredTarget}"}`,
+        `  YFactory generates each image sequentially in the background via the Image pipeline (saved as lightweight \`asset:img:<id>\` handles) and immediately composes and renders the playable video right inside chat.`,
+      ].join('\n'),
+    );
+  }
+
+  if (effective.canStories) {
+    const canVideoHandoff = effective.canCodeVideo || effective.canVideoEdit;
+    const preferredStoryTarget = effective.canCodeVideo ? 'code_video' : 'video_edit';
+    enabledTools.push(
+      [
+        `- Unified My Stories Programmatic Pipeline (ENABLED — In-Place on My Stories):`,
+        `  * Create story & render scenes sequentially${canVideoHandoff ? ' (and optionally turn straight into a playable video)' : ''}: emit \`\`\`yfactory-action:`,
+        `    {"type":"story_pipeline","action":"create_and_import","title":"Story Title","language":"ar","aspectRatio":"9:16","visualBible":"consistent characters & art style","scenes":[{"prompt":"English visual prompt for scene 1","narration":"Arabic/English caption","motionPrompt":"slow zoom in"}],"mode":"all","handoffTo":"${canVideoHandoff ? preferredStoryTarget : 'none'}"}`,
+        `  * Targeted in-place story edits or resume (e.g., "أعد المشهد الثالث", "غيّر الغلاف", "أكمل المشاهد الناقصة"${canVideoHandoff ? ', or turn an existing My Stories story into a video' : ''}): emit \`\`\`yfactory-action:`,
+        `    {"type":"story_pipeline","action":"generate_images","storyId":"<linkedStoryId>","mode":"missing_only"|"specific_scenes"|"cover"|"all","sceneNumbers":[3],"customPromptOverride":"optional new prompt","handoffTo":"${canVideoHandoff ? preferredStoryTarget : 'none'}"}`,
+        `  * List or inspect stories: {"type":"story_pipeline","action":"list"} or {"type":"story_pipeline","action":"get","storyId":"<id>"}.`,
+      ].join('\n'),
+    );
   }
 
   if (enabledTools.length > 0) {
@@ -566,6 +635,178 @@ function tryParseCommandJson(
       type: 'generate_image',
       prompt,
       count: normalizeImageCount(obj.count, userPrompt),
+    };
+  }
+
+  if (obj.type === 'generate_images_batch' || obj.type === 'invoke_image_generation') {
+    const rawPrompts = Array.isArray(obj.prompts) ? obj.prompts : [];
+    const prompts = rawPrompts
+      .map((item, idx) => {
+        if (typeof item === 'string' && item.trim()) {
+          return { prompt: item.trim().slice(0, 4000), label: `Visual ${idx + 1}` };
+        }
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          const p =
+            typeof rec.prompt === 'string' && rec.prompt.trim()
+              ? rec.prompt.trim().slice(0, 4000)
+              : '';
+          if (!p) return null;
+          const dur = Number(rec.durationSec ?? rec.duration);
+          return {
+            prompt: p,
+            ...(typeof rec.label === 'string' && rec.label.trim()
+              ? { label: rec.label.trim().slice(0, 80) }
+              : {}),
+            ...(typeof rec.headline === 'string' && rec.headline.trim()
+              ? { headline: rec.headline.trim().slice(0, 120) }
+              : {}),
+            ...(typeof rec.subtitle === 'string' && rec.subtitle.trim()
+              ? { subtitle: rec.subtitle.trim().slice(0, 180) }
+              : {}),
+            ...(Number.isFinite(dur) && dur >= 2 && dur <= 10 ? { durationSec: dur } : {}),
+          };
+        }
+        return null;
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .slice(0, 10);
+
+    if (prompts.length === 0) return null;
+    const handoffRaw = typeof obj.handoffTo === 'string' ? obj.handoffTo.trim() : 'none';
+    const handoffTo =
+      handoffRaw === 'code_video' || handoffRaw === 'video_edit' ? handoffRaw : 'none';
+    const filterRaw = typeof obj.filter === 'string' ? obj.filter.trim() : undefined;
+    const filter =
+      filterRaw === 'none' ||
+      filterRaw === 'cinematic' ||
+      filterRaw === 'warm-gold' ||
+      filterRaw === 'noir' ||
+      filterRaw === 'vivid' ||
+      filterRaw === 'cool'
+        ? filterRaw
+        : undefined;
+
+    return {
+      type: 'generate_images_batch',
+      title:
+        typeof obj.title === 'string' && obj.title.trim()
+          ? obj.title.trim().slice(0, 100)
+          : userPrompt.replace(/\s+/g, ' ').trim().slice(0, 60) || 'YFactory Visuals',
+      aspectRatio: normalizeAspectRatio(obj.aspectRatio, '9:16'),
+      ...(typeof obj.visualBible === 'string' && obj.visualBible.trim()
+        ? { visualBible: obj.visualBible.trim().slice(0, 600) }
+        : {}),
+      ...(typeof obj.referenceAssetRef === 'string' && obj.referenceAssetRef.trim()
+        ? { referenceAssetRef: obj.referenceAssetRef.trim().slice(0, 160) }
+        : {}),
+      prompts,
+      handoffTo,
+      ...(filter ? { filter } : {}),
+    };
+  }
+
+  if (obj.type === 'story_pipeline') {
+    const rawAction = typeof obj.action === 'string' ? obj.action.trim() : 'generate_images';
+    const action =
+      rawAction === 'list' ||
+      rawAction === 'get' ||
+      rawAction === 'create_and_import' ||
+      rawAction === 'generate_images'
+        ? rawAction
+        : 'generate_images';
+
+    const explicitId =
+      typeof obj.storyId === 'string' && obj.storyId.trim() ? obj.storyId.trim() : null;
+    const storyId = explicitId ?? (action !== 'create_and_import' && attachedStory ? attachedStory.id : null);
+
+    const rawScenes = Array.isArray(obj.scenes) ? obj.scenes : [];
+    const scenes = rawScenes
+      .map((item) => {
+        if (typeof item === 'string' && item.trim()) {
+          return { prompt: item.trim().slice(0, 4000) };
+        }
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          const p =
+            typeof rec.prompt === 'string' && rec.prompt.trim()
+              ? rec.prompt.trim().slice(0, 4000)
+              : '';
+          if (!p) return null;
+          return {
+            prompt: p,
+            ...(typeof rec.narration === 'string' && rec.narration.trim()
+              ? { narration: rec.narration.trim().slice(0, 300) }
+              : {}),
+            ...(typeof rec.motionPrompt === 'string' && rec.motionPrompt.trim()
+              ? { motionPrompt: rec.motionPrompt.trim().slice(0, 240) }
+              : {}),
+          };
+        }
+        return null;
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .slice(0, 50);
+
+    const modeRaw = typeof obj.mode === 'string' ? obj.mode.trim() : undefined;
+    const mode =
+      modeRaw === 'all' ||
+      modeRaw === 'missing_only' ||
+      modeRaw === 'specific_scenes' ||
+      modeRaw === 'cover'
+        ? modeRaw
+        : undefined;
+
+    const sceneNumbers = Array.isArray(obj.sceneNumbers)
+      ? obj.sceneNumbers
+          .map((n) => Math.floor(Number(n)))
+          .filter((n) => Number.isInteger(n) && n >= 1 && n <= 100)
+          .slice(0, 20)
+      : undefined;
+
+    const handoffRaw = typeof obj.handoffTo === 'string' ? obj.handoffTo.trim() : 'none';
+    const handoffTo =
+      handoffRaw === 'code_video' || handoffRaw === 'video_edit' ? handoffRaw : 'none';
+
+    const filterRaw = typeof obj.filter === 'string' ? obj.filter.trim() : undefined;
+    const filter =
+      filterRaw === 'none' ||
+      filterRaw === 'cinematic' ||
+      filterRaw === 'warm-gold' ||
+      filterRaw === 'noir' ||
+      filterRaw === 'vivid' ||
+      filterRaw === 'cool'
+        ? filterRaw
+        : undefined;
+
+    return {
+      type: 'story_pipeline',
+      action,
+      storyId,
+      ...(typeof obj.title === 'string' && obj.title.trim()
+        ? { title: obj.title.trim().slice(0, 120) }
+        : {}),
+      ...(typeof obj.language === 'string' && obj.language.trim()
+        ? { language: obj.language.trim().slice(0, 12) }
+        : {}),
+      ...(typeof obj.visualBible === 'string' && obj.visualBible.trim()
+        ? { visualBible: obj.visualBible.trim().slice(0, 600) }
+        : {}),
+      aspectRatio: normalizeAspectRatio(
+        obj.aspectRatio,
+        attachedStory?.aspectRatio ?? '9:16',
+      ),
+      ...(Array.isArray(obj.characterTraits) && obj.characterTraits.length > 0
+        ? { characterTraits: normalizeTraits(obj.characterTraits) }
+        : {}),
+      ...(scenes.length > 0 ? { scenes } : {}),
+      ...(mode ? { mode } : {}),
+      ...(sceneNumbers && sceneNumbers.length > 0 ? { sceneNumbers } : {}),
+      ...(typeof obj.customPromptOverride === 'string' && obj.customPromptOverride.trim()
+        ? { customPromptOverride: obj.customPromptOverride.trim().slice(0, 2000) }
+        : {}),
+      handoffTo,
+      ...(filter ? { filter } : {}),
     };
   }
 
