@@ -5,6 +5,7 @@ import '@/locales';
 import { hydrateAllAppPreferences } from '@/lib/appPreferences';
 import { initLanguageDirectionSync } from '@/lib/languages';
 import App from './App';
+import { initNativeLifecycle } from '@/lib/platform/nativeLifecycle';
 import { ErrorBoundary } from '@/components/error-boundary';
 
 import './index.css';
@@ -12,6 +13,7 @@ import './theme.css';
 
 hydrateAllAppPreferences();
 initLanguageDirectionSync();
+void initNativeLifecycle();
 
 createRoot(document.getElementById('root')!, {
   // Keeps caught errors off reportError(), which would raise the dev overlay.

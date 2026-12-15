@@ -53,3 +53,14 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+
+# Android / Capacitor build outputs
+artifacts/yfactory/android/.gradle/
+artifacts/yfactory/android/build/
+artifacts/yfactory/android/app/build/
+artifacts/yfactory/android/app/google-services.json
+artifacts/yfactory/android/local.properties
+artifacts/yfactory/android/capacitor-cordova-android-plugins/
+*.apk
+*.jks
+*.keystore

@@ -4,7 +4,9 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 const port = Number(process.env.PORT || 3000);
-const basePath = process.env.BASE_PATH || '/';
+const isCapacitorBuild = process.env.CAPACITOR_BUILD === '1';
+// Capacitor bundles assets inside the APK and needs relative URLs.
+const basePath = isCapacitorBuild ? './' : process.env.BASE_PATH || '/';
 
 const isReplitDev =
   process.env.NODE_ENV !== 'production' &&

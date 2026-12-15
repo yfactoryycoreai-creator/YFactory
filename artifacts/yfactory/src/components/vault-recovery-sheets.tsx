@@ -23,6 +23,7 @@ import {
 import { buildRecoveryKeyBackupText } from "@/lib/vaultRecoveryCrypto";
 import { getVaultUiStrings } from "@/lib/vaultUiStrings";
 import { isRtlLanguage } from "@/lib/languages";
+import { downloadText } from "@/lib/platform/nativeDownload";
 import "./vault-recovery-sheets.css";
 
 type PasswordCredentialConstructor = new (data: {
@@ -36,15 +37,10 @@ export function triggerRecoveryKeyDownload(
   accountHint?: string | null,
 ): void {
   const content = buildRecoveryKeyBackupText(recoveryKey, accountHint);
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `yfactory-recovery-key-${new Date().toISOString().slice(0, 10)}.txt`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  void downloadText(
+    content,
+    `yfactory-recovery-key-${new Date().toISOString().slice(0, 10)}.txt`,
+  ).catch(() => undefined);
 }
 
 async function tryStoreInPasswordManager(

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">YFactory</string>
+    <string name="title_activity_main">YFactory</string>
+    <string name="package_name">com.yfactory.app</string>
+    <string name="custom_url_scheme">com.yfactory.app</string>
+</resources>
