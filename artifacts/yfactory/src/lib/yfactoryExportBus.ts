@@ -1,3 +1,4 @@
+import { createDownloadDeps, downloadBlob } from "./platform/nativeDownload";
 export type ExportSummaryMeta = {
   messageCount?: number;
   pageCount?: number;
@@ -82,16 +83,12 @@ export function formatExportBytes(bytes: number, locale = "en"): string {
 }
 
 export function triggerCleanBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = "noopener";
-  anchor.style.display = "none";
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  // Web: unchanged <a download>. Native Android: Filesystem + Share sheet.
+  // The caller (export sheet) already shows its own confirmation toast.
+  void downloadBlob(blob, filename, {
+    ...createDownloadDeps(),
+    notify: () => undefined,
+  }).catch(() => undefined);
 }
 
 export function openYFactoryExportSheet(request: YFactoryExportRequest): void {

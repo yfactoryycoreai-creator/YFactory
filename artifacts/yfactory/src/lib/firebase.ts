@@ -2,11 +2,13 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   updateProfile,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
+import { isNativePlatform } from '@/lib/platform/isNative';
 
 export { getAuth };
 
@@ -60,9 +62,52 @@ export async function signInWithGoogle() {
     throw new Error('Firebase configuration is incomplete.');
   }
 
+  // Google blocks popup/redirect OAuth inside Android WebView
+  // (403 disallowed_useragent), so the APK uses native Google Sign-In.
+  if (isNativePlatform()) {
+    return signInWithGoogleNative();
+  }
+
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   return signInWithPopup(auth, provider);
+}
+
+async function signInWithGoogleNative() {
+  if (!auth) {
+    throw new Error('Firebase configuration is incomplete.');
+  }
+  try {
+    const { FirebaseAuthentication } = await import(
+      '@capacitor-firebase/authentication'
+    );
+    const result = await FirebaseAuthentication.signInWithGoogle({
+      skipNativeAuth: true,
+    });
+    const idToken = result.credential?.idToken;
+    if (!idToken) {
+      throw new Error('Google did not return an ID token.');
+    }
+    const credential = GoogleAuthProvider.credential(
+      idToken,
+      result.credential?.accessToken,
+    );
+    return await signInWithCredential(auth, credential);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/cancel/i.test(message)) {
+      throw Object.assign(new Error('Sign-in cancelled.'), {
+        code: 'auth/popup-closed-by-user',
+      });
+    }
+    throw Object.assign(
+      new Error(
+        'Native Google Sign-In is not available in this build. Add android/app/google-services.json (see ANDROID_BUILD.md) with your SHA-1, or sign in on the web. Details: ' +
+          message,
+      ),
+      { code: 'native-google-signin-unavailable' },
+    );
+  }
 }
 
 export async function signOutFromFirebase() {
