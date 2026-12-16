@@ -5,8 +5,8 @@ import { defineConfig } from 'vite';
 
 const port = Number(process.env.PORT || 3000);
 const isCapacitorBuild = process.env.CAPACITOR_BUILD === '1';
-// Capacitor bundles assets inside the APK and needs relative URLs.
-const basePath = isCapacitorBuild ? './' : process.env.BASE_PATH || '/';
+// Capacitor serves bundled assets at https://localhost/ so root-relative '/' works cleanly with SPA routing.
+const basePath = isCapacitorBuild ? '/' : process.env.BASE_PATH || '/';
 
 const isReplitDev =
   process.env.NODE_ENV !== 'production' &&
