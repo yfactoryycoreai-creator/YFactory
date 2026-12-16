@@ -21,6 +21,7 @@ import {
 import { useModalHistory } from "@/hooks/use-modal-history";
 import type { ChatConversationSummary } from "@/lib/chatApi";
 import type { ChatUiStrings } from "@/lib/chatUiStrings";
+import { UserAvatar } from "@/components/user-avatar";
 import "./chat-nav-drawer.css";
 
 export type ChatNavView = "chat" | "projects";
@@ -113,15 +114,6 @@ const DrawerConvRow = memo(function DrawerConvRow({
     </div>
   );
 });
-
-function getUserInitials(name: string, email: string): string {
-  const src = (name || email || "Y").trim();
-  const parts = src.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
-  }
-  return src.slice(0, 2).toUpperCase();
-}
 
 export default function ChatNavDrawer({
   open,
@@ -413,7 +405,6 @@ export default function ChatNavDrawer({
 
   if (!rendered) return null;
 
-  const initials = getUserInitials(userDisplayName, userEmail);
   const primaryName = userDisplayName.trim() || userEmail.split("@")[0] || "YFactory";
 
   return (
@@ -603,18 +594,13 @@ export default function ChatNavDrawer({
 
         <footer className="yf-drawer-footer">
           <div className="yf-drawer-user">
-            {userPhotoUrl ? (
-              <img
-                src={userPhotoUrl}
-                alt=""
-                className="yf-drawer-avatar-img"
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <span className="yf-drawer-avatar-fallback" aria-hidden="true">
-                {initials}
-              </span>
-            )}
+            <UserAvatar
+              photoURL={userPhotoUrl}
+              displayName={userDisplayName}
+              email={userEmail}
+              imgClassName="yf-drawer-avatar-img"
+              fallbackClassName="yf-drawer-avatar-fallback"
+            />
             <div className="yf-drawer-user-meta">
               <strong dir="auto">{primaryName}</strong>
               {userEmail && <small dir="ltr">{userEmail}</small>}

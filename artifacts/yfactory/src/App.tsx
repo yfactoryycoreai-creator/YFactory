@@ -28,6 +28,7 @@ import {
   ErrorBoundary,
   type ErrorFallbackProps,
 } from '@/components/error-boundary';
+import { UserAvatar, resolveUserPhotoUrl } from '@/components/user-avatar';
 import { Toaster } from '@/components/ui/toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AuthProvider, useAuth } from '@/auth/AuthProvider';
@@ -956,12 +957,6 @@ function Home() {
   };
 
   const profileName = customDisplayName || user?.displayName || user?.email || t('settings.creator');
-  const profileInitials = (customDisplayName || user?.displayName || user?.email || 'Y')
-    .split(/[\s@]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join('');
 
   return (
     <div className={`workspace${isRtl ? ' rtl' : ''}${chatOpen ? ' chat-open' : ''}`} dir={isRtl ? 'rtl' : 'ltr'}>
@@ -1046,13 +1041,12 @@ function Home() {
               data-testid="button-profile"
               onClick={() => setProfileOpen((open) => !open)}
             >
-              {user?.photoURL ? (
-                <img className="profile-avatar-image" src={user.photoURL} alt="" loading="lazy" />
-              ) : (
-                <span className="profile-avatar-initials" aria-hidden="true">
-                  {profileInitials || <UserRound size={17} />}
-                </span>
-              )}
+              <UserAvatar
+                user={user}
+                displayName={customDisplayName || user?.displayName}
+                imgClassName="profile-avatar-image"
+                fallbackClassName="profile-avatar-initials"
+              />
             </button>
             {profileOpen && (
               <div className="profile-menu" role="menu" aria-label={t('labels.profile')}>
@@ -1557,7 +1551,8 @@ function ProtectedSettings() {
         uid: user?.uid ?? null,
         displayName: user?.displayName ?? null,
         email: user?.email ?? null,
-        photoURL: user?.photoURL ?? null,
+        photoURL: resolveUserPhotoUrl(user),
+        providerData: user?.providerData ?? null,
       }}
       getIdToken={getIdToken}
       initialSubview={initialSubview}

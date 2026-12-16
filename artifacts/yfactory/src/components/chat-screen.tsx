@@ -112,6 +112,7 @@ import ChatAttachmentPreview, {
 } from "@/components/chat-attachment-preview";
 import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import ChatNavDrawer, { type ChatNavView } from "@/components/chat-nav-drawer";
+import { resolveUserPhotoUrl } from "@/components/user-avatar";
 import ProjectsWorkspace from "@/components/projects-workspace";
 import ProjectPickerSheet from "@/components/project-picker-sheet";
 import {
@@ -7472,7 +7473,7 @@ ${candidate}` : candidate));
         ui={ui}
         userDisplayName={user?.displayName ?? ""}
         userEmail={user?.email ?? ""}
-        userPhotoUrl={user?.photoURL ?? null}
+        userPhotoUrl={resolveUserPhotoUrl(user)}
         formatRelTime={(ts) => relTime(ts, ui)}
         onClose={() => setNavDrawerOpen(false)}
         onSelectConversations={() => {

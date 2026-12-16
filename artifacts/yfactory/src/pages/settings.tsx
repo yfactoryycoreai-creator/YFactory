@@ -32,7 +32,6 @@ import {
   Sun,
   Trash2,
   Type,
-  UserRound,
   Volume2,
   VolumeX,
   X,
@@ -40,6 +39,7 @@ import {
 import ConfirmActionDialog, {
   type ConfirmActionDialogHandle,
 } from '@/components/confirm-action-dialog';
+import { UserAvatar } from '@/components/user-avatar';
 import ProviderCenter from '@/components/provider-center';
 import { SkillsSettingsPanel } from '@/components/skills-hub-modal';
 import {
@@ -112,6 +112,7 @@ export type SettingsUser = {
   displayName: string | null;
   email: string | null;
   photoURL: string | null;
+  providerData?: ReadonlyArray<{ photoURL?: string | null } | null> | null;
 };
 
 export type SettingsSubview =
@@ -354,12 +355,6 @@ export default function SettingsPage({
   };
 
   const displayName = savedName || user.displayName || user.email || t('settings.creator');
-  const initials = (displayName || 'Y')
-    .split(/[\s@]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join('');
 
   useEffect(() => {
     setPendingLangCode(currentLang.code);
@@ -805,13 +800,13 @@ export default function SettingsPage({
           <div className="yf-stg-subview" data-testid="settings-subview-profile">
             <section className="yf-stg-card">
               <div className="yf-stg-profile-hero">
-                {user.photoURL ? (
-                  <img className="account-avatar" src={user.photoURL} alt="" loading="lazy" data-testid="img-account-avatar" />
-                ) : (
-                  <div className="account-avatar account-avatar-fallback" aria-hidden="true">
-                    {initials || <UserRound size={22} />}
-                  </div>
-                )}
+                <UserAvatar
+                  user={user}
+                  displayName={savedName || user.displayName}
+                  className="account-avatar"
+                  fallbackClassName="account-avatar-fallback"
+                  testId="img-account-avatar"
+                />
                 <div className="yf-stg-profile-meta">
                   <strong data-testid="text-account-name">{displayName}</strong>
                   {user.email && <small data-testid="text-account-email">{user.email}</small>}
@@ -1502,13 +1497,12 @@ export default function SettingsPage({
               onClick={() => setSubview('profile')}
               data-testid="button-open-profile"
             >
-              {user.photoURL ? (
-                <img className="yf-stg-avatar" src={user.photoURL} alt="" loading="lazy" />
-              ) : (
-                <span className="yf-stg-avatar yf-stg-avatar-fallback" aria-hidden="true">
-                  {initials || <UserRound size={19} />}
-                </span>
-              )}
+              <UserAvatar
+                user={user}
+                displayName={savedName || user.displayName}
+                className="yf-stg-avatar"
+                fallbackClassName="yf-stg-avatar-fallback"
+              />
               <span className="yf-stg-copy">
                 <strong>{displayName}</strong>
                 <small>{user.email || (isAr ? 'تعديل الملف الشخصي والحساب' : 'Edit profile & account')}</small>
