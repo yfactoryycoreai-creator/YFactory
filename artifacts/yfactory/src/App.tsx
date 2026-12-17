@@ -37,6 +37,7 @@ import SettingsPage from '@/pages/settings';
 import NotFound from '@/pages/not-found';
 import ChatScreen from '@/components/chat-screen';
 import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
+import SplashAnimation from '@/components/SplashAnimation';
 import { openYFactoryExportSheet } from '@/lib/yfactoryExportBus';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
@@ -1697,6 +1698,11 @@ function RoutedErrorBoundary({ children }: { children: ReactNode }) {
 }
 
 function App() {
+  const [showSplash, setShowSplash] = useState(true);
+  const handleSplashComplete = useCallback(() => {
+    setShowSplash(false);
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
@@ -1709,6 +1715,7 @@ function App() {
         </WouterRouter>
         <Toaster />
         <YFactoryExportSheetHost />
+        {showSplash && <SplashAnimation onComplete={handleSplashComplete} />}
       </TooltipProvider>
     </QueryClientProvider>
   );
