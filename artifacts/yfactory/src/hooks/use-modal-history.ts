@@ -1,12 +1,18 @@
 import { useEffect, useRef } from "react";
+import {
+  BACK_PRIORITY,
+  handleBack,
+  registerBackEntry,
+  type BackSurfaceKind,
+} from "@/lib/platform/backStack";
 
-type ModalStackEntry = {
-  id: string;
-  close: () => void;
-  markPopped: () => void;
+export type ModalHistoryOptions = {
+  /** Back-stack priority (popover 50 > sheet 40 > drawer 30 > sub-view 20). */
+  priority?: number;
+  /** DOM surface kind (`data-pb-surface`) that tracks the back gesture. */
+  kind?: BackSurfaceKind;
 };
 
-const modalStack: ModalStackEntry[] = [];
 let listenerAttached = false;
 let ignoredPopCount = 0;
 let nextModalSeq = 1;
@@ -16,10 +22,7 @@ function handleGlobalPopState(): void {
     ignoredPopCount -= 1;
     return;
   }
-  const top = modalStack.pop();
-  if (!top) return;
-  top.markPopped();
-  top.close();
+  handleBack("history");
 }
 
 function ensurePopStateListener(): void {
@@ -33,7 +36,13 @@ function ensurePopStateListener(): void {
  * so Android edge back-swipe and browser Back cleanly dismiss the top-most
  * overlay without double-popping or exiting the app.
  */
-export function useModalHistory(isOpen: boolean, onClose: () => void): void {
+export function useModalHistory(
+  isOpen: boolean,
+  onClose: () => void,
+  options: ModalHistoryOptions = {},
+): void {
+  const priority = options.priority ?? BACK_PRIORITY.subView;
+  const kind = options.kind;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -49,14 +58,17 @@ export function useModalHistory(isOpen: boolean, onClose: () => void): void {
     entryIdRef.current = id;
     closedByPopRef.current = false;
 
-    const entry: ModalStackEntry = {
+    const unregister = registerBackEntry({
       id,
-      close: () => onCloseRef.current(),
-      markPopped: () => {
-        closedByPopRef.current = true;
+      priority,
+      kind,
+      viaHistory: true,
+      close: (source) => {
+        // A history pop already consumed the pushed state; a native back did not.
+        if (source === "history") closedByPopRef.current = true;
+        onCloseRef.current();
       },
-    };
-    modalStack.push(entry);
+    });
 
     try {
       const currentState =
@@ -72,10 +84,7 @@ export function useModalHistory(isOpen: boolean, onClose: () => void): void {
     }
 
     return () => {
-      const idx = modalStack.findIndex((item) => item.id === id);
-      if (idx !== -1) {
-        modalStack.splice(idx, 1);
-      }
+      unregister();
 
       const wasPopped = closedByPopRef.current;
       entryIdRef.current = null;
@@ -95,5 +104,5 @@ export function useModalHistory(isOpen: boolean, onClose: () => void): void {
         }
       }
     };
-  }, [isOpen]);
+  }, [isOpen, priority, kind]);
 }

@@ -1,3 +1,4 @@
+import { useBackEntry } from '@/hooks/use-back-entry';
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
@@ -249,6 +250,7 @@ function StoryFactory({
   const [resumingScenes, setResumingScenes] = useState(false);
   const [retryingSceneId, setRetryingSceneId] = useState<string | null>(null);
   const activeControllers = useRef(new Set<AbortController>());
+  const storiesLoadedOnceRef = useRef(false);
   const autoResumedStory = useRef<string | null>(null);
   const selectedStory = useMemo(
     () => stories.find((story) => story.id === selectedStoryId) ?? null,
@@ -310,6 +312,11 @@ function StoryFactory({
   ).length;
   const visibleImages = images.slice(0, visibleImageCount);
 
+  // Story detail is a sub-view: back always returns to the Stories list.
+  useBackEntry(visible && Boolean(selectedStory), () => onStorySelected(null), {
+    kind: 'view',
+  });
+
   const makeController = () => {
     const controller = new AbortController();
     activeControllers.current.add(controller);
@@ -330,7 +337,8 @@ function StoryFactory({
 
   useEffect(() => {
     if (!visible) return;
-    setStoriesLoading(true);
+    // Keep-alive: only show the loading state on the very first load.
+    setStoriesLoading(!storiesLoadedOnceRef.current);
     setError('');
     return subscribeToStories(
       uid,
@@ -340,6 +348,7 @@ function StoryFactory({
           ...nextStories,
           ...current.filter((story) => !nextIds.has(story.id)),
         ]);
+        storiesLoadedOnceRef.current = true;
         setStoriesLoading(false);
       },
       setHasMoreStories,
@@ -837,6 +846,7 @@ function StoryFactory({
     <section
       className="story-factory"
       hidden={!visible}
+      data-pb-surface="view"
       aria-label={t('stories.title')}
       data-testid="story-factory"
     >

@@ -1,0 +1,123 @@
+/* Native-feel motion layer: Predictive Back tracking, touch polish, GPU-only transitions.
+   Driven by --pb-* / --ime-height variables written by the Android NativeMotion plugin. */
+:root {
+  --pb-progress: 0;
+  --pb-edge: 0;
+  --pb-touch-y: 0;
+  --pb-active: 0;
+  --ime-height: 0px;
+  --yf-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --yf-exit-ms: 220ms;
+}
+
+/* ---- Keep-alive tab panes ---- */
+.yf-tab-pane { display: contents; }
+.yf-tab-pane[hidden] { display: none; }
+
+/* ---- Touch polish ---- */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+a,
+[role="button"],
+[role="tab"],
+summary,
+label,
+select {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Scoped (not global) so absolutely-centred buttons that use transform are untouched. */
+.tab:active,
+.stories-subnav-btn:active,
+.factory-primary-button:not(:disabled):active,
+.factory-quiet-button:not(:disabled):active,
+.story-card-main:active,
+.settings-button:active,
+.yf-dsheet-close:active,
+.chat-floating-menu button:not(:disabled):active {
+  transform: scale(0.98);
+  transition: transform 100ms var(--yf-ease);
+}
+.chat-floating-menu,
+.yf-dsheet-body,
+.yf-ssheet-body,
+.yf-nav-drawer-panel,
+.story-images-grid,
+.settings-shell {
+  overscroll-behavior: contain;
+}
+
+/* Long grids: skip off-screen paint/layout work. */
+.story-image-card,
+.story-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+/* ---- Scrims instead of backdrop blur (cheap on low-end GPUs) ---- */
+.yf-dsheet-backdrop,
+.yf-ssheet-backdrop,
+.yf-nav-drawer-backdrop,
+.lang-picker-backdrop,
+.modal-backdrop,
+.factory-modal-backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: rgba(0, 0, 0, 0.62);
+}
+
+/* ---- Popover exit (kept mounted ~180ms; opacity/transform only) ---- */
+.chat-floating-menu {
+  transform-origin: top center;
+}
+.chat-floating-menu.is-closing {
+  animation: none;
+  opacity: 0;
+  transform: scale(0.96) translate3d(0, -4px, 0);
+  transition: opacity 160ms var(--yf-ease), transform 160ms var(--yf-ease);
+  pointer-events: none;
+}
+
+/* ---- Predictive Back: the top surface follows the finger ----
+   JS marks the surface with [data-pb-top]; !important beats inline drag styles. */
+html[data-pb-active="1"] [data-pb-top] {
+  transition: none !important;
+  will-change: transform, opacity;
+  --pb-dir: calc(1 - 2 * var(--pb-edge)); /* +1 left edge, -1 right edge */
+}
+html[data-pb-active="1"] [data-pb-top][data-pb-surface="sheet"] {
+  transform: translate3d(0, calc(var(--pb-progress) * 12%), 0)
+    scale(calc(1 - var(--pb-progress) * 0.06)) !important;
+  opacity: calc(1 - var(--pb-progress) * 0.45) !important;
+  transform-origin: 50% 100%;
+}
+html[data-pb-active="1"] [data-pb-top][data-pb-surface="view"] {
+  transform: translate3d(calc(var(--pb-dir) * var(--pb-progress) * 18%), 0, 0)
+    scale(calc(1 - var(--pb-progress) * 0.08)) !important;
+  opacity: calc(1 - var(--pb-progress) * 0.4) !important;
+  border-radius: calc(var(--pb-progress) * 24px);
+}
+html[data-pb-active="1"] [data-pb-top][data-pb-surface="popover"] {
+  transform: scale(calc(1 - var(--pb-progress) * 0.08)) !important;
+  opacity: calc(1 - var(--pb-progress) * 0.6) !important;
+}
+html[data-pb-active="1"] [data-pb-top][data-pb-surface="drawer"] {
+  transform: translate3d(calc(var(--pb-progress) * -32%), 0, 0) !important;
+  opacity: calc(1 - var(--pb-progress) * 0.3) !important;
+}
+html[data-pb-active="1"] [data-pb-top][data-pb-surface="drawer"]:dir(rtl) {
+  transform: translate3d(calc(var(--pb-progress) * 32%), 0, 0) !important;
+}
+
+/* Cancel: spring back with a short GPU transition before releasing. */
+html[data-pb-settling="1"] [data-pb-top] {
+  transition: transform var(--yf-exit-ms) var(--yf-ease),
+    opacity var(--yf-exit-ms) var(--yf-ease) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-floating-menu.is-closing { transition-duration: 1ms; }
+  html[data-pb-settling="1"] [data-pb-top] { transition-duration: 1ms !important; }
+}

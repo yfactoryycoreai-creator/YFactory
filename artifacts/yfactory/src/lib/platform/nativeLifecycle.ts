@@ -1,36 +1,64 @@
 import { isNativePlatform } from "./isNative";
+import {
+  getBackStackDepth,
+  handleBack,
+  peekTopBackEntry,
+  subscribeBackStack,
+} from "./backStack";
 
 export const NATIVE_BG_COLOR = "#0a0a0c";
-export const EXIT_CONFIRM_WINDOW_MS = 2000;
 
-export interface BackButtonDeps {
-  canGoBack: () => boolean;
-  goBack: () => void;
-  exitApp: () => void;
-  notify: (message: string) => void;
-  now: () => number;
+/** Wait before releasing the cancelled-gesture pose so the spring-back can finish. */
+const PB_SETTLE_MS = 260;
+
+let trackedEl: Element | null = null;
+
+function clearTrackedSurface(): void {
+  trackedEl?.removeAttribute("data-pb-top");
+  trackedEl = null;
 }
 
-/**
- * Creates the hardware back-button handler. Modals registered through
- * useModalHistory push a history entry, so history.back() closes the top-most
- * overlay. On the root screen a quick double press exits the app.
- */
-export function createBackButtonHandler(deps: BackButtonDeps) {
-  let lastBackAt = Number.NEGATIVE_INFINITY;
-  return function onBack(): void {
-    if (deps.canGoBack()) {
-      deps.goBack();
-      return;
+/** Marks the DOM surface of the top back entry so CSS can bind it to --pb-progress. */
+function markTrackedSurface(): void {
+  clearTrackedSurface();
+  const kind = peekTopBackEntry()?.kind;
+  if (!kind) return;
+  const all = document.querySelectorAll(`[data-pb-surface="${kind}"]`);
+  // Skip surfaces inside hidden (keep-alive) tabs.
+  let el: Element | undefined;
+  for (let i = all.length - 1; i >= 0; i--) {
+    if (all[i].getClientRects().length > 0) {
+      el = all[i];
+      break;
     }
-    const now = deps.now();
-    if (now - lastBackAt <= EXIT_CONFIRM_WINDOW_MS) {
-      deps.exitApp();
-      return;
-    }
-    lastBackAt = now;
-    deps.notify("Press back again to exit");
-  };
+  }
+  if (el) {
+    el.setAttribute("data-pb-top", "");
+    trackedEl = el;
+  }
+}
+
+function releaseTracking(): void {
+  const root = document.documentElement;
+  delete root.dataset.pbSettling;
+  delete root.dataset.pbActive;
+  root.style.setProperty("--pb-active", "0");
+  root.style.setProperty("--pb-progress", "0");
+  clearTrackedSurface();
+}
+
+function endBackTracking(mode: "cancel" | "commit"): void {
+  if (mode === "cancel") {
+    // Spring back via CSS transition, then release.
+    document.documentElement.dataset.pbSettling = "1";
+    document.documentElement.style.setProperty("--pb-progress", "0");
+    window.setTimeout(releaseTracking, PB_SETTLE_MS);
+    return;
+  }
+  // Commit: let the close transition start from the finger-driven pose first.
+  window.requestAnimationFrame(() =>
+    window.requestAnimationFrame(releaseTracking),
+  );
 }
 
 let initialized = false;
@@ -40,10 +68,12 @@ export async function initNativeLifecycle(): Promise<void> {
   if (initialized || !isNativePlatform()) return;
   initialized = true;
   try {
-    const [{ App }, { StatusBar, Style }] = await Promise.all([
-      import("@capacitor/app"),
-      import("@capacitor/status-bar"),
-    ]);
+    const [{ App }, { StatusBar, Style }, { NativeMotion }] =
+      await Promise.all([
+        import("@capacitor/app"),
+        import("@capacitor/status-bar"),
+        import("./nativeMotion"),
+      ]);
     await StatusBar.setStyle({ style: Style.Dark }).catch(() => undefined);
     await StatusBar.setBackgroundColor({ color: NATIVE_BG_COLOR }).catch(
       () => undefined,
@@ -52,25 +82,36 @@ export async function initNativeLifecycle(): Promise<void> {
       () => undefined,
     );
 
-    const handler = createBackButtonHandler({
-      canGoBack: () => window.history.length > 1 && hasBackableState(),
-      goBack: () => window.history.back(),
-      exitApp: () => void App.exitApp(),
-      notify: (message) => {
-        void import("@/hooks/use-toast").then(({ toast }) =>
-          toast({ description: message, duration: EXIT_CONFIRM_WINDOW_MS }),
-        );
-      },
-      now: () => Date.now(),
-    });
-    await App.addListener("backButton", handler);
+    let nativeReady = false;
+    try {
+      await NativeMotion.addListener("backStarted", markTrackedSurface);
+      await NativeMotion.addListener("backCancelled", () =>
+        endBackTracking("cancel"),
+      );
+      await NativeMotion.addListener("backCommitted", () => {
+        handleBack("native");
+        endBackTracking("commit");
+      });
+      // Native only intercepts back while something can be dismissed; at the
+      // root the system plays the real back-to-home animation.
+      const sync = (depth: number) =>
+        void NativeMotion.setBackInterceptionEnabled({
+          enabled: depth > 0,
+        }).catch(() => undefined);
+      subscribeBackStack(sync);
+      sync(getBackStackDepth());
+      nativeReady = true;
+    } catch {
+      nativeReady = false;
+    }
+
+    if (!nativeReady) {
+      // Shell without the local plugin: pop the stack, otherwise exit.
+      await App.addListener("backButton", () => {
+        if (!handleBack("native")) void App.exitApp();
+      });
+    }
   } catch {
     initialized = false;
   }
-}
-
-function hasBackableState(): boolean {
-  // Modals push a state tagged with __yfModalId; other in-app navigation is
-  // also history based. Only treat history as backable when length > 1.
-  return window.history.length > 1;
 }

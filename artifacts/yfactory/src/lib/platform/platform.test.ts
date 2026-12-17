@@ -8,7 +8,15 @@ import {
   type DownloadDeps,
 } from "./nativeDownload";
 import { isNativePlatform } from "./isNative";
-import { createBackButtonHandler, initNativeLifecycle } from "./nativeLifecycle";
+import { initNativeLifecycle } from "./nativeLifecycle";
+import {
+  BACK_PRIORITY,
+  __resetBackStack,
+  getBackStackDepth,
+  handleBack,
+  registerBackEntry,
+  subscribeBackStack,
+} from "./backStack";
 
 function makeDeps(isNative: boolean, opts: { failWrite?: boolean } = {}) {
   const calls: string[] = [];
@@ -68,23 +76,45 @@ test("platform guards are safe in a plain (web) runtime", async () => {
   await assert.doesNotReject(initNativeLifecycle());
 });
 
-test("back button: history first, then double-press exit", () => {
+test("back stack: priority order popover > sheet > drawer > sub-view > tab", () => {
+  __resetBackStack();
   const log: string[] = [];
-  let canBack = true;
-  let t = 1000;
-  const onBack = createBackButtonHandler({
-    canGoBack: () => canBack,
-    goBack: () => void log.push("back"),
-    exitApp: () => void log.push("exit"),
-    notify: (m) => void log.push(m),
-    now: () => t,
-  });
-  onBack();
-  canBack = false;
-  onBack();
-  t += 500;
-  onBack();
-  t += 10000;
-  onBack();
-  assert.deepEqual(log, ["back", "Press back again to exit", "exit", "Press back again to exit"]);
+  const reg = (name: string, priority: number) =>
+    registerBackEntry({
+      id: name,
+      priority,
+      viaHistory: false,
+      close: () => void log.push(name),
+    });
+  reg("tab", BACK_PRIORITY.tab);
+  reg("popover", BACK_PRIORITY.popover);
+  reg("drawer", BACK_PRIORITY.drawer);
+  reg("sheet", BACK_PRIORITY.sheet);
+  reg("view", BACK_PRIORITY.subView);
+  while (handleBack("native")) {
+    /* drain */
+  }
+  assert.deepEqual(log, ["popover", "sheet", "drawer", "view", "tab"]);
+  assert.equal(handleBack("native"), false);
+});
+
+test("back stack: same priority is LIFO, history source ignores non-history entries", () => {
+  __resetBackStack();
+  const log: string[] = [];
+  registerBackEntry({ id: "a", priority: 20, viaHistory: true, close: () => void log.push("a") });
+  registerBackEntry({ id: "b", priority: 20, viaHistory: true, close: () => void log.push("b") });
+  registerBackEntry({ id: "tab", priority: 60, viaHistory: false, close: () => void log.push("tab") });
+  handleBack("history");
+  handleBack("history");
+  assert.deepEqual(log, ["b", "a"]);
+  assert.equal(getBackStackDepth(), 1);
+});
+
+test("back stack: depth changes notify subscribers and unregister works", () => {
+  __resetBackStack();
+  const depths: number[] = [];
+  subscribeBackStack((d) => void depths.push(d));
+  const off = registerBackEntry({ id: "x", priority: 10, viaHistory: false, close: () => undefined });
+  off();
+  assert.deepEqual(depths, [1, 0]);
 });
