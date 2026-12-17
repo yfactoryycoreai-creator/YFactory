@@ -125,6 +125,8 @@ import {
   type ProjectRecord,
 } from "@/lib/projectsStore";
 import { useModalHistory } from "@/hooks/use-modal-history";
+import { useBackEntry } from "@/hooks/use-back-entry";
+import { BACK_PRIORITY } from "@/lib/platform/backStack";
 import PastedContentModal from "@/components/pasted-content-modal";
 import ChatVoiceOverlay from "@/components/chat-voice-overlay";
 import {
@@ -1156,6 +1158,20 @@ export default function ChatScreen({
     useState<PreviewableAttachment | null>(null);
 
   const [menu, setMenu] = useState<FloatingMenuState>(null);
+  const [lingerMenu, setLingerMenu] = useState<FloatingMenuState>(null);
+  useEffect(() => {
+    if (menu) {
+      setLingerMenu(menu);
+      return;
+    }
+    const timer = window.setTimeout(() => setLingerMenu(null), 180);
+    return () => window.clearTimeout(timer);
+  }, [menu]);
+  // Popovers sit on top of the back stack (priority 50).
+  useBackEntry(menu !== null, () => setMenu(null), {
+    priority: BACK_PRIORITY.popover,
+    kind: "popover",
+  });
   const [delConfirm, setDelConfirm] = useState<ConfirmDeleteState>(null);
   const [delBusy, setDelBusy] = useState(false);
   const [textModal, setTextModal] = useState<TextModalState>(null);
@@ -4504,13 +4520,16 @@ ${candidate}` : candidate));
   const pinnedList = filteredConvs.filter((c) => c.pinned);
   const recentList = filteredConvs.filter((c) => !c.pinned);
 
+  // Keep the popover mounted for its exit transition (GPU-only fade/scale).
+  const renderMenu = menu ?? lingerMenu;
+  const menuClosing = !menu && lingerMenu !== null;
   const menuMsg =
-    menu && (menu.kind === "user" || menu.kind === "assistant")
-      ? messages.find((m) => m.id === menu.messageId) ?? null
+    renderMenu && (renderMenu.kind === "user" || renderMenu.kind === "assistant")
+      ? messages.find((m) => m.id === renderMenu.messageId) ?? null
       : null;
   const menuConv =
-    menu && menu.kind === "conv"
-      ? convs.find((c) => c.id === menu.convId) ?? null
+    renderMenu && renderMenu.kind === "conv"
+      ? convs.find((c) => c.id === renderMenu.convId) ?? null
       : null;
 
   const headerTitle = activeConvId
@@ -6454,18 +6473,19 @@ ${candidate}` : candidate));
         </div>
       </SmoothBottomSheet>
 
-      {menu &&
+      {renderMenu &&
         typeof document !== "undefined" &&
         createPortal(
           <div
             ref={menuRef}
-            className="chat-floating-menu"
+            className={`chat-floating-menu${menuClosing ? " is-closing" : ""}`}
+            data-pb-surface="popover"
             role="menu"
             dir={isRtl ? "rtl" : "ltr"}
             data-testid="chat-floating-menu"
-            style={{ top: menu.top, left: menu.left }}
+            style={{ top: renderMenu.top, left: renderMenu.left }}
           >
-          {menu.kind === "user" && menuMsg && (
+          {renderMenu.kind === "user" && menuMsg && (
             <>
               <button
                 type="button"
@@ -6501,7 +6521,7 @@ ${candidate}` : candidate));
             </>
           )}
 
-          {menu.kind === "assistant" && menuMsg && (
+          {renderMenu.kind === "assistant" && menuMsg && (
             <>
               <button
                 type="button"
@@ -6570,7 +6590,7 @@ ${candidate}` : candidate));
             </>
           )}
 
-          {menu.kind === "header" && (
+          {renderMenu.kind === "header" && (
             <>
               {activeConvId && (
                 <button
@@ -6691,7 +6711,7 @@ ${candidate}` : candidate));
             </>
           )}
 
-          {menu.kind === "conv" && menuConv && (
+          {renderMenu.kind === "conv" && menuConv && (
             <>
               <button
                 type="button"

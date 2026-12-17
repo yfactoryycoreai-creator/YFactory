@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useBackEntry } from '@/hooks/use-back-entry';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -622,8 +623,11 @@ export default function SettingsPage({
     }
   };
 
+  // Settings (and its sub-views) are a sub-view layer on the back stack.
+  useBackEntry(true, handleTopBack, { kind: 'view' });
+
   return (
-    <main className="auth-screen settings-screen yf-stg-root" dir={isRtl ? 'rtl' : 'ltr'}>
+    <main className="auth-screen settings-screen yf-stg-root" data-pb-surface="view" dir={isRtl ? 'rtl' : 'ltr'}>
       <div className="settings-shell yf-stg-shell">
         {/* ONE single, clean, unified Settings Header */}
         <header className="yf-stg-topbar">

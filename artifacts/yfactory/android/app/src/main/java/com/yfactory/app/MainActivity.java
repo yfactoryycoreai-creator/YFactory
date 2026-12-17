@@ -16,6 +16,8 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Local plugins must be registered before super.onCreate() loads the bridge.
+        registerPlugin(NativeMotionPlugin.class);
         super.onCreate(savedInstanceState);
         String[] wanted = {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO};
         java.util.ArrayList<String> missing = new java.util.ArrayList<>();

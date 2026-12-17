@@ -10,6 +10,7 @@ import { ErrorBoundary } from '@/components/error-boundary';
 
 import './index.css';
 import './theme.css';
+import './native-motion.css';
 
 hydrateAllAppPreferences();
 initLanguageDirectionSync();

@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useModalHistory } from "@/hooks/use-modal-history";
+import { BACK_PRIORITY } from "@/lib/platform/backStack";
 import type { ChatConversationSummary } from "@/lib/chatApi";
 import type { ChatUiStrings } from "@/lib/chatUiStrings";
 import { UserAvatar } from "@/components/user-avatar";
@@ -228,7 +229,7 @@ export default function ChatNavDrawer({
     }, CLOSE_MS);
   }, [clearTimers, closedTransform]);
 
-  useModalHistory(open, requestClose);
+  useModalHistory(open, requestClose, { priority: BACK_PRIORITY.drawer, kind: "drawer" });
 
   useEffect(() => {
     if (open) {
@@ -428,6 +429,7 @@ export default function ChatNavDrawer({
     >
       <aside
         ref={panelRef}
+        data-pb-surface="drawer"
         className={`yf-nav-drawer-panel is-${phase} ${isRtl ? "is-rtl" : "is-ltr"}`}
         style={{
           transitionDuration: `${phase === "closing" ? CLOSE_MS : OPEN_MS}ms`,

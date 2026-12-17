@@ -7,6 +7,7 @@ import {
 } from "react";
 import { X } from "lucide-react";
 import { useModalHistory } from "@/hooks/use-modal-history";
+import { BACK_PRIORITY } from "@/lib/platform/backStack";
 
 export type SmoothBottomSheetProps = {
   open: boolean;
@@ -140,7 +141,7 @@ export default function SmoothBottomSheet({
   }, [clearPendingTimers]);
 
   // Android edge back-swipe & browser Back support
-  useModalHistory(open, requestClose);
+  useModalHistory(open, requestClose, { priority: BACK_PRIORITY.sheet, kind: "sheet" });
 
   // Sync mount & open/close transitions
   useEffect(() => {
@@ -375,6 +376,7 @@ export default function SmoothBottomSheet({
     >
       <section
         ref={panelRef}
+        data-pb-surface="sheet"
         className={`yf-dsheet-panel yf-ssheet-panel is-${phase} is-${initialHeight}`}
         style={{
           transitionDuration: `${phase === "closing" ? CLOSE_MS : OPEN_MS}ms`,

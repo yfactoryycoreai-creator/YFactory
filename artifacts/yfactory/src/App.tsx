@@ -42,6 +42,8 @@ import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
 import ConnectorsHubModal from '@/components/connectors-hub-modal';
 import { useModalHistory } from '@/hooks/use-modal-history';
+import { useBackEntry } from '@/hooks/use-back-entry';
+import { BACK_PRIORITY } from '@/lib/platform/backStack';
 import type { SettingsSubview } from '@/pages/settings';
 import {
   applySkillsToImagePrompt,
@@ -210,6 +212,25 @@ function Home() {
   const chatOpen = activeSection === 'chat';
   const storiesOpen = activeSection === 'stories';
   const [storiesMode, setStoriesMode] = useState<'factory' | 'book' | 'higgsfield'>('factory');
+  // Keep-alive: a tab stays mounted (hidden) after its first visit so switching
+  // back is instant and never re-shows "Loading…" placeholders.
+  const [visitedSections, setVisitedSections] = useState<ReadonlySet<AppSection>>(
+    () => new Set<AppSection>([activeSection]),
+  );
+  const [visitedStoryModes, setVisitedStoryModes] = useState<
+    ReadonlySet<'factory' | 'book' | 'higgsfield'>
+  >(() => new Set(['factory']));
+  useEffect(() => {
+    setVisitedSections((prev) =>
+      prev.has(activeSection) ? prev : new Set(prev).add(activeSection),
+    );
+  }, [activeSection]);
+  useEffect(() => {
+    setVisitedStoryModes((prev) =>
+      prev.has(storiesMode) ? prev : new Set(prev).add(storiesMode),
+    );
+  }, [storiesMode]);
+  const rootSectionRef = useRef<AppSection>(activeSection);
   const [activeStory, setActiveStory] = useState<StoryRecord | null>(null);
   const [pendingStorySave, setPendingStorySave] =
     useState<GeneratedImageHistoryItem | null>(null);
@@ -405,6 +426,18 @@ function Home() {
     const updated = await requestYFactoryNotifications(locale);
     setNotifState(updated);
   }, [notifState.enabled, locale]);
+
+  // Back stack: non-root tab (10) and Stories sub-views (20).
+  useBackEntry(
+    activeSection !== rootSectionRef.current,
+    () => selectSection(rootSectionRef.current),
+    { priority: BACK_PRIORITY.tab },
+  );
+  useBackEntry(
+    storiesOpen && storiesMode !== 'factory',
+    () => setStoriesMode('factory'),
+    { priority: BACK_PRIORITY.subView, kind: 'view' },
+  );
 
   const selectSection = useCallback((section: AppSection) => {
     if (section !== 'chat') {
@@ -1148,7 +1181,8 @@ function Home() {
           </button>
         </nav>
 
-        {chatOpen && (
+        {(chatOpen || visitedSections.has('chat')) && (
+          <div className="yf-tab-pane" hidden={!chatOpen}>
           <ChatScreen
             onBack={() => selectSection(lastNonChatSectionRef.current)}
             getIdToken={getUserIdToken}
@@ -1169,9 +1203,11 @@ function Home() {
             onOpenProviderCenter={(providerId) => openProviderCenterFromHub(providerId)}
             onOpenConnectors={() => setConnectorsOpen(true)}
           />
+          </div>
         )}
 
-        {activeSection === 'stories' && user && (
+        {(storiesOpen || visitedSections.has('stories')) && user && (
+          <div className="yf-tab-pane" hidden={!storiesOpen}>
           <ErrorBoundary FallbackComponent={StoryTabFallback}>
             <div className="stories-subnav" role="tablist" aria-label={t('tabs.stories')}>
               <button
@@ -1209,38 +1245,46 @@ function Home() {
               </button>
             </div>
             <Suspense fallback={<StoryTabLoading />}>
-              {storiesMode === 'book' ? (
-                <BookPublisher
-                  uid={user.uid}
-                  locale={locale}
-                  authorDefaultName={profileName}
-                  initialStory={activeStory}
-                  getIdToken={getUserIdToken}
-                />
-              ) : storiesMode === 'higgsfield' ? (
-                <HiggsfieldConnector
-                  uid={user.uid}
-                  locale={locale}
-                  initialStory={activeStory}
-                  getIdToken={getUserIdToken}
-                      />
-              ) : (
-                <StoryFactory
-                  uid={user.uid}
-                  getIdToken={getUserIdToken}
-                  visible={storiesOpen}
-                  selectedStoryId={activeStory?.id ?? null}
-                  pendingImage={pendingStorySave}
-                  onStorySelected={handleStorySelected}
-                  onTemporaryImageSaved={handleTemporaryImageSaved}
-                  onCancelPendingSave={handleCancelPendingSave}
-                />
+              {visitedStoryModes.has('book') && (
+                <div className="yf-tab-pane" hidden={storiesMode !== 'book'} data-pb-surface="view">
+                  <BookPublisher
+                    key={activeStory?.id ?? 'no-story'}
+                    uid={user.uid}
+                    locale={locale}
+                    authorDefaultName={profileName}
+                    initialStory={activeStory}
+                    getIdToken={getUserIdToken}
+                  />
+                </div>
               )}
+              {visitedStoryModes.has('higgsfield') && (
+                <div className="yf-tab-pane" hidden={storiesMode !== 'higgsfield'} data-pb-surface="view">
+                  <HiggsfieldConnector
+                    key={activeStory?.id ?? 'no-story'}
+                    uid={user.uid}
+                    locale={locale}
+                    initialStory={activeStory}
+                    getIdToken={getUserIdToken}
+                  />
+                </div>
+              )}
+              <StoryFactory
+                uid={user.uid}
+                getIdToken={getUserIdToken}
+                visible={storiesOpen && storiesMode === 'factory'}
+                selectedStoryId={activeStory?.id ?? null}
+                pendingImage={pendingStorySave}
+                onStorySelected={handleStorySelected}
+                onTemporaryImageSaved={handleTemporaryImageSaved}
+                onCancelPendingSave={handleCancelPendingSave}
+              />
             </Suspense>
           </ErrorBoundary>
+          </div>
         )}
 
-        {activeSection === 'image' && (
+        {(activeSection === 'image' || visitedSections.has('image')) && (
+          <div className="yf-tab-pane" hidden={activeSection !== 'image'}>
           <ErrorBoundary FallbackComponent={MediaTabFallback}>
             <ImageStudioPanel
               locale={locale}
@@ -1276,6 +1320,7 @@ function Home() {
               onOpenChat={openChatFromImageStudio}
             />
           </ErrorBoundary>
+          </div>
         )}
       </main>
       <LanguagePickerDialog

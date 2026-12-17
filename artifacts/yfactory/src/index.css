@@ -478,7 +478,7 @@ button, select, textarea { font: inherit; }
 .rtl .control-select { padding:0 12px 0 30px; text-align:right; }
 .rtl .select-chevron { right:auto; left:11px; }
 .visually-hidden { display:none; }
-.modal-backdrop { position:fixed; inset:0; z-index:100; display:grid; place-items:center; padding:20px; background:rgba(2,6,15,.76); backdrop-filter:blur(8px); }
+.modal-backdrop { position:fixed; inset:0; z-index:100; display:grid; place-items:center; padding:20px; background:rgba(0,0,0,.62); }
 .settings-modal { width:min(420px,100%); min-height:160px; border:1px solid #2b3853; border-radius:14px; padding:19px 20px; color:#e7eaf4; background:linear-gradient(145deg,#111a2e,#0b1120); box-shadow:0 22px 70px rgba(0,0,0,.48); }
 .settings-modal-header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .settings-modal-header h2 { margin:0; font-size:16px; font-weight:600; }
@@ -834,7 +834,7 @@ button:focus-visible,select:focus-visible,textarea:focus-visible { outline:2px s
 .temporary-image-actions { display:flex; width:100%; flex-wrap:wrap; justify-content:center; gap:6px; }
 .temporary-image-actions .factory-save-button,.temporary-image-actions .factory-quiet-button { min-height:30px; padding-inline:8px; font-size:9px; }
 .factory-saved-badge { display:inline-flex; align-items:center; gap:6px; color:#8bdbbe; font-size:10px; }
-.factory-modal-backdrop { position:fixed; inset:0; z-index:130; display:grid; place-items:center; padding:18px; background:rgba(2,6,15,.78); backdrop-filter:blur(8px); }
+.factory-modal-backdrop { position:fixed; inset:0; z-index:130; display:grid; place-items:center; padding:18px; background:rgba(0,0,0,.62); }
 .factory-modal { width:min(420px,100%); padding:20px; border:1px solid #2b3853; border-radius:14px; background:linear-gradient(145deg,#111a2e,#0b1120); box-shadow:0 22px 70px rgba(0,0,0,.48); }
 .factory-modal-heading { justify-content:space-between; gap:12px; margin-bottom:20px; }
 .factory-modal-heading h2 { margin:0; color:#eef2ff; font-size:16px; font-weight:600; }
