@@ -19,12 +19,35 @@
       <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=5" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=5" />
     <link rel="manifest" href="/manifest.webmanifest?v=5" crossorigin="use-credentials" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#080808" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="YFactory" />
+    <style>
+      html, body { margin: 0; padding: 0; background: #080808; height: 100%; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div style="position:fixed;inset:0;background:#080808;display:flex;align-items:center;justify-content:center;" aria-hidden="true">
+        <svg viewBox="0 0 120 120" width="96" height="96" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;">
+          <defs>
+            <linearGradient id="yf-boot-gold" x1="18" y1="18" x2="100" y2="104" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FBBF24" />
+              <stop offset="55%" stop-color="#F59E0B" />
+              <stop offset="100%" stop-color="#D97706" />
+            </linearGradient>
+            <radialGradient id="yf-boot-spark" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#FEF3C7" />
+              <stop offset="55%" stop-color="#FBBF24" />
+              <stop offset="100%" stop-color="#F59E0B" />
+            </radialGradient>
+          </defs>
+          <path d="M28 28 C32 22, 41 25, 44 37 L57 62 C59 66, 63 66, 66 61 L84 27 M84 27 C76 52, 66 80, 56 96 C51 103, 40 103, 37 96 C34 89, 43 81, 56 76" stroke="url(#yf-boot-gold)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="92" cy="20" r="6" fill="url(#yf-boot-spark)" />
+          <path d="M92 8 L93.8 18.2 L104 20 L93.8 21.8 L92 32 L90.2 21.8 L80 20 L90.2 18.2 Z" fill="#FDE68A" opacity="0.9" />
+        </svg>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

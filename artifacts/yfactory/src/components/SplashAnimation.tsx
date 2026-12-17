@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 
 export interface SplashAnimationProps {
   onComplete?: () => void;
 }
 
 export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
-  const [started, setStarted] = useState(false);
+  const isNative = Capacitor.isNativePlatform();
+  const [started, setStarted] = useState(isNative);
   const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
@@ -14,17 +16,29 @@ export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
     let doneTimer: ReturnType<typeof setTimeout> | undefined;
 
-    raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
+    if (isNative) {
+      raf1 = requestAnimationFrame(() => {
         setStarted(true);
-        exitTimer = setTimeout(() => {
-          setExiting(true);
-        }, 1500);
-        doneTimer = setTimeout(() => {
-          onComplete?.();
-        }, 1900);
       });
-    });
+      exitTimer = setTimeout(() => {
+        setExiting(true);
+      }, 600);
+      doneTimer = setTimeout(() => {
+        onComplete?.();
+      }, 1000);
+    } else {
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          setStarted(true);
+          exitTimer = setTimeout(() => {
+            setExiting(true);
+          }, 1500);
+          doneTimer = setTimeout(() => {
+            onComplete?.();
+          }, 1900);
+        });
+      });
+    }
 
     return () => {
       cancelAnimationFrame(raf1);
@@ -32,13 +46,15 @@ export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
       if (exitTimer) clearTimeout(exitTimer);
       if (doneTimer) clearTimeout(doneTimer);
     };
-  }, [onComplete]);
+  }, [isNative, onComplete]);
 
   return (
     <div
       aria-hidden="true"
       className={`fixed inset-0 z-[9999] bg-[#080808] flex flex-col items-center justify-center select-none will-change-[transform,opacity] ${
-        exiting ? 'opacity-0 scale-105 pointer-events-none' : 'opacity-100 scale-100'
+        exiting
+          ? `opacity-0 ${isNative ? 'scale-[1.04]' : 'scale-105'} pointer-events-none`
+          : 'opacity-100 scale-100'
       }`}
       style={{
         transition:
@@ -46,7 +62,7 @@ export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
       }}
     >
       <div className="relative flex flex-col items-center justify-center">
-        {/* Phase 3 (750–1450ms): Soft golden ambient glow */}
+        {/* Soft golden ambient glow */}
         <div
           className="absolute -inset-12 rounded-full pointer-events-none will-change-[transform,opacity]"
           style={{
@@ -54,8 +70,9 @@ export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
               'radial-gradient(circle, rgba(251, 191, 36, 0.22) 0%, rgba(245, 158, 11, 0.08) 45%, rgba(8, 8, 8, 0) 72%)',
             opacity: started ? 1 : 0,
             transform: started ? 'scale(1)' : 'scale(0.82)',
-            transition:
-              'opacity 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms, transform 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms',
+            transition: isNative
+              ? 'opacity 500ms cubic-bezier(0.16, 1, 0.3, 1), transform 500ms cubic-bezier(0.16, 1, 0.3, 1)'
+              : 'opacity 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms, transform 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms',
           }}
         />
 
@@ -86,7 +103,7 @@ export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
             </radialGradient>
           </defs>
 
-          {/* Phase 1 (0–650ms): Cursive Y stroke draw */}
+          {/* Cursive Y stroke (instant on native handoff, animated on web) */}
           <path
             d="M28 28 C32 22, 41 25, 44 37 L57 62 C59 66, 63 66, 66 61 L84 27 M84 27 C76 52, 66 80, 56 96 C51 103, 40 103, 37 96 C34 89, 43 81, 56 76"
             pathLength={100}
@@ -95,21 +112,24 @@ export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
             strokeLinecap="round"
             strokeLinejoin="round"
             strokeDasharray={100}
-            strokeDashoffset={started ? 0 : 100}
+            strokeDashoffset={isNative || started ? 0 : 100}
             style={{
-              transition: 'stroke-dashoffset 650ms cubic-bezier(0.16, 1, 0.3, 1)',
+              transition: isNative
+                ? 'none'
+                : 'stroke-dashoffset 650ms cubic-bezier(0.16, 1, 0.3, 1)',
             }}
           />
 
-          {/* Phase 2 (450–950ms): Golden spark/dot pop with spring feel */}
+          {/* Golden spark/dot (instant on native handoff, spring pop on web) */}
           <g
             className="will-change-[transform,opacity]"
             style={{
               transformOrigin: '92px 20px',
-              opacity: started ? 1 : 0,
-              transform: started ? 'scale(1)' : 'scale(0)',
-              transition:
-                'transform 500ms cubic-bezier(0.34, 1.56, 0.64, 1) 450ms, opacity 350ms ease-out 450ms',
+              opacity: isNative || started ? 1 : 0,
+              transform: isNative || started ? 'scale(1)' : 'scale(0)',
+              transition: isNative
+                ? 'none'
+                : 'transform 500ms cubic-bezier(0.34, 1.56, 0.64, 1) 450ms, opacity 350ms ease-out 450ms',
             }}
           >
             <circle cx="92" cy="20" r="6" fill="url(#yfactory-spark-fill)" />
@@ -121,14 +141,15 @@ export default function SplashAnimation({ onComplete }: SplashAnimationProps) {
           </g>
         </svg>
 
-        {/* Phase 3 (750–1450ms): YFactory wordmark fading up cleanly */}
+        {/* YFactory wordmark fading up cleanly */}
         <div
           className="mt-4 flex items-center gap-1.5 will-change-[transform,opacity]"
           style={{
             opacity: started ? 1 : 0,
             transform: started ? 'translateY(0)' : 'translateY(10px)',
-            transition:
-              'opacity 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms, transform 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms',
+            transition: isNative
+              ? 'opacity 450ms cubic-bezier(0.16, 1, 0.3, 1) 60ms, transform 450ms cubic-bezier(0.16, 1, 0.3, 1) 60ms'
+              : 'opacity 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms, transform 700ms cubic-bezier(0.16, 1, 0.3, 1) 750ms',
           }}
         >
           <span
