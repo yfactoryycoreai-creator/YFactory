@@ -15,6 +15,10 @@ const config: CapacitorConfig = {
     backgroundColor: "#0a0a0c",
   },
   plugins: {
+    App: {
+      // Let NativeMotionPlugin own Android 14+ Predictive Back dynamically.
+      disableBackButtonHandler: true,
+    },
     StatusBar: {
       style: "DARK",
       backgroundColor: "#0a0a0c",

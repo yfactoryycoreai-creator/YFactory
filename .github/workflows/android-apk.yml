@@ -59,7 +59,11 @@ jobs:
           NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
           NEXT_PUBLIC_FIREBASE_APP_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_APP_ID }}
           NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID }}
-        run: pnpm run cap:sync
+          VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
+          VITE_ENABLE_GITHUB_UPDATER: "true"
+        run: |
+          export VITE_APP_COMMIT_SHA="${GITHUB_SHA::7}"
+          pnpm run cap:sync
 
       - name: Decode google-services.json (optional)
         env:
@@ -124,13 +128,26 @@ jobs:
           RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
           SIGNED: ${{ steps.keystore.outputs.signed }}
         run: |
-          NOTES="Automated Android build from commit ${GITHUB_SHA::7} (run #${{ github.run_number }}, $( [ "$SIGNED" = "true" ] && echo signed release || echo debug-signed ))."
+          BUILD_NUMBER="${{ github.run_number }}"
+          COMMIT_SHA="${GITHUB_SHA::7}"
+          VERSION_NAME="1.0.${BUILD_NUMBER}"
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/android-latest/YFactory-latest.apk"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          jq -n \
+            --argjson buildNumber "$BUILD_NUMBER" \
+            --arg commitSha "$COMMIT_SHA" \
+            --arg versionName "$VERSION_NAME" \
+            --arg apkUrl "$APK_URL" \
+            --arg publishedAt "$PUBLISHED_AT" \
+            '{buildNumber: $buildNumber, commitSha: $commitSha, versionName: $versionName, apkUrl: $apkUrl, publishedAt: $publishedAt}' \
+            > version.json
+          NOTES="Automated Android build from commit ${COMMIT_SHA} (run #${BUILD_NUMBER}, $( [ "$SIGNED" = "true" ] && echo signed release || echo debug-signed ))."
           if [ -n "$RELEASE_NOTES" ]; then NOTES="$RELEASE_NOTES"$'\n\n'"$NOTES"; fi
           if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest YFactory-latest.apk --clobber
+            gh release upload android-latest YFactory-latest.apk version.json --clobber
             gh release edit android-latest --title "YFactory Android Latest APK" --notes "$NOTES" --target "$GITHUB_SHA" --latest=false
           else
-            gh release create android-latest YFactory-latest.apk \
+            gh release create android-latest YFactory-latest.apk version.json \
               --title "YFactory Android Latest APK" \
               --notes "$NOTES" \
               --target "$GITHUB_SHA" \
