@@ -98,7 +98,7 @@ import {
   isRtlLanguage,
 } from '@/lib/languages';
 import type { SkillScope } from '@/lib/skillsStore';
-import { useAppUpdater } from '@/lib/platform/appUpdater';
+import { formatOtaBytes, useAppUpdater } from '@/lib/platform/appUpdater';
 import {
   clearImageStudioHistory,
   clearTemporaryMediaCache,
@@ -1495,6 +1495,7 @@ export default function SettingsPage({
               >
                 <span
                   className="settings-status-pill"
+                  dir="ltr"
                   style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}
                 >
                   {appUpdater.installedVersionLabel}
@@ -1504,9 +1505,14 @@ export default function SettingsPage({
                     type="button"
                     className="factory-quiet-button"
                     onClick={() => void appUpdater.checkForUpdates({ ignoreDismissed: true })}
-                    disabled={appUpdater.isChecking}
+                    disabled={appUpdater.isChecking || appUpdater.isApplyingOta}
                     data-testid="button-check-updates"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      minHeight: '40px',
+                    }}
                   >
                     <RefreshCw
                       size={14}
@@ -1526,23 +1532,92 @@ export default function SettingsPage({
                   type="button"
                   className="factory-quiet-button"
                   onClick={appUpdater.openUpdateUrl}
+                  disabled={appUpdater.isApplyingOta}
                   data-testid="button-settings-update-now"
                   style={{
                     marginTop: '8px',
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
+                    minHeight: '40px',
                   }}
                 >
-                  <Download size={14} aria-hidden="true" />
+                  {appUpdater.isOtaUpdate ? (
+                    <RefreshCw
+                      size={14}
+                      className={appUpdater.isApplyingOta ? 'loading-spinner' : ''}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Download size={14} aria-hidden="true" />
+                  )}
                   <span>
-                    {isAr
-                      ? `تحديث الآن (#${appUpdater.latestInfo.buildNumber})`
-                      : isFr
-                        ? `Mettre à jour (#${appUpdater.latestInfo.buildNumber})`
-                        : `Update Now (#${appUpdater.latestInfo.buildNumber})`}
+                    {appUpdater.isApplyingOta
+                      ? isAr
+                        ? 'جارٍ تطبيق التحديث...'
+                        : isFr
+                          ? 'Application...'
+                          : 'Applying update...'
+                      : appUpdater.isOtaUpdate
+                        ? isAr
+                          ? `تطبيق التحديث الآن (#${appUpdater.latestInfo.buildNumber} · OTA)`
+                          : isFr
+                            ? `Appliquer maintenant (#${appUpdater.latestInfo.buildNumber} · OTA)`
+                            : `Apply Update Now (#${appUpdater.latestInfo.buildNumber} · OTA)`
+                        : isAr
+                          ? `تحديث النظام (#${appUpdater.latestInfo.buildNumber} · APK)`
+                          : isFr
+                            ? `Mise à jour système (#${appUpdater.latestInfo.buildNumber} · APK)`
+                            : `Download System Update (#${appUpdater.latestInfo.buildNumber} · APK)`}
                   </span>
                 </button>
+              )}
+              {appUpdater.otaError && (
+                <small style={{ color: '#f87171', marginTop: '6px', display: 'block' }} dir="ltr">
+                  {appUpdater.otaError}
+                </small>
+              )}
+              {appUpdater.isUpdaterEnabled && (appUpdater.isOtaActive || appUpdater.otaStorageBytes > 0) && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
+                    marginTop: '8px',
+                  }}
+                >
+                  <small style={{ color: 'var(--app-tertiary)' }}>
+                    {isAr
+                      ? `مساحة التحديث الفوري: ${formatOtaBytes(appUpdater.otaStorageBytes)}`
+                      : isFr
+                        ? `Stockage OTA : ${formatOtaBytes(appUpdater.otaStorageBytes)}`
+                        : `OTA storage: ${formatOtaBytes(appUpdater.otaStorageBytes)}`}
+                  </small>
+                  <button
+                    type="button"
+                    className="factory-quiet-button"
+                    onClick={() => void appUpdater.resetToBundled()}
+                    disabled={appUpdater.isApplyingOta}
+                    data-testid="button-reset-ota"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      minHeight: '40px',
+                    }}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    <span>
+                      {isAr
+                        ? 'إعادة إلى نسخة APK'
+                        : isFr
+                          ? 'Revenir à l’APK'
+                          : 'Reset to bundled APK'}
+                    </span>
+                  </button>
+                </div>
               )}
               {appUpdater.isUpdaterEnabled &&
                 !appUpdater.isChecking &&

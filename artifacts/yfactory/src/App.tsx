@@ -39,6 +39,7 @@ import ChatScreen from '@/components/chat-screen';
 import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
 import SplashAnimation from '@/components/SplashAnimation';
 import { AppUpdateBanner } from '@/components/app-update-banner';
+import { notifyOtaAppReady } from '@/lib/platform/appUpdater';
 import { openYFactoryExportSheet } from '@/lib/yfactoryExportBus';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
@@ -1702,6 +1703,12 @@ function App() {
   const [showSplash, setShowSplash] = useState(true);
   const handleSplashComplete = useCallback(() => {
     setShowSplash(false);
+  }, []);
+
+  useEffect(() => {
+    // Confirm the active OTA bundle booted cleanly so the native watchdog
+    // clears pendingBuild and removes stale older bundle directories.
+    void notifyOtaAppReady();
   }, []);
 
   return (
