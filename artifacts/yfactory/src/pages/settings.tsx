@@ -43,6 +43,7 @@ import ConfirmActionDialog, {
 import { UserAvatar } from '@/components/user-avatar';
 import ProviderCenter from '@/components/provider-center';
 import { SkillsSettingsPanel } from '@/components/skills-hub-modal';
+import { LocalMemoryPanel } from '@/components/LocalMemoryPanel';
 import {
   SaveRecoveryKeySheet,
   UnlockVaultSheet,
@@ -1323,6 +1324,8 @@ export default function SettingsPage({
         {/* SUBVIEW: STORAGE & ABOUT */}
         {subview === 'storage-about' && (
           <div className="yf-stg-subview" data-testid="settings-subview-storage-about">
+            <LocalMemoryPanel locale={locale} />
+
             <section
               className="yf-stg-card"
               aria-labelledby="browser-storage-cleaner-title"
