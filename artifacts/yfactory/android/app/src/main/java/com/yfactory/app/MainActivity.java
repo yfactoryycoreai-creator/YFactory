@@ -18,8 +18,10 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Local plugins must be registered before super.onCreate() loads the bridge.
         registerPlugin(NativeMotionPlugin.class);
+        registerPlugin(OtaUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         disableAppPluginBackCallback();
+        OtaUpdaterPlugin.applyStartupBundle(this, getBridge());
         String[] wanted = {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO};
         java.util.ArrayList<String> missing = new java.util.ArrayList<>();
         for (String p : wanted) {

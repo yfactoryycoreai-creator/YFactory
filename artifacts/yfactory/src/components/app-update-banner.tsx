@@ -1,4 +1,4 @@
-import { Download, X } from 'lucide-react';
+import { Download, RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppUpdater } from '@/lib/platform/appUpdater';
 
@@ -8,22 +8,53 @@ export function AppUpdateBanner() {
   const isAr = locale.startsWith('ar');
   const isFr = locale.startsWith('fr');
 
-  const { updateAvailable, latestInfo, dismissUpdate, openUpdateUrl } =
-    useAppUpdater(true);
+  const {
+    updateAvailable,
+    isOtaUpdate,
+    isApplyingOta,
+    otaError,
+    latestInfo,
+    dismissUpdate,
+    openUpdateUrl,
+  } = useAppUpdater(true);
 
   if (!updateAvailable || !latestInfo) return null;
 
-  const title = isAr
-    ? `تحديث جديد متاح (#${latestInfo.buildNumber})`
-    : isFr
-      ? `Mise à jour disponible (#${latestInfo.buildNumber})`
-      : `Update available (#${latestInfo.buildNumber})`;
+  const title = isOtaUpdate
+    ? isAr
+      ? `تحديث فوري متاح (#${latestInfo.buildNumber})`
+      : isFr
+        ? `Mise à jour instantanée (#${latestInfo.buildNumber})`
+        : `Instant update ready (#${latestInfo.buildNumber})`
+    : isAr
+      ? `تحديث نظام جديد (#${latestInfo.buildNumber})`
+      : isFr
+        ? `Mise à jour système (#${latestInfo.buildNumber})`
+        : `Native system update (#${latestInfo.buildNumber})`;
 
-  const subtitle = latestInfo.commitSha
-    ? `v${latestInfo.versionName || `1.0.${latestInfo.buildNumber}`} · ${latestInfo.commitSha}`
-    : `v${latestInfo.versionName || `1.0.${latestInfo.buildNumber}`}`;
+  const subtitle = otaError
+    ? otaError
+    : latestInfo.commitSha
+      ? `${isOtaUpdate ? 'OTA' : 'APK'} · v${latestInfo.versionName || `1.0.${latestInfo.buildNumber}`} · ${latestInfo.commitSha}`
+      : `${isOtaUpdate ? 'OTA' : 'APK'} · v${latestInfo.versionName || `1.0.${latestInfo.buildNumber}`}`;
 
-  const actionLabel = isAr ? 'تحديث الآن' : isFr ? 'Mettre à jour' : 'Update Now';
+  const actionLabel = isApplyingOta
+    ? isAr
+      ? 'جارٍ التطبيق...'
+      : isFr
+        ? 'Application...'
+        : 'Applying...'
+    : isOtaUpdate
+      ? isAr
+        ? 'تطبيق التحديث'
+        : isFr
+          ? 'Appliquer'
+          : 'Apply Update Now'
+      : isAr
+        ? 'تنزيل APK'
+        : isFr
+          ? 'Télécharger APK'
+          : 'Download APK';
   const dismissLabel = isAr ? 'إغلاق' : isFr ? 'Fermer' : 'Dismiss';
 
   return (
@@ -35,8 +66,8 @@ export function AppUpdateBanner() {
       style={{
         position: 'fixed',
         top: 'calc(env(safe-area-inset-top, 0px) + 10px)',
-        left: '12px',
-        right: '12px',
+        insetInlineStart: '12px',
+        insetInlineEnd: '12px',
         zIndex: 90,
         display: 'flex',
         alignItems: 'center',
@@ -55,11 +86,16 @@ export function AppUpdateBanner() {
           {title}
         </div>
         <div
+          dir="ltr"
           style={{
             fontSize: '11px',
-            color: 'rgba(244, 244, 245, 0.68)',
+            color: otaError ? '#fca5a5' : 'rgba(244, 244, 245, 0.68)',
             marginTop: '2px',
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            textAlign: 'start',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
           }}
         >
           {subtitle}
@@ -68,23 +104,30 @@ export function AppUpdateBanner() {
       <button
         type="button"
         onClick={openUpdateUrl}
+        disabled={isApplyingOta}
         data-testid="button-update-now"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
           gap: '6px',
-          padding: '7px 12px',
+          minHeight: '40px',
+          padding: '0 12px',
           borderRadius: '10px',
           border: 'none',
           background: '#ffffff',
           color: '#0a0a0c',
           fontSize: '12px',
           fontWeight: 600,
-          cursor: 'pointer',
+          cursor: isApplyingOta ? 'wait' : 'pointer',
           whiteSpace: 'nowrap',
+          opacity: isApplyingOta ? 0.75 : 1,
         }}
       >
-        <Download size={14} aria-hidden="true" />
+        {isOtaUpdate ? (
+          <RefreshCw size={14} className={isApplyingOta ? 'loading-spinner' : ''} aria-hidden="true" />
+        ) : (
+          <Download size={14} aria-hidden="true" />
+        )}
         <span>{actionLabel}</span>
       </button>
       <button

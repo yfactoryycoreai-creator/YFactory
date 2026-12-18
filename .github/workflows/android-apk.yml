@@ -49,6 +49,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Compute native Android hash
+        id: native_hash
+        run: |
+          NATIVE_HASH="$(find \
+            "$APP_DIR/android/app/src/main/java" \
+            "$APP_DIR/android/app/src/main/res" \
+            "$APP_DIR/android/app/src/main/AndroidManifest.xml" \
+            "$APP_DIR/android/app/build.gradle" \
+            -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum | cut -c1-12)"
+          echo "hash=$NATIVE_HASH" >> "$GITHUB_OUTPUT"
+          echo "Computed nativeHash=$NATIVE_HASH"
+
       - name: Build web bundle and sync Capacitor
         working-directory: ${{ env.APP_DIR }}
         env:
@@ -60,10 +72,17 @@ jobs:
           NEXT_PUBLIC_FIREBASE_APP_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_APP_ID }}
           NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID }}
           VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
+          VITE_APP_NATIVE_HASH: ${{ steps.native_hash.outputs.hash }}
           VITE_ENABLE_GITHUB_UPDATER: "true"
         run: |
           export VITE_APP_COMMIT_SHA="${GITHUB_SHA::7}"
           pnpm run cap:sync
+
+      - name: Package OTA web bundle zip
+        run: |
+          rm -f "$GITHUB_WORKSPACE/web-bundle.zip"
+          (cd "$APP_DIR/dist/public" && zip -r -9 "$GITHUB_WORKSPACE/web-bundle.zip" .)
+          ls -lh "$GITHUB_WORKSPACE/web-bundle.zip"
 
       - name: Decode google-services.json (optional)
         env:
@@ -127,27 +146,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
           SIGNED: ${{ steps.keystore.outputs.signed }}
+          NATIVE_HASH: ${{ steps.native_hash.outputs.hash }}
         run: |
           BUILD_NUMBER="${{ github.run_number }}"
           COMMIT_SHA="${GITHUB_SHA::7}"
           VERSION_NAME="1.0.${BUILD_NUMBER}"
           APK_URL="https://github.com/${{ github.repository }}/releases/download/android-latest/YFactory-latest.apk"
+          WEB_BUNDLE_URL="https://github.com/${{ github.repository }}/releases/download/android-latest/web-bundle.zip"
           PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           jq -n \
             --argjson buildNumber "$BUILD_NUMBER" \
             --arg commitSha "$COMMIT_SHA" \
             --arg versionName "$VERSION_NAME" \
+            --arg nativeHash "$NATIVE_HASH" \
+            --arg webBundleUrl "$WEB_BUNDLE_URL" \
             --arg apkUrl "$APK_URL" \
             --arg publishedAt "$PUBLISHED_AT" \
-            '{buildNumber: $buildNumber, commitSha: $commitSha, versionName: $versionName, apkUrl: $apkUrl, publishedAt: $publishedAt}' \
+            '{buildNumber: $buildNumber, commitSha: $commitSha, versionName: $versionName, nativeHash: $nativeHash, webBundleUrl: $webBundleUrl, apkUrl: $apkUrl, publishedAt: $publishedAt}' \
             > version.json
           NOTES="Automated Android build from commit ${COMMIT_SHA} (run #${BUILD_NUMBER}, $( [ "$SIGNED" = "true" ] && echo signed release || echo debug-signed ))."
           if [ -n "$RELEASE_NOTES" ]; then NOTES="$RELEASE_NOTES"$'\n\n'"$NOTES"; fi
           if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest YFactory-latest.apk version.json --clobber
+            gh release upload android-latest YFactory-latest.apk web-bundle.zip version.json --clobber
             gh release edit android-latest --title "YFactory Android Latest APK" --notes "$NOTES" --target "$GITHUB_SHA" --latest=false
           else
-            gh release create android-latest YFactory-latest.apk version.json \
+            gh release create android-latest YFactory-latest.apk web-bundle.zip version.json \
               --title "YFactory Android Latest APK" \
               --notes "$NOTES" \
               --target "$GITHUB_SHA" \
