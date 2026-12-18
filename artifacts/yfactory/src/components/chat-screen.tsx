@@ -96,6 +96,10 @@ import {
 } from "@/lib/codeVideo";
 import { VideoEditStudioModal } from "@/components/videoEdit";
 import {
+  buildMemoryContextForPrompt,
+  getAutoMemoryEnabled,
+} from "@/lib/memory";
+import {
   buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
   extractCodeVideoSpecsFromMessages,
@@ -3199,13 +3203,33 @@ ${candidate}` : candidate));
       const tok = await getIdToken();
       if (ctrl.signal.aborted) throw new ChatStreamAbortedError();
 
+      let finalReqMsgs = reqMsgs;
+      if (getAutoMemoryEnabled() && lastUserText.trim()) {
+        try {
+          const memCtx = await buildMemoryContextForPrompt(lastUserText, {
+            maxChars: 900,
+          });
+          if (memCtx) {
+            finalReqMsgs =
+              reqMsgs[0]?.role === "system"
+                ? [
+                    { ...reqMsgs[0], content: `${memCtx}\n\n${reqMsgs[0].content}` },
+                    ...reqMsgs.slice(1),
+                  ]
+                : [{ role: "system", content: memCtx }, ...reqMsgs];
+          }
+        } catch {
+          // Never block or fail chat if local memory lookup errors.
+        }
+      }
+
       await streamChatCompletion(
         tok,
         {
           provider: selModel.provider,
           keyId: selModel.id,
           modelName: selModel.modelName,
-          messages: reqMsgs,
+          messages: finalReqMsgs,
           allowCooldownFallback: opts?.allowCooldownFallback,
         },
         {
