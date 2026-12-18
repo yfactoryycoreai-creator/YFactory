@@ -38,6 +38,7 @@ import NotFound from '@/pages/not-found';
 import ChatScreen from '@/components/chat-screen';
 import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
 import SplashAnimation from '@/components/SplashAnimation';
+import { AppUpdateBanner } from '@/components/app-update-banner';
 import { openYFactoryExportSheet } from '@/lib/yfactoryExportBus';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
@@ -1714,6 +1715,7 @@ function App() {
           </AuthProvider>
         </WouterRouter>
         <Toaster />
+        <AppUpdateBanner />
         <YFactoryExportSheetHost />
         {showSplash && <SplashAnimation onComplete={handleSplashComplete} />}
       </TooltipProvider>

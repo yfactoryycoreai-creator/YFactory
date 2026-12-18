@@ -98,6 +98,7 @@ import {
   isRtlLanguage,
 } from '@/lib/languages';
 import type { SkillScope } from '@/lib/skillsStore';
+import { useAppUpdater } from '@/lib/platform/appUpdater';
 import {
   clearImageStudioHistory,
   clearTemporaryMediaCache,
@@ -198,6 +199,7 @@ export default function SettingsPage({
   const currentLang = findLanguageOption(locale);
 
   const [subview, setSubview] = useState<SettingsSubview>(initialSubview);
+  const appUpdater = useAppUpdater(false);
 
   // Storage & key pool
   const [storageUsage, setStorageUsage] = useState<{
@@ -1480,6 +1482,86 @@ export default function SettingsPage({
                   : 'Unified AI studio for Chat, File Creation, Images, Stories, Code, and Students powered by encrypted BYOK keys.'}
               </p>
               <span className="settings-status-pill">YFactory AI · Web Studio</span>
+              <div
+                data-testid="app-build-stamp"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  marginTop: '10px',
+                }}
+              >
+                <span
+                  className="settings-status-pill"
+                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}
+                >
+                  {appUpdater.installedVersionLabel}
+                </span>
+                {appUpdater.isUpdaterEnabled && (
+                  <button
+                    type="button"
+                    className="factory-quiet-button"
+                    onClick={() => void appUpdater.checkForUpdates({ ignoreDismissed: true })}
+                    disabled={appUpdater.isChecking}
+                    data-testid="button-check-updates"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <RefreshCw
+                      size={14}
+                      className={appUpdater.isChecking ? 'loading-spinner' : ''}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {appUpdater.isChecking
+                        ? isAr ? 'جارٍ التحقق...' : isFr ? 'Vérification...' : 'Checking...'
+                        : isAr ? 'التحقق من التحديثات' : isFr ? 'Vérifier les mises à jour' : 'Check for updates'}
+                    </span>
+                  </button>
+                )}
+              </div>
+              {appUpdater.isUpdaterEnabled && appUpdater.updateAvailable && appUpdater.latestInfo && (
+                <button
+                  type="button"
+                  className="factory-quiet-button"
+                  onClick={appUpdater.openUpdateUrl}
+                  data-testid="button-settings-update-now"
+                  style={{
+                    marginTop: '8px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>
+                    {isAr
+                      ? `تحديث الآن (#${appUpdater.latestInfo.buildNumber})`
+                      : isFr
+                        ? `Mettre à jour (#${appUpdater.latestInfo.buildNumber})`
+                        : `Update Now (#${appUpdater.latestInfo.buildNumber})`}
+                  </span>
+                </button>
+              )}
+              {appUpdater.isUpdaterEnabled &&
+                !appUpdater.isChecking &&
+                appUpdater.lastCheckedAt !== null &&
+                !appUpdater.updateAvailable && (
+                  <small style={{ color: 'var(--app-tertiary)', marginTop: '6px', display: 'block' }}>
+                    {appUpdater.latestInfo
+                      ? isAr
+                        ? 'أنت على أحدث إصدار.'
+                        : isFr
+                          ? 'Vous utilisez la dernière version.'
+                          : 'You are on the latest build.'
+                      : isAr
+                        ? 'تعذّر الوصول إلى معلومات التحديث.'
+                        : isFr
+                          ? 'Impossible de vérifier les mises à jour.'
+                          : 'Could not reach update metadata.'}
+                  </small>
+                )}
               {keyPoolStatus && keyPoolStatus.length > 0 && (
                 <small style={{ color: 'var(--app-tertiary)' }}>
                   {isAr
