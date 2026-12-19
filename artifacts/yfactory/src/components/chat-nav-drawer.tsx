@@ -13,6 +13,7 @@ import {
   FolderKanban,
   LayoutGrid,
   MessageSquare,
+  Mic,
   MoreVertical,
   Pin,
   Plus,
@@ -26,7 +27,7 @@ import type { ChatUiStrings } from "@/lib/chatUiStrings";
 import { UserAvatar } from "@/components/user-avatar";
 import "./chat-nav-drawer.css";
 
-export type ChatNavView = "chat" | "projects" | "yapps";
+export type ChatNavView = "chat" | "projects" | "yapps" | "ynotes";
 
 export type ChatNavDrawerProps = {
   open: boolean;
@@ -35,6 +36,7 @@ export type ChatNavDrawerProps = {
   activeView: ChatNavView;
   projectsCount: number;
   miniAppsCount?: number;
+  notesCount?: number;
   conversations: ChatConversationSummary[];
   loadingConvs: boolean;
   activeConvId: string | null;
@@ -47,6 +49,7 @@ export type ChatNavDrawerProps = {
   onSelectConversations: () => void;
   onSelectProjects: () => void;
   onSelectYApps?: () => void;
+  onSelectYNotes?: () => void;
   onSelectConversation: (convId: string) => void;
   onOpenConvMenu: (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => void;
   onNewConversation: () => void;
@@ -126,6 +129,7 @@ export default function ChatNavDrawer({
   activeView,
   projectsCount,
   miniAppsCount = 0,
+  notesCount = 0,
   conversations,
   loadingConvs,
   activeConvId,
@@ -138,6 +142,7 @@ export default function ChatNavDrawer({
   onSelectConversations,
   onSelectProjects,
   onSelectYApps,
+  onSelectYNotes,
   onSelectConversation,
   onOpenConvMenu,
   onNewConversation,
@@ -512,6 +517,26 @@ export default function ChatNavDrawer({
               </span>
               <span className="yf-drawer-nav-badge" data-testid="drawer-yapps-count">
                 {miniAppsCount}
+              </span>
+            </button>
+          )}
+
+          {onSelectYNotes && (
+            <button
+              type="button"
+              className={`yf-drawer-nav-item ${activeView === "ynotes" ? "is-active" : ""}`}
+              onClick={() => {
+                onSelectYNotes();
+                requestClose();
+              }}
+              data-testid="drawer-nav-ynotes"
+            >
+              <Mic size={18} aria-hidden="true" />
+              <span className="yf-drawer-nav-label">
+                {tr("الملاحظات الصوتية (YNotes)", "Notes vocales (YNotes)", "Voice & Notes (YNotes)")}
+              </span>
+              <span className="yf-drawer-nav-badge" data-testid="drawer-ynotes-count">
+                {notesCount}
               </span>
             </button>
           )}
