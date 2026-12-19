@@ -43,6 +43,7 @@ import {
   FileCode2,
   ChevronRight,
   FileText,
+  Globe,
   FolderOpen,
   Lightbulb,
   Terminal,
@@ -120,6 +121,18 @@ import {
   listAllEnabledMcpTools,
   toRemoteMcpConfig,
 } from "@/lib/mcp/remoteMcpClient";
+import {
+  buildYSearchSystemPrompt,
+  executeYSearchTool,
+  formatYSearchFallbackContext,
+  isYSearchTool,
+  loadYSearchPreferences,
+  runMultiSourceSearch,
+  sanitizeExternalUrl,
+  YSEARCH_TOOLS,
+  type YSearchComposerMode,
+  type YSearchResult,
+} from "@/lib/ysearch";
 import {
   buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
@@ -1443,6 +1456,11 @@ export default function ChatScreen({
   }, [openConv]);
 
   const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
+  const [ysearchMode, setYsearchMode] = useState<YSearchComposerMode>(() => {
+    const def = loadYSearchPreferences().defaultMode;
+    return def === "deep" ? "deep" : def === "web" ? "web" : "off";
+  });
+  const [expandedSourcesMsgIds, setExpandedSourcesMsgIds] = useState<Record<string, boolean>>({});
   const [unlockSheetOpen, setUnlockSheetOpen] = useState(false);
   const [saveSheetKey, setSaveSheetKey] = useState<string | null>(null);
   const vaultAccountIdentifier =
@@ -3268,6 +3286,7 @@ ${candidate}` : candidate));
 
       const activeTools: UnifiedToolDefinition[] = [
         ...(autoLearnEnabled ? LOCAL_MEMORY_TOOLS : []),
+        ...(ysearchMode !== "off" ? YSEARCH_TOOLS : []),
         ...mcpBundle.definitions,
       ];
 
@@ -3282,6 +3301,72 @@ ${candidate}` : candidate));
                 ...finalReqMsgs.slice(1),
               ]
             : [{ role: "system", content: memDirective }, ...finalReqMsgs];
+      }
+
+      const collectedYSearchSources: YSearchResult[] = [];
+      if (ysearchMode !== "off") {
+        const modelNoTools = isModelToolsUnsupported(selModel.provider, selModel.modelName);
+        if (modelNoTools) {
+          // Graceful fallback for non-tool models: pre-fetch client-side & inject numbered sources.
+          commitLiveSteps({
+            type: "start",
+            id: "ysearch_prefetch",
+            kind: "search",
+            label:
+              ysearchMode === "deep"
+                ? tr("جارٍ البحث العميق...", "Recherche approfondie…", "Running deep web search…")
+                : tr("جارٍ البحث في الويب...", "Recherche web en cours…", "Searching web sources…"),
+          });
+          try {
+            const prefetched = await runMultiSourceSearch(lastUserText, {
+              mode: ysearchMode === "deep" ? "deep" : "auto",
+              maxResults: 6,
+              signal: ctrl.signal,
+              onStatus: (statusText) => {
+                commitLiveSteps({
+                  type: "update",
+                  id: "ysearch_prefetch",
+                  label: statusText,
+                });
+              },
+            });
+            collectedYSearchSources.push(...prefetched.results);
+            const fallbackCtx = formatYSearchFallbackContext(prefetched);
+            if (fallbackCtx) {
+              finalReqMsgs =
+                finalReqMsgs[0]?.role === "system"
+                  ? [
+                      { ...finalReqMsgs[0], content: `${finalReqMsgs[0].content}\n\n${fallbackCtx}` },
+                      ...finalReqMsgs.slice(1),
+                    ]
+                  : [{ role: "system", content: fallbackCtx }, ...finalReqMsgs];
+            }
+            commitLiveSteps({
+              type: "complete",
+              id: "ysearch_prefetch",
+              label: tr(
+                `YSearch: ${prefetched.results.length} مصادر`,
+                `YSearch : ${prefetched.results.length} sources`,
+                `YSearch: ${prefetched.results.length} sources`,
+              ),
+            });
+          } catch {
+            commitLiveSteps({
+              type: "fail",
+              id: "ysearch_prefetch",
+              label: tr("تعذّر البحث في الويب", "Recherche web indisponible", "Web search unavailable"),
+            });
+          }
+        } else {
+          const ysearchDirective = buildYSearchSystemPrompt(ysearchMode);
+          finalReqMsgs =
+            finalReqMsgs[0]?.role === "system"
+              ? [
+                  { ...finalReqMsgs[0], content: `${finalReqMsgs[0].content}\n\n${ysearchDirective}` },
+                  ...finalReqMsgs.slice(1),
+                ]
+              : [{ role: "system", content: ysearchDirective }, ...finalReqMsgs];
+        }
       }
 
       const MAX_TOOL_ROUNDS = 5;
@@ -3439,6 +3524,65 @@ ${candidate}` : candidate));
               toolCallId: tc.id,
               toolName: tc.name,
               content: result.outputText,
+            });
+            continue;
+          }
+
+          if (isYSearchTool(tc.name)) {
+            const chipId = `${tc.id}_${round}`;
+            const displayTool =
+              tc.name === "ysearch_deep_research"
+                ? tr("بحث عميق", "Recherche approfondie", "Deep Research")
+                : tc.name === "ysearch_read_page"
+                  ? tr("قراءة صفحة", "Lecture de page", "Read Page")
+                  : tr("بحث الويب", "Recherche Web", "Web Search");
+            const chip: ChatToolExecutionChip = {
+              id: chipId,
+              serverName: "YSearch",
+              toolName: displayTool,
+              status: "running",
+            };
+            collectedToolChips.push(chip);
+            syncTurnMetaToUi();
+
+            commitLiveSteps({
+              type: "start",
+              id: `ysearch_${round}`,
+              kind: "search",
+              label:
+                tc.name === "ysearch_read_page"
+                  ? tr("جارٍ قراءة الصفحة...", "Lecture de la page…", "Reading page…")
+                  : tr("جارٍ البحث في الويب...", "Recherche web en cours…", "Searching web sources…"),
+              detail: "YSearch",
+            });
+
+            const { result, sources } = await executeYSearchTool(tc, {
+              signal: ctrl.signal,
+              onStatus: (statusText) => {
+                commitLiveSteps({
+                  type: "update",
+                  id: `ysearch_${round}`,
+                  label: statusText,
+                });
+              },
+            });
+
+            if (sources.length > 0) {
+              collectedYSearchSources.push(...sources);
+            }
+            chip.status = result.isError ? "error" : "done";
+            chip.outputPreview = result.outputText.slice(0, 1200);
+            syncTurnMetaToUi();
+            commitLiveSteps({
+              type: result.isError ? "fail" : "complete",
+              id: `ysearch_${round}`,
+              label: `YSearch · ${displayTool}`,
+            });
+            toolResultMessages.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: result.outputText.slice(0, 9000),
             });
             continue;
           }
@@ -3738,7 +3882,21 @@ ${candidate}` : candidate));
         1000,
         (firstTokenAt ?? Date.now()) - streamStartedAt,
       );
-      const realSources = extractRealSourcesFromText(finalVisibleText);
+      const textSources = extractRealSourcesFromText(finalVisibleText);
+      const seenSourceUrls = new Set<string>();
+      const realSources: StoredChatSource[] = [];
+      for (const s of collectedYSearchSources) {
+        const safeUrl = sanitizeExternalUrl(s.url);
+        if (!safeUrl || seenSourceUrls.has(safeUrl)) continue;
+        seenSourceUrls.add(safeUrl);
+        realSources.push({ title: s.title, url: safeUrl, domain: s.domain });
+      }
+      for (const s of textSources) {
+        const safeUrl = sanitizeExternalUrl(s.url);
+        if (!safeUrl || seenSourceUrls.has(safeUrl)) continue;
+        seenSourceUrls.add(safeUrl);
+        realSources.push({ ...s, url: safeUrl });
+      }
       if (fileCreationCancelled) parsedCmd = null;
       finalMsgs = [
         ...hist,
@@ -6150,11 +6308,130 @@ ${candidate}` : candidate));
                           msg.sources && msg.sources.length > 0
                             ? msg.sources
                             : extractRealSourcesFromText(msg.text);
+                        const isSourcesExpanded = Boolean(expandedSourcesMsgIds[msg.id]);
                         return (
-                          <div
-                            className="chat-assistant-actions"
-                            role="toolbar"
-                          >
+                          <>
+                            {msgSources.length > 0 && (
+                              <div
+                                data-testid="chat-ysearch-sources-strip"
+                                style={{
+                                  marginTop: 6,
+                                  marginBottom: 4,
+                                  maxWidth: "100%",
+                                  minWidth: 0,
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedSourcesMsgIds((prev) => ({
+                                      ...prev,
+                                      [msg.id]: !prev[msg.id],
+                                    }))
+                                  }
+                                  aria-expanded={isSourcesExpanded}
+                                  style={{
+                                    minHeight: 40,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                    padding: "0 12px",
+                                    borderRadius: 999,
+                                    border: "1px solid rgba(255, 255, 255, 0.12)",
+                                    background: "rgba(255, 255, 255, 0.04)",
+                                    color: "inherit",
+                                    fontSize: 12.5,
+                                    fontWeight: 500,
+                                    cursor: "pointer",
+                                    touchAction: "manipulation",
+                                  }}
+                                >
+                                  <Globe size={14} aria-hidden="true" />
+                                  <span>
+                                    {isArChat
+                                      ? `المصادر (${msgSources.length})`
+                                      : `Sources (${msgSources.length})`}
+                                  </span>
+                                  <ChevronDown
+                                    size={14}
+                                    aria-hidden="true"
+                                    style={{
+                                      transform: isSourcesExpanded ? "rotate(180deg)" : undefined,
+                                      transition: "transform 150ms ease",
+                                    }}
+                                  />
+                                </button>
+                                {isSourcesExpanded && (
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      flexWrap: "wrap",
+                                      gap: 8,
+                                      marginTop: 8,
+                                      maxWidth: "100%",
+                                    }}
+                                  >
+                                    {msgSources.map((src, sIdx) => {
+                                      const safeHref = sanitizeExternalUrl(src.url);
+                                      if (!safeHref) return null;
+                                      const domainLabel =
+                                        src.domain ||
+                                        (() => {
+                                          try {
+                                            return new URL(safeHref).hostname.replace(/^www\./i, "");
+                                          } catch {
+                                            return safeHref;
+                                          }
+                                        })();
+                                      return (
+                                        <a
+                                          key={`${safeHref}_${sIdx}`}
+                                          href={safeHref}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title={src.title}
+                                          style={{
+                                            minHeight: 40,
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            gap: 6,
+                                            padding: "4px 10px",
+                                            borderRadius: 10,
+                                            border: "1px solid rgba(255, 255, 255, 0.12)",
+                                            background: "rgba(255, 255, 255, 0.03)",
+                                            color: "inherit",
+                                            fontSize: 12,
+                                            textDecoration: "none",
+                                            maxWidth: "100%",
+                                            minWidth: 0,
+                                          }}
+                                        >
+                                          <span style={{ opacity: 0.65, fontWeight: 600 }}>
+                                            [{sIdx + 1}]
+                                          </span>
+                                          <span
+                                            dir="ltr"
+                                            style={{
+                                              overflow: "hidden",
+                                              textOverflow: "ellipsis",
+                                              whiteSpace: "nowrap",
+                                              maxWidth: 180,
+                                            }}
+                                          >
+                                            {domainLabel}
+                                          </span>
+                                          <ExternalLink size={12} aria-hidden="true" />
+                                        </a>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            <div
+                              className="chat-assistant-actions"
+                              role="toolbar"
+                            >
                             <button
                               type="button"
                               className="chat-msg-action-btn"
@@ -6276,7 +6553,8 @@ ${candidate}` : candidate));
                             >
                               <MoreVertical size={15} />
                             </button>
-                          </div>
+                            </div>
+                          </>
                         );
                       })()}
                     </article>
@@ -6745,6 +7023,79 @@ ${candidate}` : candidate));
                   ))}
                 </div>
               )}
+
+              <div
+                className="chat-ysearch-pill-bar"
+                role="group"
+                aria-label="YSearch"
+                data-testid="ysearch-composer-toggle"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                  paddingInline: 8,
+                  paddingTop: 4,
+                  paddingBottom: 2,
+                }}
+              >
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    borderRadius: 999,
+                    border:
+                      ysearchMode !== "off"
+                        ? "1px solid rgba(212, 175, 55, 0.55)"
+                        : "1px solid rgba(255, 255, 255, 0.12)",
+                    background: "rgba(255, 255, 255, 0.04)",
+                    padding: 2,
+                    gap: 2,
+                  }}
+                >
+                  {(
+                    [
+                      { id: "off", label: isArChat ? "إيقاف" : "Off" },
+                      { id: "web", label: isArChat ? "ويب" : "Web" },
+                      { id: "deep", label: isArChat ? "عميق" : "Deep" },
+                    ] as ReadonlyArray<{ id: YSearchComposerMode; label: string }>
+                  ).map((opt) => {
+                    const active = ysearchMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setYsearchMode(opt.id)}
+                        aria-pressed={active}
+                        data-testid={`button-composer-ysearch-${opt.id}`}
+                        style={{
+                          minHeight: 32,
+                          padding: "0 10px",
+                          borderRadius: 999,
+                          border: 0,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          fontSize: 12,
+                          fontWeight: active ? 600 : 500,
+                          cursor: "pointer",
+                          touchAction: "manipulation",
+                          color: "inherit",
+                          opacity: active ? 1 : 0.72,
+                          background: active
+                            ? opt.id === "off"
+                              ? "rgba(255, 255, 255, 0.12)"
+                              : "rgba(212, 175, 55, 0.22)"
+                            : "transparent",
+                        }}
+                      >
+                        {opt.id === "web" && <Globe size={12} aria-hidden="true" />}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="chat-composer-row">
                 <button
