@@ -1,4 +1,19 @@
 import { sanitizeConversationHistory } from "./chatMessageUtils.ts";
+import {
+  createAnthropicToolCallAccumulator,
+  createOpenAiToolCallAccumulator,
+  extractAnthropicToolCallsFromJson,
+  extractGeminiToolCalls,
+  extractOpenAiToolCallsFromJson,
+  isModelToolsUnsupported,
+  isToolsUnsupportedHttpError,
+  markModelToolsUnsupported,
+  toAnthropicTools,
+  toGeminiTools,
+  toOpenAiTools,
+  type UnifiedToolCall,
+  type UnifiedToolDefinition,
+} from "./ai/toolProtocol.ts";
 
 export type DirectWireFormat = "openai" | "gemini" | "anthropic";
 
@@ -8,9 +23,12 @@ export type DirectImageAttachment = {
 };
 
 export type DirectChatMessage = {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string;
   images?: DirectImageAttachment[];
+  toolCalls?: UnifiedToolCall[];
+  toolCallId?: string;
+  toolName?: string;
 };
 
 export type DirectKeyCandidate = {
@@ -596,12 +614,35 @@ function createLinkedSignal(
 }
 
 export function toOpenAiMessages(messages: DirectChatMessage[]) {
-  const out: Array<{
-    role: DirectChatMessage["role"];
-    content: string | Array<Record<string, unknown>>;
-  }> = [];
+  const out: Array<Record<string, unknown>> = [];
   for (const msg of messages) {
+    if (msg.role === "tool") {
+      if (!msg.toolCallId) continue;
+      out.push({
+        role: "tool",
+        tool_call_id: msg.toolCallId,
+        content: typeof msg.content === "string" ? msg.content : "",
+      });
+      continue;
+    }
+
     const cleanText = typeof msg.content === "string" ? msg.content.trim() : "";
+    if (msg.role === "assistant" && msg.toolCalls && msg.toolCalls.length > 0) {
+      out.push({
+        role: "assistant",
+        content: cleanText || null,
+        tool_calls: msg.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function: {
+            name: tc.name,
+            arguments: tc.argumentsJson || JSON.stringify(tc.parsedArgs ?? {}),
+          },
+        })),
+      });
+      continue;
+    }
+
     const hasImages = Boolean(msg.images && msg.images.length > 0 && msg.role === "user");
     if (!hasImages) {
       if (!cleanText) continue;
@@ -627,10 +668,64 @@ export function toOpenAiMessages(messages: DirectChatMessage[]) {
 
 export function toAnthropicMessages(messages: DirectChatMessage[]) {
   const out: Array<{ role: "user" | "assistant"; content: string | Array<Record<string, unknown>> }> = [];
+
+  const appendToRole = (
+    role: "user" | "assistant",
+    blocks: Array<Record<string, unknown>>,
+    plainText?: string,
+  ) => {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === role) {
+      if (typeof prev.content === "string" && plainText !== undefined) {
+        prev.content = `${prev.content}\n\n${plainText}`;
+      } else {
+        const prevBlocks =
+          typeof prev.content === "string"
+            ? [{ type: "text", text: prev.content }]
+            : prev.content;
+        prev.content = [...prevBlocks, ...blocks];
+      }
+      return;
+    }
+    out.push({
+      role,
+      content: plainText !== undefined ? plainText : blocks,
+    });
+  };
+
   for (const msg of messages) {
     if (msg.role === "system") continue;
+
+    if (msg.role === "tool") {
+      if (!msg.toolCallId) continue;
+      appendToRole("user", [
+        {
+          type: "tool_result",
+          tool_use_id: msg.toolCallId,
+          content: typeof msg.content === "string" ? msg.content : "",
+        },
+      ]);
+      continue;
+    }
+
     const role: "user" | "assistant" = msg.role === "assistant" ? "assistant" : "user";
     const cleanText = typeof msg.content === "string" ? msg.content.trim() : "";
+
+    if (role === "assistant" && msg.toolCalls && msg.toolCalls.length > 0) {
+      const blocks: Array<Record<string, unknown>> = [];
+      if (cleanText) blocks.push({ type: "text", text: cleanText });
+      for (const tc of msg.toolCalls) {
+        blocks.push({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.name,
+          input: tc.parsedArgs ?? {},
+        });
+      }
+      appendToRole("assistant", blocks);
+      continue;
+    }
+
     const hasImages = Boolean(msg.images && msg.images.length > 0 && role === "user");
     const blocks: Array<Record<string, unknown>> = [];
     if (hasImages) {
@@ -655,25 +750,11 @@ export function toAnthropicMessages(messages: DirectChatMessage[]) {
     if (!hasImages && !cleanText) continue;
     if (hasImages && blocks.length === 0) continue;
 
-    const prev = out[out.length - 1];
-    if (prev && prev.role === role) {
-      if (typeof prev.content === "string" && !hasImages) {
-        prev.content = `${prev.content}\n\n${cleanText}`;
-      } else {
-        const prevBlocks =
-          typeof prev.content === "string"
-            ? [{ type: "text", text: prev.content }]
-            : prev.content;
-        const nextBlocks = hasImages ? blocks : [{ type: "text", text: cleanText }];
-        prev.content = [...prevBlocks, ...nextBlocks];
-      }
-      continue;
-    }
-
-    out.push({
+    appendToRole(
       role,
-      content: hasImages ? blocks : cleanText,
-    });
+      hasImages ? blocks : [{ type: "text", text: cleanText }],
+      hasImages ? undefined : cleanText,
+    );
   }
   return out;
 }
@@ -687,8 +768,55 @@ export function toGeminiPayload(messages: DirectChatMessage[]) {
     .trim();
 
   const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
+
+  const appendGeminiTurn = (role: "user" | "model", parts: Array<Record<string, unknown>>) => {
+    if (parts.length === 0) return;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role) {
+      const lastPrevPart = prev.parts[prev.parts.length - 1];
+      if (
+        parts.length === 1 &&
+        typeof parts[0]?.text === "string" &&
+        lastPrevPart &&
+        typeof lastPrevPart.text === "string" &&
+        Object.keys(lastPrevPart).length === 1
+      ) {
+        lastPrevPart.text = `${lastPrevPart.text}\n\n${parts[0].text}`;
+      } else {
+        prev.parts.push(...parts);
+      }
+    } else {
+      contents.push({ role, parts });
+    }
+  };
+
   for (const msg of messages) {
     if (msg.role === "system") continue;
+
+    if (msg.role === "tool") {
+      const fnName = msg.toolName || msg.toolCallId;
+      if (!fnName) continue;
+      let parsedResp: Record<string, unknown>;
+      try {
+        const maybe = JSON.parse(msg.content);
+        parsedResp =
+          maybe && typeof maybe === "object" && !Array.isArray(maybe)
+            ? (maybe as Record<string, unknown>)
+            : { result: msg.content };
+      } catch {
+        parsedResp = { result: msg.content };
+      }
+      appendGeminiTurn("user", [
+        {
+          functionResponse: {
+            name: fnName,
+            response: parsedResp,
+          },
+        },
+      ]);
+      continue;
+    }
+
     const role: "user" | "model" = msg.role === "assistant" ? "model" : "user";
     const cleanText = typeof msg.content === "string" ? msg.content.trim() : "";
     const parts: Array<Record<string, unknown>> = [];
@@ -709,25 +837,17 @@ export function toGeminiPayload(messages: DirectChatMessage[]) {
     if (cleanText) {
       parts.push({ text: cleanText });
     }
-    if (parts.length === 0) continue;
-
-    const prev = contents[contents.length - 1];
-    if (prev && prev.role === role) {
-      const lastPrevPart = prev.parts[prev.parts.length - 1];
-      if (
-        parts.length === 1 &&
-        typeof parts[0]?.text === "string" &&
-        lastPrevPart &&
-        typeof lastPrevPart.text === "string" &&
-        Object.keys(lastPrevPart).length === 1
-      ) {
-        lastPrevPart.text = `${lastPrevPart.text}\n\n${parts[0].text}`;
-      } else {
-        prev.parts.push(...parts);
+    if (role === "model" && msg.toolCalls && msg.toolCalls.length > 0) {
+      for (const tc of msg.toolCalls) {
+        parts.push({
+          functionCall: {
+            name: tc.name,
+            args: tc.parsedArgs ?? {},
+          },
+        });
       }
-    } else {
-      contents.push({ role, parts });
     }
+    appendGeminiTurn(role, parts);
   }
 
   return {
@@ -1008,12 +1128,14 @@ async function executeSingleAttempt(params: {
   apiKey: string;
   model: string;
   messages: DirectChatMessage[];
+  tools?: ReadonlyArray<UnifiedToolDefinition>;
   stream: boolean;
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
   firstByteTimeoutMs?: number;
-}): Promise<string> {
+}): Promise<{ text: string; toolCalls: UnifiedToolCall[] }> {
   const attemptStartedAt = Date.now();
+  const hasTools = Boolean(params.tools && params.tools.length > 0);
   const { controller, cleanup, didTimeout, resetTimeout } = createLinkedSignal(
     params.firstByteTimeoutMs ?? FIRST_BYTE_TIMEOUT_MS,
     params.signal,
@@ -1053,12 +1175,16 @@ async function executeSingleAttempt(params: {
       bodyObj = {
         model: params.model,
         messages: toOpenAiMessages(params.messages),
+        ...(hasTools ? { tools: toOpenAiTools(params.tools!) } : {}),
         ...(params.stream ? { stream: true } : {}),
       };
     } else if (params.wireFormat === "gemini") {
       const action = params.stream ? "streamGenerateContent?alt=sse" : "generateContent";
       url = `${params.baseUrl}/models/${encodeURIComponent(params.model)}:${action}`;
-      bodyObj = toGeminiPayload(params.messages);
+      bodyObj = {
+        ...toGeminiPayload(params.messages),
+        ...(hasTools ? { tools: toGeminiTools(params.tools!) } : {}),
+      };
     } else if (params.wireFormat === "anthropic") {
       const systemText = params.messages
         .filter((m) => m.role === "system")
@@ -1072,6 +1198,7 @@ async function executeSingleAttempt(params: {
         max_tokens: 4096,
         ...(systemText ? { system: systemText } : {}),
         messages: toAnthropicMessages(params.messages),
+        ...(hasTools ? { tools: toAnthropicTools(params.tools!) } : {}),
         ...(params.stream ? { stream: true } : {}),
       };
     } else {
@@ -1079,6 +1206,7 @@ async function executeSingleAttempt(params: {
       bodyObj = {
         model: params.model,
         messages: toOpenAiMessages(params.messages),
+        ...(hasTools ? { tools: toOpenAiTools(params.tools!) } : {}),
         ...(params.stream ? { stream: true } : {}),
       };
     }
@@ -1180,8 +1308,10 @@ async function executeSingleAttempt(params: {
         );
       }
       let text = "";
+      let toolCalls: UnifiedToolCall[] = [];
       if (params.wireFormat === "gemini") {
         text = extractGeminiText(json);
+        toolCalls = extractGeminiToolCalls(json);
       } else if (params.wireFormat === "anthropic") {
         const blocks = Array.isArray(json.content)
           ? (json.content as Array<{ text?: unknown }>)
@@ -1189,8 +1319,10 @@ async function executeSingleAttempt(params: {
         text = blocks
           .map((b) => (typeof b?.text === "string" ? b.text : ""))
           .join("");
+        toolCalls = extractAnthropicToolCallsFromJson(json);
       } else {
         text = extractOpenAiChunkText(json);
+        toolCalls = extractOpenAiToolCallsFromJson(json);
         if (!text && params.providerId === "cloudflare") {
           const cfResult = json.result as { response?: unknown } | undefined;
           if (typeof cfResult?.response === "string") {
@@ -1198,7 +1330,7 @@ async function executeSingleAttempt(params: {
           }
         }
       }
-      if (!text.trim()) {
+      if (!text.trim() && toolCalls.length === 0) {
         throw new DirectTransportError(
           params.providerId,
           "timeout",
@@ -1214,14 +1346,17 @@ async function executeSingleAttempt(params: {
           },
         );
       }
-      params.onDelta?.(text);
-      return text;
+      if (text) params.onDelta?.(text);
+      return { text, toolCalls };
     }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
     let fullText = "";
+    const openAiAcc = createOpenAiToolCallAccumulator();
+    const anthropicAcc = createAnthropicToolCallAccumulator();
+    const geminiCalls: UnifiedToolCall[] = [];
 
     const handleSseLine = (rawLine: string) => {
       const line = rawLine.trim();
@@ -1237,7 +1372,10 @@ async function executeSingleAttempt(params: {
       let delta = "";
       if (params.wireFormat === "gemini") {
         delta = extractGeminiText(parsed);
+        const found = extractGeminiToolCalls(parsed, geminiCalls.length);
+        if (found.length > 0) geminiCalls.push(...found);
       } else if (params.wireFormat === "anthropic") {
+        anthropicAcc.ingestEvent(parsed);
         if (parsed.type === "content_block_delta") {
           const d = parsed.delta as { type?: unknown; text?: unknown } | undefined;
           if (d?.type === "text_delta" && typeof d.text === "string") {
@@ -1245,6 +1383,7 @@ async function executeSingleAttempt(params: {
           }
         }
       } else {
+        openAiAcc.ingestDelta(parsed);
         delta = extractOpenAiChunkText(parsed);
       }
       if (delta) {
@@ -1270,7 +1409,15 @@ async function executeSingleAttempt(params: {
       }
     } catch (err) {
       if (params.signal?.aborted) throw new DirectStreamAbortedError();
-      if (fullText.trim()) return fullText;
+      const partialCalls =
+        params.wireFormat === "gemini"
+          ? geminiCalls
+          : params.wireFormat === "anthropic"
+            ? anthropicAcc.finalize()
+            : openAiAcc.finalize();
+      if (fullText.trim() || partialCalls.length > 0) {
+        return { text: fullText, toolCalls: partialCalls };
+      }
       const elapsedMs = Math.max(1, Date.now() - attemptStartedAt);
       throw new DirectTransportError(
         params.providerId,
@@ -1294,7 +1441,13 @@ async function executeSingleAttempt(params: {
     }
 
     if (params.signal?.aborted) throw new DirectStreamAbortedError();
-    if (!fullText.trim()) {
+    const toolCalls =
+      params.wireFormat === "gemini"
+        ? geminiCalls
+        : params.wireFormat === "anthropic"
+          ? anthropicAcc.finalize()
+          : openAiAcc.finalize();
+    if (!fullText.trim() && toolCalls.length === 0) {
       throw new DirectTransportError(
         params.providerId,
         "timeout",
@@ -1310,7 +1463,7 @@ async function executeSingleAttempt(params: {
         },
       );
     }
-    return fullText;
+    return { text: fullText, toolCalls };
   } finally {
     cleanup();
   }
@@ -1320,6 +1473,7 @@ export async function runDirectChatWithFailover(params: {
   providerId: string;
   model: string;
   messages: DirectChatMessage[];
+  tools?: ReadonlyArray<UnifiedToolDefinition>;
   keys: DirectKeyCandidate[];
   openRouterKeys?: DirectKeyCandidate[];
   stream: boolean;
@@ -1334,8 +1488,10 @@ export async function runDirectChatWithFailover(params: {
   firstByteTimeoutMs?: number;
 }): Promise<{
   reply: string;
+  toolCalls: UnifiedToolCall[];
   keyIdUsed: string;
   usedFallback: "none" | "user_relay" | "openrouter";
+  toolsUnsupported?: boolean;
 }> {
   const overallStartedAt = Date.now();
   const resolved = resolveDirectProviderRoute({
@@ -1349,12 +1505,20 @@ export async function runDirectChatWithFailover(params: {
   const outgoingMessages =
     sanitizedMessages.length > 0 ? sanitizedMessages : params.messages;
 
+  const hasRequestedTools = Boolean(params.tools && params.tools.length > 0);
+  let toolsUnsupported =
+    hasRequestedTools &&
+    isModelToolsUnsupported(resolved.effectiveProviderId, resolved.effectiveModel);
+  let activeTools: ReadonlyArray<UnifiedToolDefinition> | undefined =
+    hasRequestedTools && !toolsUnsupported ? params.tools : undefined;
+
   const retryDelays = params.retryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
   const maxTransientRetries = retryDelays.length;
   const hasMultipleKeys = resolved.keysToUse.length > 1;
   let transientRetriesUsed = 0;
   let totalAttempts = 0;
   let lastError: unknown = null;
+  let retriedWithoutTools = false;
 
   // Track keys that hard-failed (401/403/429) so we don't spin on them during transient retries.
   const excludedKeyIds = new Set<string>();
@@ -1369,13 +1533,17 @@ export async function runDirectChatWithFailover(params: {
     totalAttempts += 1;
 
     let emittedAnyDelta = false;
-    const baseUrl = candidate.customBaseUrl?.trim()
+    const hasCustomBaseUrl = Boolean(candidate.customBaseUrl?.trim());
+    const baseUrl = hasCustomBaseUrl
       ? resolved.effectiveProviderId === "cloudflare"
-        ? normalizeCloudflareBaseUrl(candidate.customBaseUrl)
-        : cleanBaseUrl(candidate.customBaseUrl)
+        ? normalizeCloudflareBaseUrl(candidate.customBaseUrl!)
+        : cleanBaseUrl(candidate.customBaseUrl!)
       : resolved.baseUrl;
 
-    const runAttempt = (useStream: boolean) =>
+    const runAttempt = (
+      useStream: boolean,
+      toolsToSend: ReadonlyArray<UnifiedToolDefinition> | undefined,
+    ) =>
       executeSingleAttempt({
         providerId: resolved.effectiveProviderId,
         wireFormat: resolved.wireFormat,
@@ -1384,6 +1552,7 @@ export async function runDirectChatWithFailover(params: {
         apiKey: candidate.apiKey,
         model: resolved.effectiveModel,
         messages: outgoingMessages,
+        tools: toolsToSend,
         stream: useStream,
         signal: params.signal,
         firstByteTimeoutMs: params.firstByteTimeoutMs,
@@ -1394,15 +1563,43 @@ export async function runDirectChatWithFailover(params: {
       });
 
     try {
-      const reply = await runAttempt(params.stream);
+      const result = await runAttempt(params.stream, activeTools);
       params.onKeySuccess?.(candidate.id);
       return {
-        reply,
+        reply: result.text,
+        toolCalls: result.toolCalls,
         keyIdUsed: candidate.id,
         usedFallback: resolved.usedFallback,
+        ...(toolsUnsupported ? { toolsUnsupported: true } : {}),
       };
     } catch (err) {
       if (err instanceof DirectStreamAbortedError) throw err;
+
+      // Graceful downgrade: if a provider/model rejects native `tools` with 400/422,
+      // cache that capability flag for this session and retry ONCE without `tools`.
+      if (
+        activeTools &&
+        !retriedWithoutTools &&
+        !emittedAnyDelta &&
+        err instanceof DirectTransportError &&
+        isToolsUnsupportedHttpError(
+          err.httpStatus,
+          `${err.message} ${err.diagnostics?.upstreamMessage ?? ""}`,
+          {
+            isThirdPartyEndpoint:
+              hasCustomBaseUrl ||
+              resolved.effectiveProviderId === "custom" ||
+              resolved.effectiveProviderId === "cloudflare",
+          },
+        )
+      ) {
+        retriedWithoutTools = true;
+        toolsUnsupported = true;
+        activeTools = undefined;
+        markModelToolsUnsupported(resolved.effectiveProviderId, resolved.effectiveModel);
+        keyCursor = Math.max(0, keyCursor - 1);
+        continue;
+      }
 
       // If SSE returned empty output / interrupted before any text arrived, retry once non-streaming on the same key.
       if (
@@ -1414,12 +1611,14 @@ export async function runDirectChatWithFailover(params: {
       ) {
         try {
           totalAttempts += 1;
-          const fallbackReply = await runAttempt(false);
+          const fallbackResult = await runAttempt(false, activeTools);
           params.onKeySuccess?.(candidate.id);
           return {
-            reply: fallbackReply,
+            reply: fallbackResult.text,
+            toolCalls: fallbackResult.toolCalls,
             keyIdUsed: candidate.id,
             usedFallback: resolved.usedFallback,
+            ...(toolsUnsupported ? { toolsUnsupported: true } : {}),
           };
         } catch (fallbackErr) {
           if (fallbackErr instanceof DirectStreamAbortedError) throw fallbackErr;
@@ -1503,6 +1702,179 @@ export async function runDirectChatWithFailover(params: {
       attempts: Math.max(1, totalAttempts),
     },
   );
+}
+
+/* ==================== OPENAI /v1/responses FOUNDATION ==================== */
+
+export type OpenAiBackgroundResponseStatus =
+  | "queued"
+  | "in_progress"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "incomplete"
+  | string;
+
+function mapResponseStatusToJobStatus(
+  status: string,
+): "queued" | "processing" | "succeeded" | "failed" {
+  const lower = status.toLowerCase();
+  if (lower === "queued") return "queued";
+  if (lower === "in_progress" || lower === "processing") return "processing";
+  if (lower === "completed" || lower === "succeeded") return "succeeded";
+  return "failed";
+}
+
+function extractOpenAiResponseOutputText(json: Record<string, unknown>): string {
+  if (typeof json.output_text === "string" && json.output_text.trim()) {
+    return json.output_text;
+  }
+  const output = json.output;
+  if (!Array.isArray(output)) return "";
+  const chunks: string[] = [];
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const content = (item as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const text = (part as { text?: unknown }).text;
+      if (typeof text === "string") chunks.push(text);
+    }
+  }
+  return chunks.join("").trim();
+}
+
+/**
+ * Starts an async background request against OpenAI's `/v1/responses` API
+ * (`background: true`) and records it in `memoryDb.remoteJobs` (`jobType: "response"`).
+ * Standard `/v1/chat/completions` remains the default for gateways that do not support `/v1/responses`.
+ */
+export async function createOpenAiBackgroundResponse(params: {
+  apiKey: string;
+  model: string;
+  input: string | Array<Record<string, unknown>>;
+  instructions?: string;
+  previousResponseId?: string;
+  baseUrl?: string;
+  signal?: AbortSignal;
+}): Promise<{
+  responseId: string;
+  status: OpenAiBackgroundResponseStatus;
+  jobId: string | null;
+  raw: Record<string, unknown>;
+}> {
+  const base = cleanBaseUrl(params.baseUrl?.trim() || "https://api.openai.com/v1");
+  const url = `${base}/responses`;
+  const payload: Record<string, unknown> = {
+    model: params.model,
+    input: params.input,
+    background: true,
+    ...(params.instructions?.trim() ? { instructions: params.instructions.trim() } : {}),
+    ...(params.previousResponseId?.trim()
+      ? { previous_response_id: params.previousResponseId.trim() }
+      : {}),
+  };
+
+  const startedAt = Date.now();
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: params.signal,
+  });
+
+  if (!response.ok) {
+    throw await classifyHttpError("openai", params.model, response, Date.now() - startedAt);
+  }
+
+  const raw = (await response.json()) as Record<string, unknown>;
+  const responseId = typeof raw.id === "string" ? raw.id : "";
+  const status = typeof raw.status === "string" ? raw.status : "queued";
+
+  let jobId: string | null = null;
+  if (responseId) {
+    try {
+      const { upsertRemoteJob } = await import("./memory/memoryService.ts");
+      const jobRecord = await upsertRemoteJob({
+        provider: "openai",
+        jobType: "response",
+        externalJobId: responseId,
+        status: mapResponseStatusToJobStatus(status),
+        payloadJson: JSON.stringify({
+          model: params.model,
+          previousResponseId: params.previousResponseId ?? null,
+        }),
+      });
+      jobId = jobRecord.id;
+    } catch {
+      // Never fail the provider call if local IndexedDB job tracking is unavailable.
+    }
+  }
+
+  return { responseId, status, jobId, raw };
+}
+
+/**
+ * Polls an existing OpenAI `/v1/responses/{responseId}` job and syncs its status
+ * back into `memoryDb.remoteJobs` when `jobId` is provided.
+ */
+export async function pollOpenAiResponse(params: {
+  apiKey: string;
+  responseId: string;
+  jobId?: string;
+  baseUrl?: string;
+  signal?: AbortSignal;
+}): Promise<{
+  responseId: string;
+  status: OpenAiBackgroundResponseStatus;
+  outputText: string;
+  raw: Record<string, unknown>;
+}> {
+  const base = cleanBaseUrl(params.baseUrl?.trim() || "https://api.openai.com/v1");
+  const url = `${base}/responses/${encodeURIComponent(params.responseId)}`;
+  const startedAt = Date.now();
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    signal: params.signal,
+  });
+
+  if (!response.ok) {
+    throw await classifyHttpError("openai", "responses", response, Date.now() - startedAt);
+  }
+
+  const raw = (await response.json()) as Record<string, unknown>;
+  const responseId = typeof raw.id === "string" ? raw.id : params.responseId;
+  const status = typeof raw.status === "string" ? raw.status : "unknown";
+  const outputText = extractOpenAiResponseOutputText(raw);
+
+  if (params.jobId) {
+    try {
+      const { updateRemoteJobStatus } = await import("./memory/memoryService.ts");
+      const mapped = mapResponseStatusToJobStatus(status);
+      const errObj = raw.error as { message?: unknown } | undefined;
+      const errMsg =
+        mapped === "failed" && typeof errObj?.message === "string"
+          ? sanitizeDiagnosticSnippet(errObj.message, 240)
+          : undefined;
+      await updateRemoteJobStatus(
+        params.jobId,
+        mapped,
+        mapped === "succeeded" ? JSON.stringify({ outputText }) : undefined,
+        errMsg,
+      );
+    } catch {
+      // Safe no-op if IndexedDB is unavailable.
+    }
+  }
+
+  return { responseId, status, outputText, raw };
 }
 
 export async function fetchLiveModelsDirect(

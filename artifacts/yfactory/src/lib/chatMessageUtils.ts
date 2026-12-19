@@ -1,4 +1,5 @@
 import type { StoredChatProgressStep, StoredChatSource } from './chatApi';
+import type { UnifiedToolCall } from './ai/toolProtocol';
 
 export type ChatProgressStepStatus = StoredChatProgressStep['status'];
 export type ChatProgressStepKind = NonNullable<StoredChatProgressStep['kind']>;
@@ -108,10 +109,17 @@ export function stripStreamingActionBlocks(raw: string): string {
     /```(?:yfactory-file|yfactory-action|yfactory-mcp)\b[\s\S]*?```/gi,
     '',
   );
-  // Hide an incomplete opening fenced action/file block while still streaming
-  const partialIdx = out.search(/```(?:yfactory-file|yfactory-action|yfactory-mcp)\b/i);
-  if (partialIdx >= 0) {
-    out = out.slice(0, partialIdx);
+  // Hide completed internal memory/MCP XML tags
+  out = out.replace(/<yfactory_memory_op\b[^>]*>[\s\S]*?<\/yfactory_memory_op>/gi, '');
+  out = out.replace(/<yfactory_mcp_call\b[^>]*>[\s\S]*?<\/yfactory_mcp_call>/gi, '');
+  // Hide an incomplete opening fenced action/file block or XML tag while still streaming
+  const partialFenceIdx = out.search(/```(?:yfactory-file|yfactory-action|yfactory-mcp)\b/i);
+  if (partialFenceIdx >= 0) {
+    out = out.slice(0, partialFenceIdx);
+  }
+  const partialTagIdx = out.search(/<(?:yfactory_memory_op|yfactory_mcp_call)\b/i);
+  if (partialTagIdx >= 0) {
+    out = out.slice(0, partialTagIdx);
   }
   return out.trim();
 }
@@ -717,33 +725,42 @@ export type SanitizableHistoryImage = {
 };
 
 export type SanitizableHistoryMessage = {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   images?: SanitizableHistoryImage[];
+  toolCalls?: UnifiedToolCall[];
+  toolCallId?: string;
+  toolName?: string;
   progressSteps?: readonly ChatProgressStep[];
   failed?: boolean;
 };
 
 export type SanitizedHistoryMessage = {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   images?: SanitizableHistoryImage[];
+  toolCalls?: UnifiedToolCall[];
+  toolCallId?: string;
+  toolName?: string;
 };
 
 /**
  * Determines whether an assistant turn failed and should be excluded from
  * outgoing provider conversation payloads (while still allowing a successful
- * reply whose cloud-sync `save` step failed).
+ * reply whose cloud-sync `save` step failed, or an assistant turn carrying
+ * native `toolCalls`).
  */
 export function isFailedAssistantTurn(msg: {
   role: string;
   content?: string;
   text?: string;
+  toolCalls?: readonly UnifiedToolCall[];
   progressSteps?: readonly ChatProgressStep[];
   failed?: boolean;
 }): boolean {
   if (msg.role !== 'assistant') return false;
   if (msg.failed === true) return true;
+  if (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) return false;
   const body = (msg.content ?? msg.text ?? '').trim();
   if (!body) return true;
   if (
@@ -757,10 +774,11 @@ export function isFailedAssistantTurn(msg: {
 
 /**
  * Sanitizes outgoing conversation history before sending to any AI provider:
- * 1. Excludes failed or empty assistant turns (e.g. `A step failed`).
+ * 1. Excludes failed or empty assistant turns (unless carrying native `toolCalls`).
  * 2. Excludes empty user turns (unless images are attached).
  * 3. Preserves leading `system` messages and drops orphaned leading `assistant` turns.
- * 4. Merges consecutive same-role turns (`user`+`user` or `assistant`+`assistant`)
+ * 4. Preserves `tool` result messages and assistant `toolCalls` turns without merging.
+ * 5. Merges consecutive plain-text same-role turns (`user`+`user` or `assistant`+`assistant`)
  *    so strict alternating-role providers (Gemini, Anthropic) never reject the payload.
  */
 export function sanitizeConversationHistory(
@@ -775,6 +793,10 @@ export function sanitizeConversationHistory(
       Array.isArray(raw.images) && raw.images.length > 0
         ? raw.images.slice(0, 4)
         : undefined;
+    const toolCalls =
+      Array.isArray(raw.toolCalls) && raw.toolCalls.length > 0
+        ? raw.toolCalls
+        : undefined;
 
     if (raw.role === 'system') {
       if (content) {
@@ -783,16 +805,35 @@ export function sanitizeConversationHistory(
       continue;
     }
 
+    if (raw.role === 'tool') {
+      if (!raw.toolCallId && !raw.toolName) continue;
+      turns.push({
+        role: 'tool',
+        content,
+        ...(raw.toolCallId ? { toolCallId: raw.toolCallId } : {}),
+        ...(raw.toolName ? { toolName: raw.toolName } : {}),
+      });
+      continue;
+    }
+
     if (raw.role === 'assistant') {
       if (isFailedAssistantTurn(raw)) continue;
-      if (!content) continue;
+      if (!content && !toolCalls) continue;
       const prev = turns[turns.length - 1];
       if (!prev) {
         // Drop orphaned leading assistant turns before the first user turn
         continue;
       }
-      if (prev.role === 'assistant') {
-        prev.content = `${prev.content}\n\n${content}`;
+      if (toolCalls) {
+        turns.push({
+          role: 'assistant',
+          content,
+          toolCalls,
+        });
+        continue;
+      }
+      if (prev.role === 'assistant' && !prev.toolCalls) {
+        prev.content = prev.content ? `${prev.content}\n\n${content}` : content;
       } else {
         turns.push({ role: 'assistant', content });
       }

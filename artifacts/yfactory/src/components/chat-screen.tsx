@@ -25,6 +25,7 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
+  Brain,
   Camera,
   Check,
   CheckCircle2,
@@ -96,9 +97,29 @@ import {
 } from "@/lib/codeVideo";
 import { VideoEditStudioModal } from "@/components/videoEdit";
 import {
+  buildAutoMemorySystemPrompt,
   buildMemoryContextForPrompt,
+  deleteMemory,
+  executeLocalMemoryTool,
+  extractAndExecuteFallbackMemoryOps,
+  getAutoLearnMemoryEnabled,
   getAutoMemoryEnabled,
+  isLocalMemoryTool,
+  LOCAL_MEMORY_TOOLS,
+  markCheckpointStatus,
+  restoreMemoryRecord,
+  saveCheckpoint,
+  type MemoryToolEvent,
 } from "@/lib/memory";
+import {
+  isModelToolsUnsupported,
+  type UnifiedToolDefinition,
+} from "@/lib/ai/toolProtocol";
+import {
+  callRemoteMcpTool,
+  listAllEnabledMcpTools,
+  toRemoteMcpConfig,
+} from "@/lib/mcp/remoteMcpClient";
 import {
   buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
@@ -148,6 +169,7 @@ import {
   buildServerCustomHeaders,
   extractMcpCallFromText,
   getServerById,
+  readMcpStore,
   useMcpConnectors,
   type ParsedMcpCallRequest,
 } from "@/lib/mcpStore";
@@ -210,6 +232,7 @@ import {
   loadChatModelsWithVault,
   searchChatConversationsApi,
   streamChatCompletion,
+  streamChatCompletionDetailed,
   updateChatConversation,
   type ChatConversationSearchResult,
   type ChatConversationSummary,
@@ -320,6 +343,14 @@ type ChatScreenProps = {
   onOpenConnectors?: () => void;
 };
 
+type ChatToolExecutionChip = {
+  id: string;
+  serverName: string;
+  toolName: string;
+  status: "running" | "done" | "error";
+  outputPreview?: string;
+};
+
 type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -337,6 +368,8 @@ type ChatMessage = {
   progressSteps?: ChatProgressStep[];
   thinkingDurationMs?: number;
   agentAction?: ChatAgentCardState;
+  memoryEvents?: MemoryToolEvent[];
+  toolExecutions?: ChatToolExecutionChip[];
   createdAt: number;
 };
 
@@ -1193,6 +1226,8 @@ export default function ChatScreen({
   const { connectedCount: connectedDevCount } = useMcpConnectors();
   const [pendingChatMcp, setPendingChatMcp] = useState<ParsedMcpCallRequest | null>(null);
   const [chatMcpBusy, setChatMcpBusy] = useState(false);
+  const [expandedMemoryPillIds, setExpandedMemoryPillIds] = useState<Record<string, boolean>>({});
+  const [expandedToolChipIds, setExpandedToolChipIds] = useState<Record<string, boolean>>({});
   const photoRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const threadRef = useRef<HTMLElement>(null);
@@ -3199,111 +3234,305 @@ ${candidate}` : candidate));
     });
     pacerRef.current = pacer;
 
+    let agentCheckpointId: string | null = null;
     try {
       const tok = await getIdToken();
       if (ctrl.signal.aborted) throw new ChatStreamAbortedError();
 
-      let finalReqMsgs = reqMsgs;
-      if (getAutoMemoryEnabled() && lastUserText.trim()) {
+      let finalReqMsgs: ChatMessageInput[] = reqMsgs;
+      const autoInjectEnabled = getAutoMemoryEnabled();
+      const autoLearnEnabled = getAutoLearnMemoryEnabled();
+
+      if (autoInjectEnabled) {
         try {
           const memCtx = await buildMemoryContextForPrompt(lastUserText, {
             maxChars: 900,
           });
           if (memCtx) {
             finalReqMsgs =
-              reqMsgs[0]?.role === "system"
+              finalReqMsgs[0]?.role === "system"
                 ? [
-                    { ...reqMsgs[0], content: `${memCtx}\n\n${reqMsgs[0].content}` },
-                    ...reqMsgs.slice(1),
+                    { ...finalReqMsgs[0], content: `${memCtx}\n\n${finalReqMsgs[0].content}` },
+                    ...finalReqMsgs.slice(1),
                   ]
-                : [{ role: "system", content: memCtx }, ...reqMsgs];
+                : [{ role: "system", content: memCtx }, ...finalReqMsgs];
           }
         } catch {
           // Never block or fail chat if local memory lookup errors.
         }
       }
 
-      await streamChatCompletion(
-        tok,
-        {
-          provider: selModel.provider,
-          keyId: selModel.id,
-          modelName: selModel.modelName,
-          messages: finalReqMsgs,
-          allowCooldownFallback: opts?.allowCooldownFallback,
-        },
-        {
-          signal: ctrl.signal,
-          onRetry: ({ attempt, maxRetries, status }) => {
-            if (ctrl.signal.aborted || !isStillActiveSession()) return;
-            const retryLabel = tr(
-              `المزوّد مشغول، جارٍ إعادة المحاولة (${attempt}/${maxRetries})...`,
-              `Fournisseur occupé, nouvelle tentative (${attempt}/${maxRetries})...`,
-              `Provider busy, retrying (${attempt}/${maxRetries})...`,
-            );
-            const retryDetail = status
-              ? tr(
-                  `${modelDetailBase} · HTTP ${status} · إعادة المحاولة ${attempt}/${maxRetries}`,
-                  `${modelDetailBase} · HTTP ${status} · Tentative ${attempt}/${maxRetries}`,
-                  `${modelDetailBase} · HTTP ${status} · Retry ${attempt}/${maxRetries}`,
-                )
-              : tr(
-                  `${modelDetailBase} · إعادة المحاولة ${attempt}/${maxRetries}`,
-                  `${modelDetailBase} · Tentative ${attempt}/${maxRetries}`,
-                  `${modelDetailBase} · Retry ${attempt}/${maxRetries}`,
-                );
-            commitLiveSteps({
-              type: "update",
-              id: "stream",
-              label: retryLabel,
-              detail: retryDetail,
-            });
-          },
-          onDelta: (chunk) => {
-            if (ctrl.signal.aborted || pacer.isStopped()) return;
-            acc += chunk;
-            const visibleSnap = stripStreamingActionBlocks(acc);
+      const mcpBundle = effectiveAtSend.canConnectors
+        ? listAllEnabledMcpTools(readMcpStore().servers)
+        : { definitions: [] as UnifiedToolDefinition[], routeMap: new Map() };
 
-            if (!hasReceivedDelta) {
-              hasReceivedDelta = true;
-              firstTokenAt = Date.now();
-              liveSteps = applyLiveStepEvent(liveSteps, {
+      const activeTools: UnifiedToolDefinition[] = [
+        ...(autoLearnEnabled ? LOCAL_MEMORY_TOOLS : []),
+        ...mcpBundle.definitions,
+      ];
+
+      if (autoLearnEnabled) {
+        const memDirective = buildAutoMemorySystemPrompt(
+          isModelToolsUnsupported(selModel.provider, selModel.modelName),
+        );
+        finalReqMsgs =
+          finalReqMsgs[0]?.role === "system"
+            ? [
+                { ...finalReqMsgs[0], content: `${finalReqMsgs[0].content}\n\n${memDirective}` },
+                ...finalReqMsgs.slice(1),
+              ]
+            : [{ role: "system", content: memDirective }, ...finalReqMsgs];
+      }
+
+      const MAX_TOOL_ROUNDS = 5;
+      const collectedMemoryEvents: MemoryToolEvent[] = [];
+      const collectedToolChips: ChatToolExecutionChip[] = [];
+      let loopMessages: ChatMessageInput[] = finalReqMsgs;
+      let round = 0;
+
+      const syncTurnMetaToUi = () => {
+        if (!isStillActiveSession()) return;
+        const memSnap = collectedMemoryEvents.slice();
+        const chipSnap = collectedToolChips.slice();
+        setMessages((cur) =>
+          cur.map((m) =>
+            m.id === aid
+              ? {
+                  ...m,
+                  ...(memSnap.length > 0 ? { memoryEvents: memSnap } : {}),
+                  ...(chipSnap.length > 0 ? { toolExecutions: chipSnap } : {}),
+                }
+              : m,
+          ),
+        );
+      };
+
+      while (round < MAX_TOOL_ROUNDS) {
+        if (ctrl.signal.aborted) throw new ChatStreamAbortedError();
+
+        const roundResult = await streamChatCompletionDetailed(
+          tok,
+          {
+            provider: selModel.provider,
+            keyId: selModel.id,
+            modelName: selModel.modelName,
+            messages: loopMessages,
+            ...(activeTools.length > 0 ? { tools: activeTools } : {}),
+            allowCooldownFallback: opts?.allowCooldownFallback,
+          },
+          {
+            signal: ctrl.signal,
+            onRetry: ({ attempt, maxRetries, status }) => {
+              if (ctrl.signal.aborted || !isStillActiveSession()) return;
+              const retryLabel = tr(
+                `المزوّد مشغول، جارٍ إعادة المحاولة (${attempt}/${maxRetries})...`,
+                `Fournisseur occupé, nouvelle tentative (${attempt}/${maxRetries})...`,
+                `Provider busy, retrying (${attempt}/${maxRetries})...`,
+              );
+              const retryDetail = status
+                ? tr(
+                    `${modelDetailBase} · HTTP ${status} · إعادة المحاولة ${attempt}/${maxRetries}`,
+                    `${modelDetailBase} · HTTP ${status} · Tentative ${attempt}/${maxRetries}`,
+                    `${modelDetailBase} · HTTP ${status} · Retry ${attempt}/${maxRetries}`,
+                  )
+                : tr(
+                    `${modelDetailBase} · إعادة المحاولة ${attempt}/${maxRetries}`,
+                    `${modelDetailBase} · Tentative ${attempt}/${maxRetries}`,
+                    `${modelDetailBase} · Retry ${attempt}/${maxRetries}`,
+                  );
+              commitLiveSteps({
                 type: "update",
                 id: "stream",
-                label: tr("توليد الرد", "Génération de la réponse", "Generating response"),
-                detail: tr(
-                  `${modelDetailBase} · استقبال البث المباشر`,
-                  `${modelDetailBase} · Diffusion en direct`,
-                  `${modelDetailBase} · Streaming response`,
-                ),
+                label: retryLabel,
+                detail: retryDetail,
               });
-            }
+            },
+            onDelta: (chunk) => {
+              if (ctrl.signal.aborted || pacer.isStopped()) return;
+              acc += chunk;
+              const visibleSnap = stripStreamingActionBlocks(acc);
 
-            if (!sawFileBlock && /```yfactory-file\b/i.test(acc)) {
-              sawFileBlock = true;
-              liveSteps = applyLiveStepEvent(liveSteps, {
-                type: "complete",
-                id: "stream",
-                label: tr("تم توليد الرد", "Réponse générée", "Generated response"),
-                detail: modelDetailBase,
-              });
-              liveSteps = applyLiveStepEvent(liveSteps, {
-                type: "start",
-                id: "create_files",
-                kind: "build",
-                label: tr("تجهيز محتوى الملف", "Préparation du fichier", "Preparing file content"),
-                detail: tr(
-                  "جارٍ استقبال بيانات الملف من البث المباشر",
-                  "Réception des données du fichier depuis le flux",
-                  "Receiving file payload from stream",
-                ),
-              });
-            }
+              if (!hasReceivedDelta) {
+                hasReceivedDelta = true;
+                firstTokenAt = Date.now();
+                liveSteps = applyLiveStepEvent(liveSteps, {
+                  type: "update",
+                  id: "stream",
+                  label: tr("توليد الرد", "Génération de la réponse", "Generating response"),
+                  detail: tr(
+                    `${modelDetailBase} · استقبال البث المباشر`,
+                    `${modelDetailBase} · Diffusion en direct`,
+                    `${modelDetailBase} · Streaming response`,
+                  ),
+                });
+              }
 
-            pacer.setTarget(visibleSnap);
+              if (!sawFileBlock && /```yfactory-file\b/i.test(acc)) {
+                sawFileBlock = true;
+                liveSteps = applyLiveStepEvent(liveSteps, {
+                  type: "complete",
+                  id: "stream",
+                  label: tr("تم توليد الرد", "Réponse générée", "Generated response"),
+                  detail: modelDetailBase,
+                });
+                liveSteps = applyLiveStepEvent(liveSteps, {
+                  type: "start",
+                  id: "create_files",
+                  kind: "build",
+                  label: tr("تجهيز محتوى الملف", "Préparation du fichier", "Preparing file content"),
+                  detail: tr(
+                    "جارٍ استقبال بيانات الملف من البث المباشر",
+                    "Réception des données du fichier depuis le flux",
+                    "Receiving file payload from stream",
+                  ),
+                });
+              }
+
+              pacer.setTarget(visibleSnap);
+            },
           },
-        },
-      );
+        );
+
+        const toolCalls = roundResult.toolCalls ?? [];
+        if (toolCalls.length === 0 || round >= MAX_TOOL_ROUNDS - 1) {
+          break;
+        }
+
+        round += 1;
+
+        // Persist lightweight checkpoint progress on multi-round agent tool turns.
+        try {
+          const chk = await saveCheckpoint({
+            id: agentCheckpointId ?? undefined,
+            threadId: activeIdRef.current ?? "ephemeral",
+            taskType: "agent",
+            status: "running",
+            stepIndex: round,
+            summary: toolCalls.map((tc) => tc.name).join(", "),
+            stateJson: JSON.stringify({
+              round,
+              toolNames: toolCalls.map((tc) => tc.name),
+            }),
+          });
+          agentCheckpointId = chk.id;
+        } catch {
+          // Non-fatal if IndexedDB checkpoints are unavailable.
+        }
+
+        const toolResultMessages: ChatMessageInput[] = [];
+        for (const tc of toolCalls) {
+          if (ctrl.signal.aborted) {
+            if (agentCheckpointId) {
+              void markCheckpointStatus(agentCheckpointId, "failed").catch(() => {});
+            }
+            throw new ChatStreamAbortedError();
+          }
+
+          if (isLocalMemoryTool(tc.name)) {
+            const { result, event } = await executeLocalMemoryTool(tc);
+            if (event) {
+              collectedMemoryEvents.push(event);
+              syncTurnMetaToUi();
+            }
+            toolResultMessages.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: result.outputText,
+            });
+            continue;
+          }
+
+          const route = mcpBundle.routeMap.get(tc.name);
+          const chipId = `${tc.id}_${round}`;
+          const displayTool = route?.originalToolName ?? tc.name;
+          const displayServer = route?.server.name ?? "MCP";
+          const chip: ChatToolExecutionChip = {
+            id: chipId,
+            serverName: displayServer,
+            toolName: displayTool,
+            status: "running",
+          };
+          collectedToolChips.push(chip);
+          syncTurnMetaToUi();
+
+          commitLiveSteps({
+            type: "start",
+            id: `tool_${round}`,
+            kind: "tool",
+            label: tr(
+              `تشغيل ${displayTool}...`,
+              `Exécution de ${displayTool}...`,
+              `Running ${displayTool}...`,
+            ),
+            detail: displayServer,
+          });
+
+          try {
+            if (!route) {
+              throw new Error(`Tool "${tc.name}" is not available or disabled.`);
+            }
+            const res = await callRemoteMcpTool(
+              toRemoteMcpConfig(route.server),
+              route.originalToolName,
+              tc.parsedArgs,
+              ctrl.signal,
+            );
+            const clipped = res.contentText.slice(0, 4500);
+            chip.status = res.isError ? "error" : "done";
+            chip.outputPreview = clipped.slice(0, 1200);
+            syncTurnMetaToUi();
+            commitLiveSteps({
+              type: res.isError ? "fail" : "complete",
+              id: `tool_${round}`,
+              label: `${displayServer} · ${displayTool}`,
+            });
+            toolResultMessages.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: clipped || (res.isError ? "Tool returned an error." : "OK"),
+            });
+          } catch (toolErr) {
+            if (ctrl.signal.aborted) {
+              if (agentCheckpointId) {
+                void markCheckpointStatus(agentCheckpointId, "failed").catch(() => {});
+              }
+              throw new ChatStreamAbortedError();
+            }
+            const errMsg =
+              toolErr instanceof Error ? toolErr.message : "MCP tool call failed.";
+            chip.status = "error";
+            chip.outputPreview = errMsg;
+            syncTurnMetaToUi();
+            commitLiveSteps({
+              type: "fail",
+              id: `tool_${round}`,
+              detail: errMsg,
+            });
+            toolResultMessages.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: JSON.stringify({ isError: true, error: errMsg }),
+            });
+          }
+        }
+
+        loopMessages = [
+          ...loopMessages,
+          {
+            role: "assistant",
+            content: roundResult.reply || "",
+            toolCalls,
+          },
+          ...toolResultMessages,
+        ];
+      }
+
+      if (agentCheckpointId) {
+        void markCheckpointStatus(agentCheckpointId, "completed").catch(() => {});
+      }
 
       // Smoothly drain any remaining buffered words (including single-shot
       // non-streaming provider responses) before finalizing.
@@ -3319,7 +3548,23 @@ ${candidate}` : candidate));
         detail: modelDetailBase,
       });
 
-      const mcpParsed = extractMcpCallFromText(acc);
+      let postMemoryText = acc;
+      if (autoLearnEnabled && /<yfactory_memory_op\b/i.test(acc)) {
+        try {
+          const fallbackRes = await extractAndExecuteFallbackMemoryOps(acc);
+          postMemoryText = fallbackRes.cleanText;
+          if (fallbackRes.events.length > 0) {
+            collectedMemoryEvents.push(...fallbackRes.events);
+          }
+        } catch {
+          postMemoryText = acc.replace(
+            /<yfactory_memory_op\b[^>]*>[\s\S]*?<\/yfactory_memory_op>/gi,
+            "",
+          ).trim();
+        }
+      }
+
+      const mcpParsed = extractMcpCallFromText(postMemoryText);
       if (
         mcpParsed.call &&
         effectiveAtSend.canConnectors &&
@@ -3504,6 +3749,12 @@ ${candidate}` : candidate));
           modelName: modelLabel,
           ...(realSources.length > 0 ? { sources: realSources } : {}),
           ...(builtFileRefs.length > 0 ? { generatedFiles: builtFileRefs } : {}),
+          ...(collectedMemoryEvents.length > 0
+            ? { memoryEvents: collectedMemoryEvents }
+            : {}),
+          ...(collectedToolChips.length > 0
+            ? { toolExecutions: collectedToolChips }
+            : {}),
           progressSteps: liveSteps,
           thinkingDurationMs,
           ...(fileCreationCancelled ? { stopped: true } : {}),
@@ -3517,6 +3768,9 @@ ${candidate}` : candidate));
       hasAssistantInFinal = true;
       if (isStillActiveSession()) setMessages(finalMsgs);
     } catch (err) {
+      if (agentCheckpointId) {
+        void markCheckpointStatus(agentCheckpointId, "failed").catch(() => {});
+      }
       const aborted =
         err instanceof ChatStreamAbortedError ||
         ctrl.signal.aborted ||
@@ -3681,7 +3935,7 @@ ${candidate}` : candidate));
   const readyAttachments = attachments.filter((a) => a.status === "ready");
 
   const handleApproveChatMcp = async () => {
-    if (!pendingChatMcp || !getIdToken || chatMcpBusy) return;
+    if (!pendingChatMcp || chatMcpBusy) return;
     if (!effectivePermissions.canConnectors) {
       setPendingChatMcp(null);
       return;
@@ -3694,8 +3948,7 @@ ${candidate}` : candidate));
     }
     setChatMcpBusy(true);
     try {
-      const tok = await getIdToken();
-      const res = await callMcpServerToolApi(tok, {
+      const res = await callMcpServerToolApi(undefined, {
         url: srv.url,
         authToken: srv.authToken || undefined,
         customHeaders: buildServerCustomHeaders(srv),
@@ -3720,6 +3973,43 @@ ${candidate}` : candidate));
   const handleRejectChatMcp = () => {
     setPendingChatMcp(null);
     showToast(locale.startsWith("ar") ? "تم رفض تنفيذ الأداة." : "MCP tool rejected.");
+  };
+
+  const handleUndoMemoryEvent = async (messageId: string, event: MemoryToolEvent) => {
+    if (event.undone) return;
+    const lowerLoc = locale.toLowerCase();
+    const isArLoc = lowerLoc.startsWith("ar");
+    const isFrLoc = lowerLoc.startsWith("fr");
+    const trLocal = (ar: string, fr: string, en: string) =>
+      isArLoc ? ar : isFrLoc ? fr : en;
+    try {
+      if (event.op === "created") {
+        await deleteMemory(event.recordId);
+      } else if (event.op === "updated" && event.previousRecord) {
+        await restoreMemoryRecord(event.previousRecord);
+      } else if (event.op === "deleted" && event.deletedRecord) {
+        await restoreMemoryRecord(event.deletedRecord);
+      }
+      setMessages((cur) =>
+        cur.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                memoryEvents: (m.memoryEvents ?? []).map((ev) =>
+                  ev.id === event.id ? { ...ev, undone: true } : ev,
+                ),
+              }
+            : m,
+        ),
+      );
+      showToast(
+        trLocal("تم التراجع عن تعديل الذاكرة.", "Modification de mémoire annulée.", "Memory change undone."),
+      );
+    } catch {
+      showToast(
+        trLocal("تعذّر التراجع عن تعديل الذاكرة.", "Impossible d’annuler.", "Could not undo memory change."),
+      );
+    }
   };
 
   const removePastedCard = (id: string) => {
@@ -5409,8 +5699,141 @@ ${candidate}` : candidate));
 
                         {(msg.text.trim().length > 0 ||
                           (msg.generatedFiles && msg.generatedFiles.length > 0) ||
+                          (msg.toolExecutions && msg.toolExecutions.length > 0) ||
+                          (msg.memoryEvents && msg.memoryEvents.length > 0) ||
                           Boolean(msg.agentAction)) && (
                           <>
+                            {msg.toolExecutions && msg.toolExecutions.length > 0 && (
+                              <div
+                                data-testid="chat-mcp-tool-chips"
+                                style={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 6,
+                                  marginBottom: 8,
+                                  maxWidth: "100%",
+                                  minWidth: 0,
+                                }}
+                              >
+                                {msg.toolExecutions.map((chip) => {
+                                  const isExpanded = Boolean(expandedToolChipIds[chip.id]);
+                                  const isRunning = chip.status === "running";
+                                  const isErr = chip.status === "error";
+                                  return (
+                                    <div
+                                      key={chip.id}
+                                      style={{
+                                        borderRadius: 10,
+                                        border: isErr
+                                          ? "1px solid rgba(239, 68, 68, 0.35)"
+                                          : "1px solid rgba(255, 255, 255, 0.1)",
+                                        background: "rgba(255, 255, 255, 0.03)",
+                                        maxWidth: "100%",
+                                        minWidth: 0,
+                                        overflow: "hidden",
+                                      }}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (!chip.outputPreview) return;
+                                          setExpandedToolChipIds((prev) => ({
+                                            ...prev,
+                                            [chip.id]: !prev[chip.id],
+                                          }));
+                                        }}
+                                        aria-expanded={chip.outputPreview ? isExpanded : undefined}
+                                        style={{
+                                          width: "100%",
+                                          minHeight: 40,
+                                          display: "flex",
+                                          alignItems: "center",
+                                          gap: 8,
+                                          padding: "6px 10px",
+                                          background: "transparent",
+                                          border: 0,
+                                          color: "inherit",
+                                          fontSize: 12.5,
+                                          textAlign: "start",
+                                          cursor: chip.outputPreview ? "pointer" : "default",
+                                          touchAction: "manipulation",
+                                        }}
+                                      >
+                                        {isRunning ? (
+                                          <LoaderCircle
+                                            size={14}
+                                            className="loading-spinner"
+                                            aria-hidden="true"
+                                            style={{ flexShrink: 0 }}
+                                          />
+                                        ) : isErr ? (
+                                          <AlertCircle
+                                            size={14}
+                                            aria-hidden="true"
+                                            style={{ flexShrink: 0, color: "#f87171" }}
+                                          />
+                                        ) : (
+                                          <Wrench
+                                            size={14}
+                                            aria-hidden="true"
+                                            style={{ flexShrink: 0, opacity: 0.8 }}
+                                          />
+                                        )}
+                                        <span
+                                          style={{
+                                            minWidth: 0,
+                                            flex: 1,
+                                            overflow: "hidden",
+                                            textOverflow: "ellipsis",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          {isRunning
+                                            ? locale.toLowerCase().startsWith("ar")
+                                              ? `تشغيل ${chip.toolName}...`
+                                              : locale.toLowerCase().startsWith("fr")
+                                                ? `Exécution de ${chip.toolName}...`
+                                                : `Running ${chip.toolName}...`
+                                            : `${chip.serverName} · ${chip.toolName}`}
+                                        </span>
+                                        {chip.outputPreview && (
+                                          <ChevronDown
+                                            size={14}
+                                            aria-hidden="true"
+                                            style={{
+                                              flexShrink: 0,
+                                              opacity: 0.65,
+                                              transform: isExpanded ? "rotate(180deg)" : undefined,
+                                              transition: "transform 150ms ease",
+                                            }}
+                                          />
+                                        )}
+                                      </button>
+                                      {isExpanded && chip.outputPreview && (
+                                        <pre
+                                          dir="ltr"
+                                          style={{
+                                            margin: 0,
+                                            padding: "8px 10px",
+                                            borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+                                            fontSize: 11.5,
+                                            lineHeight: 1.45,
+                                            overflowX: "auto",
+                                            maxWidth: "100%",
+                                            maxHeight: 200,
+                                            whiteSpace: "pre-wrap",
+                                            wordBreak: "break-word",
+                                            opacity: 0.85,
+                                          }}
+                                        >
+                                          {chip.outputPreview}
+                                        </pre>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                             {msg.text.trim().length > 0 && (
                               <ChatMarkdown
                                 content={msg.text}
@@ -5425,6 +5848,156 @@ ${candidate}` : candidate));
                                 onSendCodeVideoToEdit={handleSendCodeVideoToEdit}
                                 onOpenVideoEditPlan={handleOpenVideoEditPlan}
                               />
+                            )}
+                            {msg.memoryEvents && msg.memoryEvents.length > 0 && (
+                              <div
+                                data-testid="chat-memory-updated-pills"
+                                style={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 6,
+                                  marginTop: 8,
+                                  maxWidth: "100%",
+                                  minWidth: 0,
+                                }}
+                              >
+                                {msg.memoryEvents.map((ev) => {
+                                  const isExpanded = Boolean(expandedMemoryPillIds[ev.id]);
+                                  const lowerLoc = locale.toLowerCase();
+                                  const isArLoc = lowerLoc.startsWith("ar");
+                                  const isFrLoc = lowerLoc.startsWith("fr");
+                                  const label = ev.undone
+                                    ? isArLoc
+                                      ? "تم التراجع عن الذاكرة"
+                                      : isFrLoc
+                                        ? "Modification annulée"
+                                        : "Memory change undone"
+                                    : ev.op === "deleted"
+                                      ? isArLoc
+                                        ? `تمت إزالة ذاكرة · ${ev.title}`
+                                        : isFrLoc
+                                          ? `Mémoire supprimée · ${ev.title}`
+                                          : `Memory removed · ${ev.title}`
+                                      : isArLoc
+                                        ? `تم تحديث الذاكرة · ${ev.title}`
+                                        : isFrLoc
+                                          ? `Mémoire mise à jour · ${ev.title}`
+                                          : `Memory updated · ${ev.title}`;
+                                  const undoLbl = isArLoc
+                                    ? "تراجع"
+                                    : isFrLoc
+                                      ? "Annuler"
+                                      : "Undo";
+                                  return (
+                                    <div
+                                      key={ev.id}
+                                      data-testid="memory-updated-pill"
+                                      style={{
+                                        borderRadius: 10,
+                                        border: "1px solid rgba(255, 255, 255, 0.1)",
+                                        background: "rgba(255, 255, 255, 0.03)",
+                                        maxWidth: "100%",
+                                        minWidth: 0,
+                                        overflow: "hidden",
+                                      }}
+                                    >
+                                      <div
+                                        style={{
+                                          display: "flex",
+                                          flexWrap: "wrap",
+                                          alignItems: "center",
+                                          gap: 6,
+                                          paddingInline: 8,
+                                          paddingBlock: 2,
+                                        }}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedMemoryPillIds((prev) => ({
+                                              ...prev,
+                                              [ev.id]: !prev[ev.id],
+                                            }))
+                                          }
+                                          aria-expanded={isExpanded}
+                                          style={{
+                                            minHeight: 40,
+                                            flex: "1 1 160px",
+                                            minWidth: 0,
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            gap: 6,
+                                            padding: "4px 2px",
+                                            background: "transparent",
+                                            border: 0,
+                                            color: ev.undone ? "var(--app-tertiary)" : "inherit",
+                                            fontSize: 12.5,
+                                            textAlign: "start",
+                                            cursor: "pointer",
+                                            touchAction: "manipulation",
+                                          }}
+                                        >
+                                          <Brain
+                                            size={14}
+                                            aria-hidden="true"
+                                            style={{
+                                              flexShrink: 0,
+                                              opacity: ev.undone ? 0.5 : 0.85,
+                                            }}
+                                          />
+                                          <span
+                                            style={{
+                                              minWidth: 0,
+                                              overflow: "hidden",
+                                              textOverflow: "ellipsis",
+                                              whiteSpace: "nowrap",
+                                              textDecoration: ev.undone ? "line-through" : undefined,
+                                            }}
+                                          >
+                                            {label}
+                                          </span>
+                                        </button>
+                                        {!ev.undone && (
+                                          <button
+                                            type="button"
+                                            data-testid="button-undo-memory-event"
+                                            onClick={() => void handleUndoMemoryEvent(msg.id, ev)}
+                                            style={{
+                                              minHeight: 40,
+                                              paddingInline: 10,
+                                              borderRadius: 8,
+                                              border: "1px solid rgba(255, 255, 255, 0.14)",
+                                              background: "rgba(255, 255, 255, 0.05)",
+                                              color: "inherit",
+                                              fontSize: 12,
+                                              fontWeight: 600,
+                                              cursor: "pointer",
+                                              flexShrink: 0,
+                                              touchAction: "manipulation",
+                                            }}
+                                          >
+                                            {undoLbl}
+                                          </button>
+                                        )}
+                                      </div>
+                                      {isExpanded && (
+                                        <div
+                                          style={{
+                                            padding: "8px 10px",
+                                            borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+                                            fontSize: 12,
+                                            opacity: 0.85,
+                                            whiteSpace: "pre-wrap",
+                                            overflowWrap: "anywhere",
+                                          }}
+                                        >
+                                          {ev.content}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             )}
                             {msg.generatedFiles &&
                               msg.generatedFiles.length > 0 && (
