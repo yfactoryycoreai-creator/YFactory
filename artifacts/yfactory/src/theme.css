@@ -620,7 +620,7 @@ body {
 /* Keep native-like top/bottom safe area clearance without layout jumps when Android keyboard closes */
 .topbar,
 .settings-topbar {
-  padding-top: max(10px, var(--yf-safe-top));
+  padding-top: calc(10px + var(--yf-safe-top, env(safe-area-inset-top, 0px)));
 }
 
 /* Guarantee long-press text selection and copy inside chat messages & markdown on mobile */
@@ -1138,6 +1138,8 @@ body {
   min-height: 100dvh;
   background: var(--app-bg);
   color: var(--app-text);
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
 }
 
 .yf-stg-shell {
@@ -1145,6 +1147,7 @@ body {
   flex-direction: column;
   min-height: 100dvh;
   width: 100%;
+  overflow-x: hidden;
 }
 
 .yf-stg-topbar {
@@ -1156,7 +1159,7 @@ body {
   align-items: center;
   gap: 8px;
   min-height: 58px;
-  padding: max(10px, var(--yf-safe-top, 0px)) 14px 10px;
+  padding: calc(10px + var(--yf-safe-top, env(safe-area-inset-top, 0px))) 14px 10px;
   border-bottom: 1px solid var(--app-separator);
   background: var(--app-bg);
 }

@@ -133,14 +133,21 @@ import {
 import { resolveMcpServerSecrets } from "@/lib/mcp/mcpVaultSecrets";
 import McpMediaPreview from "@/components/mcp/mcp-media-preview";
 import {
+  buildFaviconUrl,
+  buildTurnSources,
   buildYSearchSystemPrompt,
   executeYSearchTool,
+  formatActivitySummaryHeadline,
   formatYSearchFallbackContext,
   isYSearchTool,
   loadYSearchPreferences,
+  normalizeStoredSources,
   runMultiSourceSearch,
   sanitizeExternalUrl,
   YSEARCH_TOOLS,
+  type TurnActivitySearchResult,
+  type TurnActivityStep,
+  type TurnSource,
   type YSearchComposerMode,
   type YSearchResult,
 } from "@/lib/ysearch";
@@ -181,6 +188,10 @@ import ChatAttachmentPreview, {
   type PreviewableAttachment,
 } from "@/components/chat-attachment-preview";
 import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
+import ActivitySummarySheet from "@/components/chat/ActivitySummarySheet";
+import SourceActionSheet, { SourceFavicon } from "@/components/chat/SourceActionSheet";
+import SourcesListSheet from "@/components/chat/SourcesListSheet";
+import { BrokenRingLoader, OrbitPairLoader } from "@/components/ui/ActivityLoaders";
 import ChatNavDrawer, { type ChatNavView } from "@/components/chat-nav-drawer";
 import { resolveUserPhotoUrl } from "@/components/user-avatar";
 import ProjectsWorkspace from "@/components/projects-workspace";
@@ -309,7 +320,7 @@ import {
 import {
   applyLiveStepEvent,
   extractRealSourcesFromText,
-  getStepStatusLabel,
+  isLegacyBoilerplateStep,
   isSafeExternalUrl,
   sanitizeConversationHistory,
   stripStreamingActionBlocks,
@@ -419,6 +430,7 @@ type ChatMessage = {
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
   progressSteps?: ChatProgressStep[];
+  activitySteps?: TurnActivityStep[];
   thinkingDurationMs?: number;
   agentAction?: ChatAgentCardState;
   memoryEvents?: MemoryToolEvent[];
@@ -881,6 +893,9 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
     ...(m.progressSteps && m.progressSteps.length > 0
       ? { progressSteps: m.progressSteps }
       : {}),
+    ...(m.activitySteps && m.activitySteps.length > 0
+      ? { activitySteps: m.activitySteps }
+      : {}),
     ...(typeof m.thinkingDurationMs === "number" && Number.isFinite(m.thinkingDurationMs)
       ? { thinkingDurationMs: m.thinkingDurationMs }
       : {}),
@@ -1009,12 +1024,14 @@ export default function ChatScreen({
   const [searchError, setSearchError] = useState(false);
   const [sourcesSheet, setSourcesSheet] = useState<{
     messageId: string;
-    sources: StoredChatSource[];
+    sources: TurnSource[];
   } | null>(null);
+  const [sourceActionSources, setSourceActionSources] = useState<TurnSource[] | null>(null);
   const [summarySheet, setSummarySheet] = useState<{
     messageId: string;
     title: string;
     steps: ChatProgressStep[];
+    activitySteps?: TurnActivityStep[];
   } | null>(null);
   const [expandedSummaryStep, setExpandedSummaryStep] = useState<Record<string, boolean>>({});
   const [allFilesSheetOpen, setAllFilesSheetOpen] = useState(false);
@@ -1398,7 +1415,7 @@ export default function ChatScreen({
     toastRef.current = setTimeout(() => {
       setToast("");
       toastRef.current = null;
-    }, 2400);
+    }, 1600);
   }, []);
 
   useEffect(() => {
@@ -1510,7 +1527,10 @@ export default function ChatScreen({
             generatedImages: m.generatedImages,
             generatedFiles: m.generatedFiles,
             sources: m.sources,
-            progressSteps: m.progressSteps,
+            progressSteps: m.progressSteps
+              ? m.progressSteps.filter((s) => !isLegacyBoilerplateStep(s))
+              : undefined,
+            activitySteps: m.activitySteps,
             thinkingDurationMs: m.thinkingDurationMs,
             createdAt: m.createdAt,
           })),
@@ -3326,22 +3346,12 @@ ${candidate}` : candidate));
     const isFr = locale.toLowerCase().startsWith("fr");
     const tr = (ar: string, fr: string, en: string) => (isAr ? ar : isFr ? fr : en);
     const modelLabel = selModel.modelName;
-    const modelDetailBase =
-      attNames.length > 0
-        ? tr(
-            `النموذج: ${modelLabel} · المرفقات: ${attNames.slice(0, 3).join("، ")}`,
-            `Modèle : ${modelLabel} · Pièces jointes : ${attNames.slice(0, 3).join(", ")}`,
-            `Model: ${modelLabel} · Attachments: ${attNames.slice(0, 3).join(", ")}`,
-          )
-        : tr(`النموذج: ${modelLabel}`, `Modèle : ${modelLabel}`, `Model: ${modelLabel}`);
+    void attNames;
 
-    let liveSteps: ChatProgressStep[] = applyLiveStepEvent([], {
-      type: "start",
-      id: "stream",
-      kind: "think",
-      label: tr("الاتصال بالنموذج...", "Connexion au modèle...", "Connecting to model..."),
-      detail: modelDetailBase,
-    });
+    let liveSteps: ChatProgressStep[] = [];
+    let liveActivity: TurnActivityStep[] = [];
+    const collectedYSearchSources: YSearchResult[] = [];
+    let liveReasoningText = "";
 
     const commitLiveSteps = (
       event: Parameters<typeof applyLiveStepEvent>[1],
@@ -3358,6 +3368,24 @@ ${candidate}` : candidate));
       }
     };
 
+    const upsertActivity = (step: TurnActivityStep, syncUi = true) => {
+      const idx = liveActivity.findIndex((s) => s.id === step.id);
+      if (idx >= 0) {
+        liveActivity = liveActivity.slice();
+        liveActivity[idx] = { ...liveActivity[idx]!, ...step };
+      } else if (liveActivity.length < 24) {
+        liveActivity = [...liveActivity, { ...step, timestamp: step.timestamp ?? Date.now() }];
+      } else {
+        return;
+      }
+      if (syncUi && isStillActiveSession()) {
+        const snap = liveActivity;
+        setMessages((cur) =>
+          cur.map((m) => (m.id === aid ? { ...m, activitySteps: snap } : m)),
+        );
+      }
+    };
+
     setMessages([
       ...hist,
       {
@@ -3366,7 +3394,6 @@ ${candidate}` : candidate));
         text: "",
         modelName: modelLabel,
         feedback: null,
-        progressSteps: liveSteps,
         createdAt: ats,
       },
     ]);
@@ -3389,11 +3416,15 @@ ${candidate}` : candidate));
       reducedMotion: prefersReducedMotion,
       onUpdate: (displayedText) => {
         if (!isStillActiveSession()) return;
-        const stepsSnap = liveSteps;
+        const actSnap = liveActivity;
         setMessages((cur) =>
           cur.map((m) =>
             m.id === aid
-              ? { ...m, text: displayedText, progressSteps: stepsSnap }
+              ? {
+                  ...m,
+                  text: displayedText,
+                  ...(actSnap.length > 0 ? { activitySteps: actSnap } : {}),
+                }
               : m,
           ),
         );
@@ -3464,34 +3495,63 @@ ${candidate}` : candidate));
             : [{ role: "system", content: memDirective }, ...finalReqMsgs];
       }
 
-      const collectedYSearchSources: YSearchResult[] = [];
       if (ysearchMode !== "off") {
         const modelNoTools = isModelToolsUnsupported(selModel.provider, selModel.modelName);
         if (modelNoTools) {
-          // Graceful fallback for non-tool models: pre-fetch client-side & inject numbered sources.
-          commitLiveSteps({
-            type: "start",
+          const cleanQuery = lastUserText.trim().slice(0, 140);
+          upsertActivity({
             id: "ysearch_prefetch",
-            kind: "search",
-            label:
-              ysearchMode === "deep"
-                ? tr("جارٍ البحث العميق...", "Recherche approfondie…", "Running deep web search…")
-                : tr("جارٍ البحث في الويب...", "Recherche web en cours…", "Searching web sources…"),
+            type: "web_search",
+            status: "running",
+            query: cleanQuery,
+            label: tr(
+              `البحث عن «${cleanQuery.slice(0, 60)}»`,
+              `Recherche « ${cleanQuery.slice(0, 60)} »`,
+              `Searching «${cleanQuery.slice(0, 60)}»`,
+            ),
           });
           try {
             const prefetched = await runMultiSourceSearch(lastUserText, {
               mode: ysearchMode === "deep" ? "deep" : "auto",
               maxResults: 6,
               signal: ctrl.signal,
-              onStatus: (statusText) => {
-                commitLiveSteps({
-                  type: "update",
-                  id: "ysearch_prefetch",
-                  label: statusText,
-                });
-              },
             });
             collectedYSearchSources.push(...prefetched.results);
+            const mappedResults: TurnActivitySearchResult[] = prefetched.results
+              .map((r) => {
+                const safe = sanitizeExternalUrl(r.url);
+                if (!safe) return null;
+                return {
+                  title: r.title,
+                  url: safe,
+                  domain: r.domain,
+                  ...(r.snippet ? { snippet: r.snippet.slice(0, 260) } : {}),
+                  ...(buildFaviconUrl(r.domain) ? { faviconUrl: buildFaviconUrl(r.domain) } : {}),
+                } as TurnActivitySearchResult;
+              })
+              .filter((x): x is TurnActivitySearchResult => x !== null);
+            upsertActivity({
+              id: "ysearch_prefetch",
+              type: "web_search",
+              status: "done",
+              query: prefetched.query || cleanQuery,
+              label: tr(
+                `البحث عن «${(prefetched.query || cleanQuery).slice(0, 60)}»`,
+                `Recherche « ${(prefetched.query || cleanQuery).slice(0, 60)} »`,
+                `Searched «${(prefetched.query || cleanQuery).slice(0, 60)}»`,
+              ),
+              results: mappedResults,
+            });
+            prefetched.pages.forEach((p, idx) => {
+              upsertActivity({
+                id: `ysearch_prefetch_page_${idx}`,
+                type: "page_read",
+                status: "done",
+                label: p.title || p.domain,
+                domain: p.domain,
+                url: sanitizeExternalUrl(p.url) || undefined,
+              });
+            });
             const fallbackCtx = formatYSearchFallbackContext(prefetched);
             if (fallbackCtx) {
               finalReqMsgs =
@@ -3502,19 +3562,12 @@ ${candidate}` : candidate));
                     ]
                   : [{ role: "system", content: fallbackCtx }, ...finalReqMsgs];
             }
-            commitLiveSteps({
-              type: "complete",
-              id: "ysearch_prefetch",
-              label: tr(
-                `YSearch: ${prefetched.results.length} مصادر`,
-                `YSearch : ${prefetched.results.length} sources`,
-                `YSearch: ${prefetched.results.length} sources`,
-              ),
-            });
           } catch {
-            commitLiveSteps({
-              type: "fail",
+            upsertActivity({
               id: "ysearch_prefetch",
+              type: "web_search",
+              status: "error",
+              query: cleanQuery,
               label: tr("تعذّر البحث في الويب", "Recherche web indisponible", "Web search unavailable"),
             });
           }
@@ -3592,35 +3645,33 @@ ${candidate}` : candidate));
                       `⚡ Auto-switched to ${ev.switchedTo.modelId} (${ev.reason})`,
                     );
               showToast(notice);
-              commitLiveSteps({
-                type: "update",
-                id: "stream",
-                detail: `${ev.switchedTo.modelId} · ${ev.reason}`,
-              });
             },
             onRetry: ({ attempt, maxRetries, status }) => {
               if (ctrl.signal.aborted || !isStillActiveSession()) return;
               const retryLabel = tr(
-                `المزوّد مشغول، جارٍ إعادة المحاولة (${attempt}/${maxRetries})...`,
-                `Fournisseur occupé, nouvelle tentative (${attempt}/${maxRetries})...`,
+                `المزوّد مشغول، إعادة المحاولة (${attempt}/${maxRetries})...`,
+                `Fournisseur occupé, tentative (${attempt}/${maxRetries})...`,
                 `Provider busy, retrying (${attempt}/${maxRetries})...`,
               );
-              const retryDetail = status
-                ? tr(
-                    `${modelDetailBase} · HTTP ${status} · إعادة المحاولة ${attempt}/${maxRetries}`,
-                    `${modelDetailBase} · HTTP ${status} · Tentative ${attempt}/${maxRetries}`,
-                    `${modelDetailBase} · HTTP ${status} · Retry ${attempt}/${maxRetries}`,
-                  )
-                : tr(
-                    `${modelDetailBase} · إعادة المحاولة ${attempt}/${maxRetries}`,
-                    `${modelDetailBase} · Tentative ${attempt}/${maxRetries}`,
-                    `${modelDetailBase} · Retry ${attempt}/${maxRetries}`,
-                  );
-              commitLiveSteps({
-                type: "update",
-                id: "stream",
+              upsertActivity({
+                id: "retry",
+                type: "tool_call",
+                status: "running",
                 label: retryLabel,
-                detail: retryDetail,
+                ...(status ? { detail: `HTTP ${status}` } : {}),
+              });
+            },
+            onReasoningDelta: (chunk) => {
+              if (ctrl.signal.aborted || pacer.isStopped()) return;
+              if (liveReasoningText.length < 4000) {
+                liveReasoningText = (liveReasoningText + chunk).slice(0, 4000);
+              }
+              upsertActivity({
+                id: "thinking",
+                type: "thinking",
+                status: "running",
+                label: tr("جارٍ التفكير...", "Réflexion...", "Thinking..."),
+                detail: liveReasoningText.trim(),
               });
             },
             onDelta: (chunk) => {
@@ -3631,36 +3682,32 @@ ${candidate}` : candidate));
               if (!hasReceivedDelta) {
                 hasReceivedDelta = true;
                 firstTokenAt = Date.now();
-                liveSteps = applyLiveStepEvent(liveSteps, {
-                  type: "update",
-                  id: "stream",
-                  label: tr("توليد الرد", "Génération de la réponse", "Generating response"),
-                  detail: tr(
-                    `${modelDetailBase} · استقبال البث المباشر`,
-                    `${modelDetailBase} · Diffusion en direct`,
-                    `${modelDetailBase} · Streaming response`,
-                  ),
-                });
+                if (liveReasoningText.trim()) {
+                  upsertActivity({
+                    id: "thinking",
+                    type: "thinking",
+                    status: "done",
+                    label: tr("ملخص التفكير", "Réflexion", "Thought process"),
+                    detail: liveReasoningText.trim(),
+                  });
+                }
+                if (liveActivity.some((s) => s.id === "retry" && s.status === "running")) {
+                  upsertActivity({
+                    id: "retry",
+                    type: "tool_call",
+                    status: "done",
+                    label: tr("تمت إعادة الاتصال", "Reconnecté", "Reconnected"),
+                  });
+                }
               }
 
               if (!sawFileBlock && /```yfactory-file\b/i.test(acc)) {
                 sawFileBlock = true;
-                liveSteps = applyLiveStepEvent(liveSteps, {
-                  type: "complete",
-                  id: "stream",
-                  label: tr("تم توليد الرد", "Réponse générée", "Generated response"),
-                  detail: modelDetailBase,
-                });
-                liveSteps = applyLiveStepEvent(liveSteps, {
-                  type: "start",
+                upsertActivity({
                   id: "create_files",
-                  kind: "build",
-                  label: tr("تجهيز محتوى الملف", "Préparation du fichier", "Preparing file content"),
-                  detail: tr(
-                    "جارٍ استقبال بيانات الملف من البث المباشر",
-                    "Réception des données du fichier depuis le flux",
-                    "Receiving file payload from stream",
-                  ),
+                  type: "file_created",
+                  status: "running",
+                  label: tr("تجهيز الملف...", "Préparation du fichier...", "Preparing file..."),
                 });
               }
 
@@ -3708,6 +3755,16 @@ ${candidate}` : candidate));
             const { result, event } = await executeLocalMemoryTool(tc);
             if (event) {
               collectedMemoryEvents.push(event);
+              upsertActivity({
+                id: `mem_${tc.id}_${round}`,
+                type: "tool_call",
+                status: "done",
+                label: tr(
+                  "تحديث الذاكرة المحلية",
+                  "Mémoire locale mise à jour",
+                  "Updated local memory",
+                ),
+              });
               syncTurnMetaToUi();
             }
             toolResultMessages.push({
@@ -3724,6 +3781,23 @@ ${candidate}` : candidate));
             if (event) {
               collectedMiniAppEvents.push(event);
               setMiniAppsRefreshSeq((n) => n + 1);
+              upsertActivity({
+                id: `yapp_${tc.id}_${round}`,
+                type: "tool_call",
+                status: "done",
+                label:
+                  event.op === "updated"
+                    ? tr(
+                        `تحديث تطبيق مصغّر: ${event.title}`,
+                        `Mini-app mise à jour : ${event.title}`,
+                        `Updated mini-app: ${event.title}`,
+                      )
+                    : tr(
+                        `إنشاء تطبيق مصغّر: ${event.title}`,
+                        `Mini-app créée : ${event.title}`,
+                        `Created mini-app: ${event.title}`,
+                      ),
+              });
               if (event.op === "updated" && editingMiniApp?.id === event.appId) {
                 setEditingMiniApp(null);
               }
@@ -3740,6 +3814,10 @@ ${candidate}` : candidate));
 
           if (isYSearchTool(tc.name)) {
             const chipId = `${tc.id}_${round}`;
+            const rawQuery =
+              typeof tc.parsedArgs.query === "string" ? tc.parsedArgs.query.trim() : "";
+            const rawUrl =
+              typeof tc.parsedArgs.url === "string" ? tc.parsedArgs.url.trim() : "";
             const displayTool =
               tc.name === "ysearch_deep_research"
                 ? tr("بحث عميق", "Recherche approfondie", "Deep Research")
@@ -3755,26 +3833,40 @@ ${candidate}` : candidate));
             collectedToolChips.push(chip);
             syncTurnMetaToUi();
 
-            commitLiveSteps({
-              type: "start",
-              id: `ysearch_${round}`,
-              kind: "search",
-              label:
-                tc.name === "ysearch_read_page"
-                  ? tr("جارٍ قراءة الصفحة...", "Lecture de la page…", "Reading page…")
-                  : tr("جارٍ البحث في الويب...", "Recherche web en cours…", "Searching web sources…"),
-              detail: "YSearch",
-            });
+            const actId = `ysearch_${tc.id}_${round}`;
+            if (tc.name === "ysearch_read_page") {
+              let urlDomain = "";
+              try {
+                urlDomain = new URL(rawUrl).hostname.replace(/^www\./i, "");
+              } catch {
+                urlDomain = "";
+              }
+              upsertActivity({
+                id: actId,
+                type: "page_read",
+                status: "running",
+                label: urlDomain || tr("قراءة الصفحة...", "Lecture de la page...", "Reading page..."),
+                domain: urlDomain || undefined,
+                url: sanitizeExternalUrl(rawUrl) || undefined,
+              });
+            } else {
+              upsertActivity({
+                id: actId,
+                type: "web_search",
+                status: "running",
+                query: rawQuery,
+                label: rawQuery
+                  ? tr(
+                      `البحث عن «${rawQuery.slice(0, 60)}»`,
+                      `Recherche « ${rawQuery.slice(0, 60)} »`,
+                      `Searching «${rawQuery.slice(0, 60)}»`,
+                    )
+                  : tr("جارٍ البحث في الويب...", "Recherche web...", "Searching web..."),
+              });
+            }
 
-            const { result, sources } = await executeYSearchTool(tc, {
+            const { result, sources, query: resolvedQuery, pages } = await executeYSearchTool(tc, {
               signal: ctrl.signal,
-              onStatus: (statusText) => {
-                commitLiveSteps({
-                  type: "update",
-                  id: `ysearch_${round}`,
-                  label: statusText,
-                });
-              },
             });
 
             if (sources.length > 0) {
@@ -3783,11 +3875,60 @@ ${candidate}` : candidate));
             chip.status = result.isError ? "error" : "done";
             chip.outputPreview = result.outputText.slice(0, 1200);
             syncTurnMetaToUi();
-            commitLiveSteps({
-              type: result.isError ? "fail" : "complete",
-              id: `ysearch_${round}`,
-              label: `YSearch · ${displayTool}`,
-            });
+
+            if (tc.name === "ysearch_read_page") {
+              const firstPage = pages?.[0];
+              upsertActivity({
+                id: actId,
+                type: "page_read",
+                status: result.isError ? "error" : "done",
+                label: firstPage?.title || firstPage?.domain || displayTool,
+                domain: firstPage?.domain,
+                url: firstPage?.url ? sanitizeExternalUrl(firstPage.url) || undefined : undefined,
+              });
+            } else {
+              const qLabel = (resolvedQuery || rawQuery).slice(0, 60);
+              const mappedResults: TurnActivitySearchResult[] = sources
+                .map((r) => {
+                  const safe = sanitizeExternalUrl(r.url);
+                  if (!safe) return null;
+                  return {
+                    title: r.title,
+                    url: safe,
+                    domain: r.domain,
+                    ...(r.snippet ? { snippet: r.snippet.slice(0, 260) } : {}),
+                    ...(buildFaviconUrl(r.domain) ? { faviconUrl: buildFaviconUrl(r.domain) } : {}),
+                  } as TurnActivitySearchResult;
+                })
+                .filter((x): x is TurnActivitySearchResult => x !== null);
+              upsertActivity({
+                id: actId,
+                type: "web_search",
+                status: result.isError ? "error" : "done",
+                query: resolvedQuery || rawQuery,
+                label: qLabel
+                  ? tr(
+                      `البحث عن «${qLabel}»`,
+                      `Recherche « ${qLabel} »`,
+                      `Searched «${qLabel}»`,
+                    )
+                  : displayTool,
+                results: mappedResults,
+              });
+              if (pages && pages.length > 0) {
+                pages.forEach((p, idx) => {
+                  upsertActivity({
+                    id: `${actId}_page_${idx}`,
+                    type: "page_read",
+                    status: "done",
+                    label: p.title || p.domain,
+                    domain: p.domain,
+                    url: sanitizeExternalUrl(p.url) || undefined,
+                  });
+                });
+              }
+            }
+
             toolResultMessages.push({
               role: "tool",
               toolCallId: tc.id,
@@ -3810,14 +3951,15 @@ ${candidate}` : candidate));
           collectedToolChips.push(chip);
           syncTurnMetaToUi();
 
-          commitLiveSteps({
-            type: "start",
-            id: `tool_${round}`,
-            kind: "tool",
+          const mcpActId = `tool_${tc.id}_${round}`;
+          upsertActivity({
+            id: mcpActId,
+            type: "tool_call",
+            status: "running",
             label: tr(
-              `تشغيل ${displayTool}...`,
-              `Exécution de ${displayTool}...`,
-              `Running ${displayTool}...`,
+              `تشغيل أداة: ${displayTool}`,
+              `Exécution : ${displayTool}`,
+              `Running MCP tool: ${displayTool}`,
             ),
             detail: displayServer,
           });
@@ -3841,10 +3983,15 @@ ${candidate}` : candidate));
                   "Tool call cancelled by user.",
                 );
                 syncTurnMetaToUi();
-                commitLiveSteps({
-                  type: "complete",
-                  id: `tool_${round}`,
-                  label: `${displayServer} · ${displayTool}`,
+                upsertActivity({
+                  id: mcpActId,
+                  type: "tool_call",
+                  status: "done",
+                  label: tr(
+                    `تم إلغاء: ${displayTool}`,
+                    `Annulé : ${displayTool}`,
+                    `Cancelled tool: ${displayTool}`,
+                  ),
                 });
                 toolResultMessages.push({
                   role: "tool",
@@ -3881,9 +4028,10 @@ ${candidate}` : candidate));
               chip.mediaOutput = mediaOutput;
             }
             syncTurnMetaToUi();
-            commitLiveSteps({
-              type: res.isError ? "fail" : "complete",
-              id: `tool_${round}`,
+            upsertActivity({
+              id: mcpActId,
+              type: "tool_call",
+              status: res.isError ? "error" : "done",
               label: `${displayServer} · ${displayTool}`,
             });
             toolResultMessages.push({
@@ -3904,9 +4052,11 @@ ${candidate}` : candidate));
             chip.status = "error";
             chip.outputPreview = errMsg;
             syncTurnMetaToUi();
-            commitLiveSteps({
-              type: "fail",
-              id: `tool_${round}`,
+            upsertActivity({
+              id: mcpActId,
+              type: "tool_call",
+              status: "error",
+              label: `${displayServer} · ${displayTool}`,
               detail: errMsg,
             });
             toolResultMessages.push({
@@ -3939,13 +4089,6 @@ ${candidate}` : candidate));
       if (ctrl.signal.aborted || pacer.isStopped()) {
         throw new ChatStreamAbortedError();
       }
-
-      commitLiveSteps({
-        type: "complete",
-        id: "stream",
-        label: tr("تم توليد الرد", "Réponse générée", "Generated response"),
-        detail: modelDetailBase,
-      });
 
       let postMemoryText = acc;
       if (autoLearnEnabled && /<yfactory_memory_op\b/i.test(acc)) {
@@ -4006,18 +4149,24 @@ ${candidate}` : candidate));
                   "Creating & saving file",
                 );
 
-          liveSteps = applyLiveStepEvent(liveSteps, {
-            type: "start",
+          upsertActivity({
             id: "create_files",
-            kind: "build",
+            type: "file_created",
+            status: "running",
             label: buildingLabel,
-            detail: `${spec.title} (${spec.format.toUpperCase()})`,
+            detail: `${spec.title}.${spec.format}`,
           });
           if (isStillActiveSession()) {
-            const stepsSnap = liveSteps;
+            const actSnap = liveActivity;
             setMessages((cur) =>
               cur.map((m) =>
-                m.id === aid ? { ...m, text: extracted.cleanText, progressSteps: stepsSnap } : m,
+                m.id === aid
+                  ? {
+                      ...m,
+                      text: extracted.cleanText,
+                      ...(actSnap.length > 0 ? { activitySteps: actSnap } : {}),
+                    }
+                  : m,
               ),
             );
           }
@@ -4048,73 +4197,60 @@ ${candidate}` : candidate));
         }
 
         if (fileCreationCancelled) {
-          commitLiveSteps({
-            type: "cancel",
+          upsertActivity({
             id: "create_files",
-            detail: tr(
-              "تم إيقاف إنشاء الملفات قبل الاكتمال",
-              "Création de fichiers arrêtée avant la fin",
-              "File creation stopped before completion",
-            ),
+            type: "file_created",
+            status: "error",
+            label: tr("توقف إنشاء الملف", "Création interrompue", "File creation stopped"),
           });
         } else if (builtFileRefs.length > 0 && failedFileTitles.length === 0) {
-          const namesSummary = builtFileRefs
-            .map((f) => `${f.name} (${formatFileSize(f.sizeBytes)})`)
-            .join(isAr ? "، " : ", ");
-          const storageNote = builtFileRefs.every((f) => Boolean(f.url))
-            ? tr("محفوظ في التخزين السحابي", "Enregistré dans le cloud", "Saved to cloud storage")
-            : tr(
-                "جاهز للتنزيل والمعاينة محلياً",
-                "Prêt localement pour téléchargement",
-                "Ready locally for download",
-              );
-          commitLiveSteps({
-            type: "complete",
+          const namesSummary = builtFileRefs.map((f) => f.name).join(isAr ? "، " : ", ");
+          upsertActivity({
             id: "create_files",
+            type: "file_created",
+            status: "done",
             label:
               builtFileRefs.length === 1
-                ? tr("تم إنشاء الملف", "Fichier créé", "File created")
+                ? tr(`تم إنشاء الملف: ${namesSummary}`, `Fichier créé : ${namesSummary}`, `Created file: ${namesSummary}`)
                 : tr(
                     `تم إنشاء ${builtFileRefs.length} ملفات`,
                     `${builtFileRefs.length} fichiers créés`,
                     `Created ${builtFileRefs.length} files`,
                   ),
-            detail: `${namesSummary} · ${storageNote}`,
+            detail: namesSummary,
           });
         } else if (builtFileRefs.length === 0 && failedFileTitles.length > 0) {
-          commitLiveSteps({
-            type: "fail",
+          upsertActivity({
             id: "create_files",
-            detail: tr(
+            type: "file_created",
+            status: "error",
+            label: tr(
               `تعذّر إنشاء الملف: ${failedFileTitles.join("، ")}`,
-              `Échec de création : ${failedFileTitles.join(", ")}`,
+              `Échec : ${failedFileTitles.join(", ")}`,
               `Could not create: ${failedFileTitles.join(", ")}`,
             ),
           });
         } else if (builtFileRefs.length > 0) {
-          commitLiveSteps({
-            type: "complete",
+          upsertActivity({
             id: "create_files",
+            type: "file_created",
+            status: "done",
             label: tr(
               `تم إنشاء ${builtFileRefs.length} من ${totalFiles} ملفات`,
               `${builtFileRefs.length}/${totalFiles} fichiers créés`,
               `Created ${builtFileRefs.length} of ${totalFiles} files`,
             ),
-            detail: tr(
-              `نجح: ${builtFileRefs.map((f) => f.name).join("، ")} · تعذّر: ${failedFileTitles.join("، ")}`,
-              `Créés : ${builtFileRefs.map((f) => f.name).join(", ")} · Échecs : ${failedFileTitles.join(", ")}`,
-              `Created: ${builtFileRefs.map((f) => f.name).join(", ")} · Failed: ${failedFileTitles.join(", ")}`,
-            ),
           });
         }
       } else if (sawFileBlock) {
-        commitLiveSteps({
-          type: "fail",
+        upsertActivity({
           id: "create_files",
-          detail: tr(
-            "تعذّر قراءة بيانات الملف من الرد",
-            "Impossible de lire les données du fichier",
-            "Could not parse file block from response",
+          type: "file_created",
+          status: "error",
+          label: tr(
+            "تعذّر قراءة بيانات الملف",
+            "Impossible de lire le fichier",
+            "Could not parse file block",
           ),
         });
       }
@@ -4138,20 +4274,15 @@ ${candidate}` : candidate));
         (firstTokenAt ?? Date.now()) - streamStartedAt,
       );
       const textSources = extractRealSourcesFromText(finalVisibleText);
-      const seenSourceUrls = new Set<string>();
-      const realSources: StoredChatSource[] = [];
-      for (const s of collectedYSearchSources) {
-        const safeUrl = sanitizeExternalUrl(s.url);
-        if (!safeUrl || seenSourceUrls.has(safeUrl)) continue;
-        seenSourceUrls.add(safeUrl);
-        realSources.push({ title: s.title, url: safeUrl, domain: s.domain });
-      }
-      for (const s of textSources) {
-        const safeUrl = sanitizeExternalUrl(s.url);
-        if (!safeUrl || seenSourceUrls.has(safeUrl)) continue;
-        seenSourceUrls.add(safeUrl);
-        realSources.push({ ...s, url: safeUrl });
-      }
+      const realSources: StoredChatSource[] = buildTurnSources(
+        collectedYSearchSources,
+        textSources,
+        finalVisibleText,
+      );
+      // Settle any lingering running activity entries cleanly
+      liveActivity = liveActivity.map((s) =>
+        s.status === "running" ? { ...s, status: "done" as const } : s,
+      );
       if (fileCreationCancelled) parsedCmd = null;
       finalMsgs = [
         ...hist,
@@ -4171,7 +4302,8 @@ ${candidate}` : candidate));
           ...(collectedToolChips.length > 0
             ? { toolExecutions: collectedToolChips }
             : {}),
-          progressSteps: liveSteps,
+          ...(liveSteps.length > 0 ? { progressSteps: liveSteps } : {}),
+          ...(liveActivity.length > 0 ? { activitySteps: liveActivity } : {}),
           thinkingDurationMs,
           ...(fileCreationCancelled ? { stopped: true } : {}),
           ...(parsedCmd
@@ -4213,10 +4345,19 @@ ${candidate}` : candidate));
             ? `${baseErrLabel} — ${extraDetail}`
             : baseErrLabel;
 
-      liveSteps = applyLiveStepEvent(liveSteps, {
-        type: aborted ? "cancel" : "fail",
-        detail: failDetail,
-      });
+      if (!aborted) {
+        liveSteps = applyLiveStepEvent(liveSteps, {
+          type: "fail",
+          id: "request",
+          label: baseErrLabel,
+          detail: failDetail,
+        });
+      }
+      liveActivity = liveActivity.map((s) =>
+        s.status === "running"
+          ? { ...s, status: aborted ? ("done" as const) : ("error" as const) }
+          : s,
+      );
 
       const cleanPartial = aborted
         ? frozenDisplayed.trim() || stripStreamingActionBlocks(acc)
@@ -4224,7 +4365,11 @@ ${candidate}` : candidate));
       const partialText = cleanPartial || (aborted ? frozenDisplayed.trim() : acc.trim());
 
       if (partialText) {
-        const partialSources = extractRealSourcesFromText(partialText);
+        const partialSources = buildTurnSources(
+          collectedYSearchSources,
+          extractRealSourcesFromText(partialText),
+          partialText,
+        );
         finalMsgs = [
           ...hist,
           {
@@ -4234,7 +4379,8 @@ ${candidate}` : candidate));
             modelName: modelLabel,
             feedback: null,
             ...(partialSources.length > 0 ? { sources: partialSources } : {}),
-            progressSteps: liveSteps,
+            ...(liveSteps.length > 0 ? { progressSteps: liveSteps } : {}),
+            ...(liveActivity.length > 0 ? { activitySteps: liveActivity } : {}),
             thinkingDurationMs,
             ...(aborted ? { stopped: true } : {}),
             createdAt: ats,
@@ -4254,7 +4400,8 @@ ${candidate}` : candidate));
               text: "",
               modelName: modelLabel,
               feedback: null,
-              progressSteps: liveSteps,
+              ...(liveSteps.length > 0 ? { progressSteps: liveSteps } : {}),
+              ...(liveActivity.length > 0 ? { activitySteps: liveActivity } : {}),
               thinkingDurationMs,
               ...(aborted ? { stopped: true } : {}),
               createdAt: ats,
@@ -4269,60 +4416,13 @@ ${candidate}` : candidate));
       if (abortRef.current === ctrl) abortRef.current = null;
 
       if (hasAssistantInFinal) {
-        const savingSteps = applyLiveStepEvent(liveSteps, {
-          type: "start",
-          id: "save",
-          kind: "file",
-          label: tr("حفظ المحادثة", "Enregistrement de la conversation", "Saving conversation"),
-          detail: tr(
-            "جارٍ حفظ الرد في سجل المحادثات",
-            "Synchronisation de la réponse dans l'historique",
-            "Syncing response to conversation history",
-          ),
-        });
-        if (isStillActiveSession()) {
-          setMessages((cur) =>
-            cur.map((m) => (m.id === aid ? { ...m, progressSteps: savingSteps } : m)),
-          );
-        }
-
-        const persistedSteps = applyLiveStepEvent(savingSteps, {
-          type: "complete",
-          id: "save",
-          label: tr("تم حفظ المحادثة", "Conversation enregistrée", "Conversation saved"),
-          detail: tr(
-            "تمت المزامنة مع سجل المحادثات",
-            "Synchronisée avec l'historique",
-            "Synced to conversation history",
-          ),
-        });
-        const msgsToPersist = finalMsgs.map((m) =>
-          m.id === aid ? { ...m, progressSteps: persistedSteps } : m,
-        );
-        const saveRes = await persistMsgs(msgsToPersist, selModel, {
+        const saveRes = await persistMsgs(finalMsgs, selModel, {
           targetConvId: pinnedConvId,
           adoptCreated: isStillActiveSession(),
         });
-        const settledSteps = saveRes.ok
-          ? persistedSteps
-          : applyLiveStepEvent(savingSteps, {
-              type: "fail",
-              id: "save",
-              label: tr(
-                "تعذّر حفظ المحادثة",
-                "Échec de l'enregistrement",
-                "Could not save conversation",
-              ),
-              detail: tr(
-                "الرد متاح محلياً لكن تعذّرت المزامنة السحابية",
-                "Réponse visible localement, mais synchronisation échouée",
-                "Reply is visible locally, but cloud sync failed",
-              ),
-            });
-        finalMsgs = finalMsgs.map((m) =>
-          m.id === aid ? { ...m, progressSteps: settledSteps } : m,
-        );
-        if (isStillActiveSession()) setMessages(finalMsgs);
+        if (!saveRes.ok && isStillActiveSession()) {
+          showToast(ui.saveErr);
+        }
       } else if (finalMsgs.length > 0 && (pinnedConvId || isStillActiveSession())) {
         await persistMsgs(finalMsgs, selModel, {
           targetConvId: pinnedConvId,
@@ -5692,11 +5792,15 @@ ${candidate}` : candidate));
               data-testid="button-chat-model-picker"
             >
               <span className="chat-model-trigger-left">
-                <Layers
-                  size={15}
-                  className="chat-model-trigger-icon"
-                  aria-hidden="true"
-                />
+                {modelsBusy && !selModel ? (
+                  <OrbitPairLoader size={14} color="#f5c451" speed={1.4} />
+                ) : (
+                  <Layers
+                    size={15}
+                    className="chat-model-trigger-icon"
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="chat-model-trigger-name" dir="ltr">
                   {selModel
                     ? selModel.modelName
@@ -5769,11 +5873,7 @@ ${candidate}` : candidate));
             {convSearch.trim() ? (
               searchLoading ? (
                 <div className="chat-conversations-empty" role="status">
-                  <span className="yf-thinking-dots" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
+                  <BrokenRingLoader size={20} color="#f5c451" speed={1.3} />
                   <span>
                     {isArChat ? "جارٍ البحث في المحادثات..." : "Searching conversations..."}
                   </span>
@@ -5826,11 +5926,7 @@ ${candidate}` : candidate));
               )
             ) : convsBusy && convs.length === 0 ? (
               <div className="chat-conversations-empty" role="status">
-                <span className="yf-thinking-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </span>
+                <BrokenRingLoader size={22} color="#f5c451" speed={1.3} />
                 <span>{ui.loadingConvs}</span>
               </div>
             ) : filteredConvs.length === 0 ? (
@@ -5882,7 +5978,8 @@ ${candidate}` : candidate));
           >
             {((!modelsBusy && models.length === 0) ||
               failCode === "missing_key") &&
-              !imgGenMode && (
+              !imgGenMode &&
+              !(messages.length === 0 && hasNoActiveProvider) && (
                 <div className="chat-key-setup" role="status">
                   {failCode && failCode !== "missing_key" ? (
                     <p>{t(`chat:${failCode}`)}</p>
@@ -5907,11 +6004,7 @@ ${candidate}` : candidate));
 
             {switching ? (
               <div className="chat-conversations-empty" role="status">
-                <span className="yf-thinking-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </span>
+                <BrokenRingLoader size={22} color="#f5c451" speed={1.3} />
                 <span>{ui.openingConv}</span>
               </div>
             ) : messages.length === 0 ? (
@@ -6244,16 +6337,56 @@ ${candidate}` : candidate));
                       </div>
                       <div className="chat-assistant-body chat-msg-bubble">
                         {(() => {
-                          const summary = summarizeExecutionSteps(
-                            msg.progressSteps,
-                            locale,
-                            {
-                              isActive: isStr,
-                              stopped: msg.stopped,
-                            },
-                          );
-                          if (!summary) {
-                            if (isStr && !msg.text) {
+                          const realSteps = msg.activitySteps ?? [];
+                          const activeReal = isStr
+                            ? [...realSteps].reverse().find((s) => s.status === "running") ?? null
+                            : null;
+                          const hasLegacyFail =
+                            !isStr &&
+                            !msg.stopped &&
+                            Boolean(msg.progressSteps?.some((s) => s.status === "failed"));
+
+                          if (isStr) {
+                            if (activeReal) {
+                              const useOrbit = activeReal.type === "thinking";
+                              return (
+                                <button
+                                  type="button"
+                                  className="yf-kimi-step-trigger is-running"
+                                  onClick={() => {
+                                    setExpandedSummaryStep({});
+                                    setSummarySheet({
+                                      messageId: msg.id,
+                                      title: isArChat
+                                        ? "ملخص النشاط"
+                                        : isFrChat
+                                          ? "Résumé"
+                                          : "Summary",
+                                      steps: [],
+                                      activitySteps: realSteps,
+                                    });
+                                  }}
+                                  data-testid="chat-progress-steps"
+                                >
+                                  <span className="yf-kimi-step-left">
+                                    {useOrbit ? (
+                                      <OrbitPairLoader size={16} color="#f5c451" speed={1.4} />
+                                    ) : (
+                                      <BrokenRingLoader size={16} color="#f5c451" speed={1.3} />
+                                    )}
+                                    <span className="yf-kimi-step-text" dir="auto">
+                                      {activeReal.label}
+                                    </span>
+                                  </span>
+                                  <ChevronRight
+                                    size={14}
+                                    className="yf-kimi-step-arrow"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              );
+                            }
+                            if (!msg.text) {
                               return (
                                 <div
                                   className="yf-kimi-step-trigger is-running"
@@ -6261,11 +6394,7 @@ ${candidate}` : candidate));
                                   data-testid="chat-thinking-indicator"
                                 >
                                   <span className="yf-kimi-step-left">
-                                    <span className="yf-thinking-dots is-gold" aria-hidden="true">
-                                      <span />
-                                      <span />
-                                      <span />
-                                    </span>
+                                    <OrbitPairLoader size={16} color="#f5c451" speed={1.4} />
                                     <span className="yf-kimi-step-text" dir="auto">
                                       {msg.modelName === "Image Generator"
                                         ? ui.generatingImg
@@ -6281,104 +6410,78 @@ ${candidate}` : candidate));
                             }
                             return null;
                           }
-                          const isInitialThinking =
-                            summary.status === "running" &&
-                            !msg.text &&
-                            summary.activeStep?.id === "stream";
-                          const triggerLabel = isInitialThinking
-                            ? msg.modelName === "Image Generator"
-                              ? ui.generatingImg
-                              : isArChat
-                                ? "جارٍ التفكير..."
-                                : isFrChat
-                                  ? "Réflexion..."
-                                  : "Thinking..."
-                            : summary.status === "completed"
-                              ? formatThoughtDurationLabel(
-                                  msg.thinkingDurationMs,
-                                  summary.totalCount,
-                                  locale,
-                                )
-                              : summary.headline;
-                          const triggerBtn = (
-                            <button
-                              type="button"
-                              className={`yf-kimi-step-trigger is-${summary.status}`}
-                              onClick={() => {
-                                setExpandedSummaryStep({});
-                                setSummarySheet({
-                                  messageId: msg.id,
-                                  title: isArChat
-                                    ? "ملخص"
-                                    : isFrChat
-                                      ? "Résumé"
-                                      : "Summary",
-                                  steps: summary.steps,
-                                });
-                              }}
-                              data-testid={
-                                isInitialThinking
-                                  ? "chat-thinking-indicator"
-                                  : "chat-progress-steps"
-                              }
-                            >
-                              <span className="yf-kimi-step-left">
-                                {summary.status === "running" ? (
-                                  <>
-                                    <span
-                                      className="yf-thinking-dots is-gold"
-                                      aria-hidden="true"
-                                    >
-                                      <span />
-                                      <span />
-                                      <span />
-                                    </span>
-                                    <span
-                                      className="yf-kimi-step-text"
-                                      dir="auto"
-                                      key={`${summary.activeStep?.id ?? "run"}:${triggerLabel}`}
-                                    >
-                                      {triggerLabel}
-                                    </span>
-                                  </>
-                                ) : (
-                                  <>
-                                    {summary.status === "failed" ? (
-                                      <XCircle
-                                        size={13}
-                                        className="is-fail"
-                                        aria-hidden="true"
-                                      />
-                                    ) : summary.status === "cancelled" ? (
-                                      <AlertCircle
-                                        size={13}
-                                        className="is-cancel"
-                                        aria-hidden="true"
-                                      />
-                                    ) : (
-                                      <Clock
-                                        size={13}
-                                        className="is-ok"
-                                        aria-hidden="true"
-                                      />
-                                    )}
-                                    <span className="yf-kimi-step-text" dir="auto">
-                                      {triggerLabel}
-                                    </span>
-                                  </>
-                                )}
-                              </span>
-                              <ChevronRight
-                                size={14}
-                                className="yf-kimi-step-arrow"
-                                aria-hidden="true"
-                              />
-                            </button>
-                          );
-                          if (summary.status === "failed" && !isStr && !msg.stopped) {
+
+                          if (realSteps.length > 0) {
+                            const hasErr = realSteps.some((s) => s.status === "error") || hasLegacyFail;
+                            const headline = formatActivitySummaryHeadline(realSteps, locale);
+                            const triggerBtn = (
+                              <button
+                                type="button"
+                                className={`yf-kimi-step-trigger is-${hasErr ? "failed" : "completed"}`}
+                                onClick={() => {
+                                  setExpandedSummaryStep({});
+                                  setSummarySheet({
+                                    messageId: msg.id,
+                                    title: isArChat
+                                      ? "ملخص النشاط"
+                                      : isFrChat
+                                        ? "Résumé"
+                                        : "Summary",
+                                    steps: [],
+                                    activitySteps: realSteps,
+                                  });
+                                }}
+                                data-testid="chat-progress-steps"
+                              >
+                                <span className="yf-kimi-step-left">
+                                  {hasErr ? (
+                                    <XCircle size={13} className="is-fail" aria-hidden="true" />
+                                  ) : (
+                                    <Clock size={13} className="is-ok" aria-hidden="true" />
+                                  )}
+                                  <span className="yf-kimi-step-text" dir="auto">
+                                    {headline}
+                                  </span>
+                                </span>
+                                <ChevronRight
+                                  size={14}
+                                  className="yf-kimi-step-arrow"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            );
+                            if (hasErr && !msg.stopped) {
+                              return (
+                                <div className="yf-step-trigger-row">
+                                  {triggerBtn}
+                                  <button
+                                    type="button"
+                                    className="yf-failed-retry-btn"
+                                    disabled={sending}
+                                    onClick={() => void regenerateMsg(msg.id)}
+                                    data-testid={`button-retry-failed-${msg.id}`}
+                                  >
+                                    <RotateCcw size={13} aria-hidden="true" />
+                                    <span>{ui.retry}</span>
+                                  </button>
+                                </div>
+                              );
+                            }
+                            return triggerBtn;
+                          }
+
+                          if (hasLegacyFail) {
+                            const failStep = msg.progressSteps?.find((s) => s.status === "failed");
                             return (
                               <div className="yf-step-trigger-row">
-                                {triggerBtn}
+                                <span className="yf-kimi-step-trigger is-failed" style={{ cursor: "default" }}>
+                                  <span className="yf-kimi-step-left">
+                                    <XCircle size={13} className="is-fail" aria-hidden="true" />
+                                    <span className="yf-kimi-step-text" dir="auto">
+                                      {failStep?.label || (isArChat ? "تعذّر إكمال الطلب" : "Request failed")}
+                                    </span>
+                                  </span>
+                                </span>
                                 <button
                                   type="button"
                                   className="yf-failed-retry-btn"
@@ -6392,7 +6495,8 @@ ${candidate}` : candidate));
                               </div>
                             );
                           }
-                          return triggerBtn;
+
+                          return null;
                         })()}
 
                         {(msg.text.trim().length > 0 ||
@@ -6564,7 +6668,13 @@ ${candidate}` : candidate));
                                 copiedLabel={ui.copied}
                                 streaming={isStr}
                                 locale={locale}
-                                onCopyLink={() => showToast(ui.copied)}
+                                sources={normalizeStoredSources(
+                                  msg.sources && msg.sources.length > 0
+                                    ? msg.sources
+                                    : undefined,
+                                  msg.text,
+                                )}
+                                onSelectCitation={(srcs) => setSourceActionSources(srcs)}
                                 codeVideoAssets={conversationCodeVideoAssets}
                                 videoEditSources={conversationVideoEditSources}
                                 allowCodeVideoJsonFallback={effectivePermissions.canCodeVideo}
@@ -7022,128 +7132,58 @@ ${candidate}` : candidate));
                         )}
                       </div>
                       {!isStr && msg.text.trim().length > 0 && (() => {
-                        const msgSources =
+                        const rawMsgSources =
                           msg.sources && msg.sources.length > 0
                             ? msg.sources
                             : extractRealSourcesFromText(msg.text);
-                        const isSourcesExpanded = Boolean(expandedSourcesMsgIds[msg.id]);
+                        const turnSources = normalizeStoredSources(rawMsgSources, msg.text);
+                        void expandedSourcesMsgIds;
+                        void setExpandedSourcesMsgIds;
                         return (
                           <>
-                            {msgSources.length > 0 && (
-                              <div
-                                data-testid="chat-ysearch-sources-strip"
-                                style={{
-                                  marginTop: 6,
-                                  marginBottom: 4,
-                                  maxWidth: "100%",
-                                  minWidth: 0,
-                                }}
-                              >
+                            {turnSources.length > 0 && (
+                              <div className="yf-sources-pill-row">
                                 <button
                                   type="button"
+                                  className="yf-sources-favicon-pill"
                                   onClick={() =>
-                                    setExpandedSourcesMsgIds((prev) => ({
-                                      ...prev,
-                                      [msg.id]: !prev[msg.id],
-                                    }))
+                                    setSourcesSheet({
+                                      messageId: msg.id,
+                                      sources: turnSources,
+                                    })
                                   }
-                                  aria-expanded={isSourcesExpanded}
-                                  style={{
-                                    minHeight: 40,
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: 6,
-                                    padding: "0 12px",
-                                    borderRadius: 999,
-                                    border: "1px solid rgba(255, 255, 255, 0.12)",
-                                    background: "rgba(255, 255, 255, 0.04)",
-                                    color: "inherit",
-                                    fontSize: 12.5,
-                                    fontWeight: 500,
-                                    cursor: "pointer",
-                                    touchAction: "manipulation",
-                                  }}
+                                  data-testid={`button-chat-sources-${msg.id}`}
                                 >
-                                  <Globe size={14} aria-hidden="true" />
+                                  <span className="yf-sources-favicon-stack" aria-hidden="true">
+                                    {turnSources.slice(0, 3).map((src, idx) => (
+                                      <span
+                                        className="yf-sources-favicon-ring"
+                                        key={`${src.id}_${idx}`}
+                                      >
+                                        <SourceFavicon
+                                          faviconUrl={src.faviconUrl}
+                                          domain={src.domain}
+                                          size={16}
+                                        />
+                                      </span>
+                                    ))}
+                                  </span>
                                   <span>
                                     {isArChat
-                                      ? `المصادر (${msgSources.length})`
-                                      : `Sources (${msgSources.length})`}
+                                      ? turnSources.length === 1
+                                        ? "مصدر واحد"
+                                        : turnSources.length === 2
+                                          ? "مصدران"
+                                          : `${turnSources.length} مصادر`
+                                      : isFrChat
+                                        ? turnSources.length === 1
+                                          ? "1 source"
+                                          : `${turnSources.length} sources`
+                                        : turnSources.length === 1
+                                          ? "1 source"
+                                          : `${turnSources.length} sources`}
                                   </span>
-                                  <ChevronDown
-                                    size={14}
-                                    aria-hidden="true"
-                                    style={{
-                                      transform: isSourcesExpanded ? "rotate(180deg)" : undefined,
-                                      transition: "transform 150ms ease",
-                                    }}
-                                  />
                                 </button>
-                                {isSourcesExpanded && (
-                                  <div
-                                    style={{
-                                      display: "flex",
-                                      flexWrap: "wrap",
-                                      gap: 8,
-                                      marginTop: 8,
-                                      maxWidth: "100%",
-                                    }}
-                                  >
-                                    {msgSources.map((src, sIdx) => {
-                                      const safeHref = sanitizeExternalUrl(src.url);
-                                      if (!safeHref) return null;
-                                      const domainLabel =
-                                        src.domain ||
-                                        (() => {
-                                          try {
-                                            return new URL(safeHref).hostname.replace(/^www\./i, "");
-                                          } catch {
-                                            return safeHref;
-                                          }
-                                        })();
-                                      return (
-                                        <a
-                                          key={`${safeHref}_${sIdx}`}
-                                          href={safeHref}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          title={src.title}
-                                          style={{
-                                            minHeight: 40,
-                                            display: "inline-flex",
-                                            alignItems: "center",
-                                            gap: 6,
-                                            padding: "4px 10px",
-                                            borderRadius: 10,
-                                            border: "1px solid rgba(255, 255, 255, 0.12)",
-                                            background: "rgba(255, 255, 255, 0.03)",
-                                            color: "inherit",
-                                            fontSize: 12,
-                                            textDecoration: "none",
-                                            maxWidth: "100%",
-                                            minWidth: 0,
-                                          }}
-                                        >
-                                          <span style={{ opacity: 0.65, fontWeight: 600 }}>
-                                            [{sIdx + 1}]
-                                          </span>
-                                          <span
-                                            dir="ltr"
-                                            style={{
-                                              overflow: "hidden",
-                                              textOverflow: "ellipsis",
-                                              whiteSpace: "nowrap",
-                                              maxWidth: 180,
-                                            }}
-                                          >
-                                            {domainLabel}
-                                          </span>
-                                          <ExternalLink size={12} aria-hidden="true" />
-                                        </a>
-                                      );
-                                    })}
-                                  </div>
-                                )}
                               </div>
                             )}
                             <div
@@ -7227,28 +7267,6 @@ ${candidate}` : candidate));
                             >
                               <ThumbsDown size={15} />
                             </button>
-                            {msgSources.length > 0 && (
-                              <button
-                                type="button"
-                                className="yf-sources-btn"
-                                onClick={() =>
-                                  setSourcesSheet({
-                                    messageId: msg.id,
-                                    sources: msgSources,
-                                  })
-                                }
-                                data-testid={`button-chat-sources-${msg.id}`}
-                              >
-                                <Link2 size={13} aria-hidden="true" />
-                                <span>
-                                  {isArChat
-                                    ? `المصادر (${msgSources.length})`
-                                    : isFrChat
-                                      ? `Sources (${msgSources.length})`
-                                      : `Sources (${msgSources.length})`}
-                                </span>
-                              </button>
-                            )}
 
                             <button
                               type="button"
@@ -7315,11 +7333,6 @@ ${candidate}` : candidate));
           )}
 
           <footer className="chat-compose-area">
-            {toast && (
-              <div className="chat-status-toast" role="status">
-                {toast}
-              </div>
-            )}
             {listening && (
               <div className="chat-voice-banner" role="status">
                 <span className="chat-voice-dot" aria-hidden="true" />
@@ -7409,11 +7422,7 @@ ${candidate}` : candidate));
                       ) : (
                         <span className="chat-att-icon" aria-hidden="true">
                           {att.status === "processing" || att.status === "uploading" ? (
-                            <span className="yf-thinking-dots" style={{ transform: "scale(0.75)" }}>
-                              <span />
-                              <span />
-                              <span />
-                            </span>
+                            <BrokenRingLoader size={14} color="#f5c451" speed={1.3} />
                           ) : att.status === "error" ? (
                             <AlertCircle size={15} />
                           ) : att.kind === "video" ? (
@@ -8970,134 +8979,26 @@ ${candidate}` : candidate));
         </div>
       )}
 
-      {/* Kimi/Claude-Style Execution Summary Draggable Bottom Sheet */}
+      {/* Claude-Style Real Activity Summary & Search Query Drill-Down Sheet */}
       {(() => {
         const liveSummaryMsg = summarySheet
           ? messages.find((m) => m.id === summarySheet.messageId)
           : undefined;
-        const liveSummary = summarySheet
-          ? summarizeExecutionSteps(
-              liveSummaryMsg?.progressSteps ?? summarySheet.steps,
-              locale,
-              {
-                isActive: Boolean(
-                  liveSummaryMsg && sending && streamId === liveSummaryMsg.id,
-                ),
-                stopped: liveSummaryMsg?.stopped,
-              },
-            )
-          : null;
+        const liveStepsForSheet =
+          liveSummaryMsg?.activitySteps ?? summarySheet?.activitySteps ?? [];
+        const sheetIsStreaming = Boolean(
+          liveSummaryMsg && sending && streamId === liveSummaryMsg.id,
+        );
         return (
-          <SmoothBottomSheet
+          <ActivitySummarySheet
             open={summarySheet !== null}
-            title={
-              summarySheet?.title ??
-              (isArChat ? "ملخص" : isFrChat ? "Résumé" : "Summary")
-            }
-            dir={isRtl ? "rtl" : "ltr"}
+            steps={liveStepsForSheet}
+            isStreaming={sheetIsStreaming}
             locale={locale}
-            initialHeight="tall"
-            testId="chat-summary-sheet"
+            dir={isRtl ? "rtl" : "ltr"}
             onClose={() => setSummarySheet(null)}
-          >
-            {liveSummary && (
-              <div className="yf-kimi-summary-timeline">
-                {liveSummary.steps.map((step) => {
-                  const isOpen =
-                    expandedSummaryStep[step.id] ?? step.status === "failed";
-                  const detailText = step.detail?.trim() ?? "";
-                  const hasDetail = detailText.length > 0;
-                  const isAction = isActionStepKind(step.kind);
-                  const showStatusNote =
-                    step.status === "failed" || step.status === "cancelled";
-                  const statusNote = showStatusNote
-                    ? getStepStatusLabel(step.status, locale)
-                    : "";
-                  const nodeContent =
-                    step.status === "running" ? (
-                      <LoaderCircle
-                        size={14}
-                        className="loading-spinner"
-                        aria-hidden="true"
-                      />
-                    ) : step.status === "failed" ? (
-                      <XCircle size={15} aria-hidden="true" />
-                    ) : step.status === "cancelled" ? (
-                      <AlertCircle size={15} aria-hidden="true" />
-                    ) : isAction ? (
-                      renderStepKindIcon(step.kind, 16)
-                    ) : (
-                      <span className="yf-kimi-timeline-dot" aria-hidden="true" />
-                    );
-
-                  const rowBody = (
-                    <>
-                      <span
-                        className={`yf-kimi-timeline-node${isAction ? " is-icon" : " is-dot"}`}
-                        aria-hidden="true"
-                      >
-                        {nodeContent}
-                      </span>
-                      <span className="yf-kimi-timeline-content">
-                        <span className="yf-kimi-timeline-title-row">
-                          <span className="yf-kimi-timeline-label" dir="auto">
-                            {step.label}
-                          </span>
-                          {hasDetail && (
-                            <ChevronRight
-                              size={14}
-                              className={`yf-kimi-timeline-chevron${isOpen ? " is-open" : ""}`}
-                              aria-hidden="true"
-                            />
-                          )}
-                        </span>
-                        {showStatusNote && (
-                          <span
-                            className={`yf-kimi-timeline-note is-${step.status}`}
-                            dir="auto"
-                          >
-                            {statusNote}
-                          </span>
-                        )}
-                      </span>
-                    </>
-                  );
-
-                  return (
-                    <div
-                      key={step.id}
-                      className={`yf-kimi-timeline-row is-${step.status}${isAction ? " is-action" : " is-status"}`}
-                    >
-                      {hasDetail ? (
-                        <button
-                          type="button"
-                          className="yf-kimi-timeline-head is-expandable"
-                          aria-expanded={isOpen}
-                          onClick={() =>
-                            setExpandedSummaryStep((prev) => ({
-                              ...prev,
-                              [step.id]: !prev[step.id],
-                            }))
-                          }
-                        >
-                          {rowBody}
-                        </button>
-                      ) : (
-                        <div className="yf-kimi-timeline-head is-static">
-                          {rowBody}
-                        </div>
-                      )}
-                      {hasDetail && isOpen && (
-                        <div className="yf-kimi-timeline-detail" dir="auto">
-                          {detailText}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </SmoothBottomSheet>
+            onSelectSource={(src) => setSourceActionSources([src])}
+          />
         );
       })()}
 
@@ -9205,57 +9106,28 @@ ${candidate}` : candidate));
         })()}
       </SmoothBottomSheet>
 
-      <SmoothBottomSheet
+      <SourcesListSheet
         open={sourcesSheet !== null}
-        title={
-          sourcesSheet
-            ? isArChat
-              ? `المصادر والروابط (${sourcesSheet.sources.length})`
-              : isFrChat
-                ? `Sources et liens (${sourcesSheet.sources.length})`
-                : `Sources & Links (${sourcesSheet.sources.length})`
-            : ""
-        }
-        dir={isRtl ? "rtl" : "ltr"}
+        sources={sourcesSheet?.sources ?? []}
         locale={locale}
-        testId="chat-sources-sheet"
+        dir={isRtl ? "rtl" : "ltr"}
         onClose={() => setSourcesSheet(null)}
-      >
-        {sourcesSheet && (
-          <div className="yf-sources-list">
-            {sourcesSheet.sources.map((src, sIdx) => (
-              <div className="yf-source-row" key={`${src.url}-${sIdx}`}>
-                <div className="yf-source-meta">
-                  <strong dir="auto">{src.title}</strong>
-                  <span dir="ltr">{src.url}</span>
-                </div>
-                <div className="yf-source-actions">
-                  <button
-                    type="button"
-                    className="yf-link-action-btn is-primary"
-                    onClick={() => {
-                      if (isSafeExternalUrl(src.url)) {
-                        window.open(src.url, "_blank", "noopener,noreferrer");
-                      }
-                    }}
-                  >
-                    <ExternalLink size={14} aria-hidden="true" />
-                    <span>{isArChat ? "فتح" : "Open"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="yf-link-action-btn"
-                    onClick={() => void copyText(src.url)}
-                  >
-                    <Copy size={14} aria-hidden="true" />
-                    <span>{ui.copy}</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </SmoothBottomSheet>
+        onSelectSource={(src) => setSourceActionSources([src])}
+      />
+
+      <SourceActionSheet
+        sources={sourceActionSources}
+        locale={locale}
+        dir={isRtl ? "rtl" : "ltr"}
+        onClose={() => setSourceActionSources(null)}
+        onCopied={() => showToast(ui.copied)}
+      />
+
+      {toast && (
+        <div className="chat-status-toast is-floating" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
 
       <AgentTaskDrawer
         open={tasksDrawerOpen}

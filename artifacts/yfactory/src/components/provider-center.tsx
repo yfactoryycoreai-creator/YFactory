@@ -11,7 +11,6 @@ import {
   Globe,
   KeyRound,
   Layers,
-  LoaderCircle,
   Pencil,
   Plus,
   RefreshCw,
@@ -78,6 +77,9 @@ import {
   UnlockVaultSheet,
   VaultLockedBanner,
 } from '@/components/vault-recovery-sheets';
+import { BrokenRingLoader } from '@/components/ui/ActivityLoaders';
+import { useBackEntry } from '@/hooks/use-back-entry';
+import { BACK_PRIORITY } from '@/lib/platform/backStack';
 import './provider-center.css';
 
 type ProviderCenterProps = {
@@ -534,6 +536,10 @@ export default function ProviderCenter({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialModelTarget?.provider ?? null,
   );
+  useBackEntry(selectedId !== null, () => setSelectedId(null), {
+    priority: BACK_PRIORITY.subView + 1,
+    kind: 'view',
+  });
   const [detail, setDetail] = useState<ProviderDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
@@ -1248,7 +1254,7 @@ export default function ProviderCenter({
 
         {detailLoading ? (
           <div className="pc-empty-box">
-            <LoaderCircle className="loading-spinner" size={22} />
+            <BrokenRingLoader size={22} label={ui.loading} />
           </div>
         ) : !p ? (
           <div className="pc-banner-err" role="alert">
@@ -1645,7 +1651,7 @@ export default function ProviderCenter({
                       disabled={keyBusy || !resolveNewKeyValue() || !newKeyRelayValid}
                       data-testid="button-pc-save-key"
                     >
-                      {keyBusy && <LoaderCircle className="loading-spinner" size={14} />}
+                      {keyBusy && <BrokenRingLoader size={14} />}
                       <span>{ui.saveKey}</span>
                     </button>
                     <button
@@ -1730,7 +1736,7 @@ export default function ProviderCenter({
                             data-testid={`button-pc-test-key-${k.id}`}
                           >
                             {testingKeyId === k.id ? (
-                              <LoaderCircle className="loading-spinner" size={13} />
+                              <BrokenRingLoader size={14} />
                             ) : (
                               <Wifi size={13} />
                             )}
@@ -1978,7 +1984,7 @@ export default function ProviderCenter({
 
               {liveLoading && (
                 <div className="pc-banner-ok">
-                  <LoaderCircle className="loading-spinner" size={15} />
+                  <BrokenRingLoader size={14} />
                   <span>{ui.loadingLive}</span>
                 </div>
               )}
@@ -2102,7 +2108,7 @@ export default function ProviderCenter({
                             onClick={() => void handleToggleModel(m.modelId)}
                           >
                             {busy ? (
-                              <LoaderCircle className="loading-spinner" size={14} />
+                              <BrokenRingLoader size={14} />
                             ) : enabled ? (
                               <Check size={14} />
                             ) : (
@@ -2255,7 +2261,7 @@ export default function ProviderCenter({
               data-testid="button-sync-all-models"
             >
               {syncingAll ? (
-                <LoaderCircle className="loading-spinner" size={14} />
+                <BrokenRingLoader size={14} />
               ) : (
                 <RefreshCw size={14} />
               )}
@@ -2289,7 +2295,7 @@ export default function ProviderCenter({
         )}
       </div>
 
-      {/* Primary Section Tabs: Official / Custom URL / Auto-Switch & Routing */}
+      {/* Primary Section Tabs: Official | Custom URL | Routing */}
       <div className="pc-v2-primary-tabs" role="tablist" aria-label="Provider Center sections">
         <button
           type="button"
@@ -2299,7 +2305,7 @@ export default function ProviderCenter({
           onClick={() => setSectionTab('official')}
           data-testid="tab-pc-official"
         >
-          {isAr ? 'المزودون الرسميون' : 'Official Providers'}
+          {isAr ? 'الرسميون' : locale.toLowerCase().startsWith('fr') ? 'Officiels' : 'Official'}
         </button>
         <button
           type="button"
@@ -2309,7 +2315,7 @@ export default function ProviderCenter({
           onClick={() => setSectionTab('custom')}
           data-testid="tab-pc-custom"
         >
-          {isAr ? 'بوابات مخصصة / URL' : 'Third-Party / Custom URL'}
+          {isAr ? 'روابط مخصصة' : locale.toLowerCase().startsWith('fr') ? 'URL perso' : 'Custom URL'}
         </button>
         <button
           type="button"
@@ -2319,7 +2325,7 @@ export default function ProviderCenter({
           onClick={() => setSectionTab('routing')}
           data-testid="tab-pc-routing"
         >
-          {isAr ? 'التبديل التلقائي والتوجيه' : 'Auto-Switch & Routing'}
+          {isAr ? 'التوجيه' : locale.toLowerCase().startsWith('fr') ? 'Routage' : 'Routing'}
         </button>
       </div>
 
@@ -2342,19 +2348,21 @@ export default function ProviderCenter({
             </div>
           )}
 
-          <div className="pc-stats-row">
-            <div className="pc-stat-card">
+          <div className="pc-stats-strip" role="status" aria-live="polite">
+            <span className="pc-stats-strip-item">
               <strong>{providers.length}</strong>
               <span>{ui.statProviders}</span>
-            </div>
-            <div className="pc-stat-card">
+            </span>
+            <span className="pc-stats-strip-sep" aria-hidden="true">·</span>
+            <span className="pc-stats-strip-item">
               <strong>{connectedCount}</strong>
               <span>{ui.statConnected}</span>
-            </div>
-            <div className="pc-stat-card">
+            </span>
+            <span className="pc-stats-strip-sep" aria-hidden="true">·</span>
+            <span className="pc-stats-strip-item">
               <strong>{audit?.verifiedActiveModels ?? 0}</strong>
               <span>{ui.statModels}</span>
-            </div>
+            </span>
           </div>
 
           <ProviderDiagnosticsBar
@@ -2420,7 +2428,7 @@ export default function ProviderCenter({
 
           {loading ? (
             <div className="pc-empty-box">
-              <LoaderCircle className="loading-spinner" size={22} />
+              <BrokenRingLoader size={22} label={ui.loading} />
               <p>{ui.loading}</p>
             </div>
           ) : filteredProviders.length === 0 ? (

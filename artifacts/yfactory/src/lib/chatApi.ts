@@ -63,6 +63,7 @@ import {
   recordModelCooldown,
   type AutoSwitchEvent,
 } from "@/lib/providers/autoSwitch";
+import type { TurnActivityStep } from "@/lib/ysearch/citations";
 
 export type { AutoSwitchEvent };
 
@@ -135,9 +136,15 @@ export type StoredGeneratedFileRef = {
 };
 
 export type StoredChatSource = {
+  id?: string;
+  index?: number;
   title: string;
   url: string;
   domain?: string;
+  publisherLabel?: string;
+  snippet?: string;
+  faviconUrl?: string;
+  citedInText?: boolean;
 };
 
 export type StoredChatProgressStep = {
@@ -164,6 +171,7 @@ export type StoredChatMessage = {
   generatedFiles?: StoredGeneratedFileRef[];
   sources?: StoredChatSource[];
   progressSteps?: StoredChatProgressStep[];
+  activitySteps?: TurnActivityStep[];
   thinkingDurationMs?: number;
   createdAt: number;
 };
@@ -433,6 +441,7 @@ async function runChatWithAutoSwitch(
     stream: boolean;
     signal?: AbortSignal;
     onDelta?: (chunk: string) => void;
+    onReasoningDelta?: (chunk: string) => void;
     onRetry?: (info: DirectRetryInfo) => void;
     onAutoSwitch?: (event: AutoSwitchEvent) => void;
   },
@@ -521,6 +530,7 @@ async function runChatWithAutoSwitch(
           if (chunk) emittedAnyDelta = true;
           options.onDelta?.(chunk);
         },
+        onReasoningDelta: options.onReasoningDelta,
         onRetry: options.onRetry,
         onKeySuccess: (keyId) => {
           void clearBrowserKeyFailure(keyId);
@@ -626,6 +636,7 @@ export async function streamChatCompletionDetailed(
   options: {
     signal?: AbortSignal;
     onDelta: (chunk: string) => void;
+    onReasoningDelta?: (chunk: string) => void;
     onRetry?: (info: DirectRetryInfo) => void;
     onAutoSwitch?: (event: AutoSwitchEvent) => void;
   },
@@ -634,6 +645,7 @@ export async function streamChatCompletionDetailed(
     stream: true,
     signal: options.signal,
     onDelta: options.onDelta,
+    onReasoningDelta: options.onReasoningDelta,
     onRetry: options.onRetry,
     onAutoSwitch: options.onAutoSwitch,
   });
@@ -791,6 +803,46 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
     }
     if (Array.isArray(m.progressSteps)) {
       msg.progressSteps = stripUndefined(m.progressSteps.slice(0, 24)) as StoredChatProgressStep[];
+    }
+    if (Array.isArray(m.activitySteps)) {
+      const cleaned = m.activitySteps.slice(0, 24).map((step) => {
+        if (!step || typeof step !== "object") return null;
+        const s = step as Partial<TurnActivityStep>;
+        const next: Record<string, unknown> = {
+          id: typeof s.id === "string" ? s.id.slice(0, 64) : `act_${Math.random().toString(36).slice(2, 8)}`,
+          type:
+            s.type === "thinking" ||
+            s.type === "web_search" ||
+            s.type === "page_read" ||
+            s.type === "tool_call" ||
+            s.type === "file_created"
+              ? s.type
+              : "tool_call",
+          label: typeof s.label === "string" ? s.label.slice(0, 200) : "",
+          status:
+            s.status === "running" || s.status === "done" || s.status === "error"
+              ? s.status
+              : "done",
+        };
+        if (typeof s.query === "string" && s.query.trim()) next.query = s.query.trim().slice(0, 240);
+        if (typeof s.domain === "string" && s.domain.trim()) next.domain = s.domain.trim().slice(0, 120);
+        if (typeof s.url === "string" && s.url.trim()) next.url = s.url.trim().slice(0, 1024);
+        if (typeof s.detail === "string" && s.detail.trim()) next.detail = s.detail.trim().slice(0, 4000);
+        if (typeof s.timestamp === "number" && Number.isFinite(s.timestamp)) next.timestamp = Math.round(s.timestamp);
+        if (Array.isArray(s.results) && s.results.length > 0) {
+          next.results = s.results.slice(0, 12).map((r) => stripUndefined({
+            title: typeof r?.title === "string" ? r.title.slice(0, 200) : "",
+            url: typeof r?.url === "string" ? r.url.slice(0, 1024) : "",
+            domain: typeof r?.domain === "string" ? r.domain.slice(0, 120) : "",
+            snippet: typeof r?.snippet === "string" ? r.snippet.slice(0, 320) : undefined,
+            faviconUrl: typeof r?.faviconUrl === "string" ? r.faviconUrl.slice(0, 320) : undefined,
+          }));
+        }
+        return stripUndefined(next) as TurnActivityStep;
+      }).filter((x): x is TurnActivityStep => x !== null && Boolean(x.label));
+      if (cleaned.length > 0) {
+        msg.activitySteps = cleaned;
+      }
     }
     if (
       typeof m.thinkingDurationMs === "number" &&

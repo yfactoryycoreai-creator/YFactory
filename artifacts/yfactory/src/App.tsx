@@ -55,6 +55,7 @@ import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
 import SplashAnimation from '@/components/SplashAnimation';
 import { AppUpdateBanner } from '@/components/app-update-banner';
 import { notifyOtaAppReady } from '@/lib/platform/appUpdater';
+import { BACK_EXIT_TOAST_EVENT } from '@/lib/navigation/backStack';
 import { openYFactoryExportSheet } from '@/lib/yfactoryExportBus';
 import LanguagePickerDialog from '@/components/language-picker-dialog';
 import InAppCameraModal from '@/components/in-app-camera-modal';
@@ -1879,9 +1880,46 @@ function App() {
         <Toaster />
         <AppUpdateBanner />
         <YFactoryExportSheetHost />
+        <RootExitToastHost />
         {showSplash && <SplashAnimation onComplete={handleSplashComplete} />}
       </TooltipProvider>
     </QueryClientProvider>
+  );
+}
+
+function RootExitToastHost() {
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const onToast = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      const text = detail?.message?.trim();
+      if (!text) return;
+      setMessage(text);
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setMessage(null);
+        timer = null;
+      }, 1800);
+    };
+    window.addEventListener(BACK_EXIT_TOAST_EVENT, onToast);
+    return () => {
+      window.removeEventListener(BACK_EXIT_TOAST_EVENT, onToast);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
+
+  if (!message) return null;
+  return (
+    <div
+      className="yf-exit-toast"
+      role="status"
+      aria-live="polite"
+      data-testid="app-exit-toast"
+    >
+      {message}
+    </div>
   );
 }
 

@@ -124,157 +124,23 @@ export function stripStreamingActionBlocks(raw: string): string {
   return out.trim();
 }
 
-type StepDef = {
-  id: string;
-  rank: number;
-  kind: ChatProgressStepKind;
-  label: string;
-  detail?: string;
-};
+const LEGACY_BOILERPLATE_STEP_IDS = new Set([
+  'understanding',
+  'analyzing',
+  'executing',
+  'generating',
+  'reviewing',
+  'stream',
+  'save',
+]);
 
-export function buildChatProgressSteps(input: {
-  locale: string;
-  hasAttachments: boolean;
-  isAgentTask: boolean;
-  willCreateFile?: boolean;
-  stage: ChatProgressStage;
-  failed?: boolean;
-  cancelled?: boolean;
-  attachmentNames?: string[];
-  createdFileNames?: string[];
-  modelName?: string;
-}): ChatProgressStep[] {
-  const lower = (input.locale || 'en').toLowerCase();
-  const isAr = lower.startsWith('ar');
-  const isFr = lower.startsWith('fr');
-
-  const defs: StepDef[] = [
-    {
-      id: 'understanding',
-      rank: 0,
-      kind: 'think',
-      label: isAr
-        ? 'فهم الطلب وتحديد خطة العمل'
-        : isFr
-          ? 'Analyse de la demande et planification'
-          : 'Understanding request & planning workflow',
-      detail: input.modelName
-        ? isAr
-          ? `النموذج المستخدم: ${input.modelName}`
-          : `Model: ${input.modelName}`
-        : undefined,
-    },
-  ];
-
-  if (input.hasAttachments) {
-    const names = (input.attachmentNames ?? []).slice(0, 4).join('، ');
-    defs.push({
-      id: 'analyzing',
-      rank: 1,
-      kind: 'file',
-      label: isAr
-        ? 'قراءة وتحليل المرفقات والسياق'
-        : isFr
-          ? 'Lecture et analyse des pièces jointes'
-          : 'Reading & analyzing attachments',
-      detail: names
-        ? isAr
-          ? `الملفات المقروءة: ${names}`
-          : `Files read: ${names}`
-        : undefined,
-    });
-  }
-
-  if (input.isAgentTask) {
-    defs.push({
-      id: 'executing',
-      rank: 2,
-      kind: 'tool',
-      label: isAr
-        ? 'تجهيز الأدوات وتنفيذ المهمة'
-        : isFr
-          ? 'Sélection des outils et exécution'
-          : 'Running tools & executing task',
-    });
-  }
-
-  defs.push({
-    id: 'generating',
-    rank: 3,
-    kind: 'think',
-    label: isAr
-      ? 'صياغة المحتوى والنتيجة النهائية'
-      : isFr
-        ? 'Rédaction du contenu et de la réponse'
-        : 'Drafting structured content & answer',
-  });
-
-  if (input.willCreateFile || (input.createdFileNames && input.createdFileNames.length > 0)) {
-    const fileNames = (input.createdFileNames ?? []).join('، ');
-    defs.push({
-      id: 'building_files',
-      rank: 4,
-      kind: 'build',
-      label: isAr
-        ? 'إنشاء وتجهيز الملفات القابلة للتنزيل'
-        : isFr
-          ? 'Génération des fichiers téléchargeables'
-          : 'Building downloadable files',
-      detail: fileNames
-        ? isAr
-          ? `الملفات المُنشأة: ${fileNames}`
-          : `Created files: ${fileNames}`
-        : isAr
-          ? 'جارٍ تحويل المحتوى إلى ملف حقيقي محفوظ في المحادثة...'
-          : 'Packaging file and attaching to conversation...',
-    });
-  }
-
-  defs.push({
-    id: 'reviewing',
-    rank: 5,
-    kind: 'review',
-    label: isAr
-      ? 'مراجعة المخرجات وتأكيد الجاهزية'
-      : isFr
-        ? 'Vérification finale du résultat'
-        : 'Final verification & delivery',
-  });
-
-  const stageOrder: Record<ChatProgressStage, number> = {
-    understanding: 0,
-    analyzing: 1,
-    executing: 2,
-    generating: 3,
-    building_files: 4,
-    reviewing: 5,
-    done: 6,
-  };
-  const currentRank = stageOrder[input.stage];
-
-  return defs.map((def) => {
-    let status: ChatProgressStepStatus;
-    if (input.stage === 'done') {
-      status = 'completed';
-    } else if (def.rank < currentRank) {
-      status = 'completed';
-    } else if (def.rank === currentRank) {
-      status = input.cancelled
-        ? 'cancelled'
-        : input.failed
-          ? 'failed'
-          : 'running';
-    } else {
-      status = 'pending';
-    }
-    return {
-      id: def.id,
-      label: def.label,
-      kind: def.kind,
-      status,
-      ...(def.detail ? { detail: def.detail } : {}),
-    };
-  });
+/**
+ * Returns true for synthetic placeholder progress steps saved by older versions
+ * so they are never displayed in the new real-event activity timeline.
+ */
+export function isLegacyBoilerplateStep(step: ChatProgressStep): boolean {
+  if (!step) return true;
+  return LEGACY_BOILERPLATE_STEP_IDS.has(step.id);
 }
 
 /* ==================== LIVE EXECUTION TIMELINE HELPERS ==================== */

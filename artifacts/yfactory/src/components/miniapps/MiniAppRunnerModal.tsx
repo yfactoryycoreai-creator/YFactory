@@ -279,7 +279,7 @@ export default function MiniAppRunnerModal({
           alignItems: "center",
           gap: 8,
           padding: "8px 10px",
-          paddingTop: "max(8px, env(safe-area-inset-top))",
+          paddingTop: "calc(8px + var(--yf-safe-top, env(safe-area-inset-top, 0px)))",
           borderBottom: "1px solid rgba(255, 255, 255, 0.1)",
           background: "#1B1B1A",
           minHeight: 56,
