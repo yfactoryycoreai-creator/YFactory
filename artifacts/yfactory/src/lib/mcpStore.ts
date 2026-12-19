@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { McpToolDefinition } from "@/lib/mcpApi";
+import type { AgentMcpRole } from "@/lib/mcp/mcpPresets";
 
 export type McpCatalogCategory =
   | "all"
@@ -29,6 +30,8 @@ export type StoredMcpServer = {
   id: string;
   catalogId?: string;
   presetId?: string;
+  agentRole?: AgentMcpRole;
+  customRoleNote?: string;
   transportMode?: "auto" | "streamable-http" | "sse";
   requiresApprovalByDefault?: boolean;
   autoApproveTools?: boolean;

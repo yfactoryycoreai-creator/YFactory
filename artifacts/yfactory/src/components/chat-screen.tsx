@@ -131,6 +131,11 @@ import {
   type NormalizedMcpMediaOutput,
 } from "@/lib/mcp/googleFlowAdapter";
 import { resolveMcpServerSecrets } from "@/lib/mcp/mcpVaultSecrets";
+import {
+  buildConnectedAgentTeamPrompt,
+  formatAgentMcpActivityLabel,
+  isAiAgentMcpServer,
+} from "@/lib/mcp/agentMcpBridge";
 import McpMediaPreview from "@/components/mcp/mcp-media-preview";
 import {
   buildFaviconUrl,
@@ -786,12 +791,16 @@ function buildCtx(
   const primaryScope: SkillScope = effective.fullAgent ? "all" : "chat";
   const directive = buildSkillsSystemDirective(primaryScope, extraScopes);
   const connCtx = effective.canConnectors ? buildMcpChatSystemContext() : "";
+  const agentTeamCtx = effective.canConnectors
+    ? buildConnectedAgentTeamPrompt(readMcpStore().servers)
+    : "";
 
   const trailingBlocks = [
     projectCtx.systemBlock,
     storySuffix,
     directive,
     connCtx,
+    agentTeamCtx,
   ].filter(Boolean);
 
   const systemContent = [
@@ -3949,16 +3958,31 @@ ${candidate}` : candidate));
           collectedToolChips.push(chip);
           syncTurnMetaToUi();
 
+          const isAgentMcp = isAiAgentMcpServer(route?.server);
           const mcpActId = `tool_${tc.id}_${round}`;
+          const mcpRunningLabel = isAgentMcp
+            ? tr(
+                formatAgentMcpActivityLabel(route?.server, displayTool, "ar"),
+                formatAgentMcpActivityLabel(route?.server, displayTool, "fr"),
+                formatAgentMcpActivityLabel(route?.server, displayTool, "en"),
+              )
+            : tr(
+                `تشغيل أداة: ${displayTool}`,
+                `Exécution : ${displayTool}`,
+                `Running MCP tool: ${displayTool}`,
+              );
+          const mcpDoneLabel = isAgentMcp
+            ? tr(
+                formatAgentMcpActivityLabel(route?.server, displayTool, "ar"),
+                formatAgentMcpActivityLabel(route?.server, displayTool, "fr"),
+                formatAgentMcpActivityLabel(route?.server, displayTool, "en"),
+              )
+            : `${displayServer} · ${displayTool}`;
           upsertActivity({
             id: mcpActId,
             type: "tool_call",
             status: "running",
-            label: tr(
-              `تشغيل أداة: ${displayTool}`,
-              `Exécution : ${displayTool}`,
-              `Running MCP tool: ${displayTool}`,
-            ),
+            label: mcpRunningLabel,
             detail: displayServer,
           });
 
@@ -4030,7 +4054,7 @@ ${candidate}` : candidate));
               id: mcpActId,
               type: "tool_call",
               status: res.isError ? "error" : "done",
-              label: `${displayServer} · ${displayTool}`,
+              label: mcpDoneLabel,
             });
             toolResultMessages.push({
               role: "tool",
@@ -4054,7 +4078,7 @@ ${candidate}` : candidate));
               id: mcpActId,
               type: "tool_call",
               status: "error",
-              label: `${displayServer} · ${displayTool}`,
+              label: mcpDoneLabel,
               detail: errMsg,
             });
             toolResultMessages.push({
