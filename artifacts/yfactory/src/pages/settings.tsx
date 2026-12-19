@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBackEntry } from '@/hooks/use-back-entry';
+import { BACK_PRIORITY } from '@/lib/platform/backStack';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -21,6 +22,7 @@ import {
   LockKeyhole,
   LogOut,
   MessageCircle,
+  Monitor,
   Moon,
   Pencil,
   RefreshCw,
@@ -63,21 +65,24 @@ import {
   isSpeechSynthesisSupported,
   listRealSpeechVoices,
   markDisplayNamePromptCompleted,
-  readAppTheme,
+  readAppThemeMode,
   readChatFontSize,
   readDefaultAppSection,
   readNotificationsEnabled,
   readPreferredVoiceUri,
   readSavedDisplayName,
+  resolveAppTheme,
   sanitizeDisplayName,
   stopSpeechPreview,
+  subscribeSystemThemeChange,
   toggleAppNotifications,
-  writeAppTheme,
+  writeAppThemeMode,
   writeChatFontSize,
   writeDefaultAppSection,
   writePreferredVoiceUri,
   writeSavedDisplayName,
   type AppTheme,
+  type AppThemeMode,
   type ChatFontSizeLevel,
   type DefaultAppSection,
   type NotificationAvailability,
@@ -94,9 +99,12 @@ import {
 } from '@/lib/e2eeBrowserVault';
 import { updateFirebaseDisplayName } from '@/lib/firebase';
 import {
+  SYSTEM_LANGUAGE_CODE,
   changeAppLanguage,
+  detectSystemLanguageCode,
   findLanguageOption,
   getAvailableLanguages,
+  getStoredLanguageChoice,
   isRtlLanguage,
 } from '@/lib/languages';
 import type { SkillScope } from '@/lib/skillsStore';
@@ -182,6 +190,31 @@ function getSectionMeta(
   };
 }
 
+const VAULT_UI_STATE_KEY = 'yfactory_vault_ui_state';
+type CachedVaultUiState = 'locked' | 'unlocked' | 'uninitialized';
+
+function readCachedVaultUiState(): CachedVaultUiState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(VAULT_UI_STATE_KEY);
+    if (val === 'locked' || val === 'unlocked' || val === 'uninitialized') {
+      return val;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeCachedVaultUiState(state: CachedVaultUiState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(VAULT_UI_STATE_KEY, state);
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export default function SettingsPage({
   user,
   getIdToken,
@@ -199,9 +232,40 @@ export default function SettingsPage({
   const isAr = locale.toLowerCase().startsWith('ar');
   const isFr = locale.toLowerCase().startsWith('fr');
   const currentLang = findLanguageOption(locale);
+  const systemDetectedLang = useMemo(
+    () => findLanguageOption(detectSystemLanguageCode()),
+    [],
+  );
 
   const [subview, setSubview] = useState<SettingsSubview>(initialSubview);
+  const settingsScrollRef = useRef<HTMLDivElement | null>(null);
+  const savedRootScrollTopRef = useRef(0);
+  const prevSubviewRef = useRef<SettingsSubview>(initialSubview);
   const appUpdater = useAppUpdater(false);
+
+  const openSubview = useCallback((next: SettingsSubview) => {
+    if (prevSubviewRef.current === null && next !== null) {
+      savedRootScrollTopRef.current = settingsScrollRef.current?.scrollTop ?? 0;
+    }
+    setSubview(next);
+  }, []);
+
+  useEffect(() => {
+    const prev = prevSubviewRef.current;
+    prevSubviewRef.current = subview;
+    const scroller = settingsScrollRef.current;
+    if (!scroller) return;
+    if (subview === null && prev !== null) {
+      const target = savedRootScrollTopRef.current;
+      requestAnimationFrame(() => {
+        if (settingsScrollRef.current) {
+          settingsScrollRef.current.scrollTop = target;
+        }
+      });
+    } else if (subview !== null && prev !== subview) {
+      scroller.scrollTop = 0;
+    }
+  }, [subview]);
 
   // Storage & key pool
   const [storageUsage, setStorageUsage] = useState<{
@@ -215,10 +279,17 @@ export default function SettingsPage({
 
   // Theme, notifications, auto-nav
   const [chatAutoNavigate, setChatAutoNavigate] = useState<boolean>(readChatAutoNavigate);
-  const [theme, setTheme] = useState<AppTheme>(readAppTheme);
+  const [themeMode, setThemeMode] = useState<AppThemeMode>(readAppThemeMode);
+  const [theme, setTheme] = useState<AppTheme>(() => resolveAppTheme(readAppThemeMode()));
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(readNotificationsEnabled);
   const [notifStatus, setNotifStatus] = useState<NotificationAvailability>(getNotificationAvailability);
   const [notifBusy, setNotifBusy] = useState(false);
+
+  useEffect(() => {
+    return subscribeSystemThemeChange((resolved) => {
+      setTheme(resolved);
+    });
+  }, []);
 
   // Profile Display Name
   const savedLocalName = user.uid ? readSavedDisplayName(user.uid) : '';
@@ -230,7 +301,8 @@ export default function SettingsPage({
 
   // Language subview state
   const [langSearch, setLangSearch] = useState('');
-  const [pendingLangCode, setPendingLangCode] = useState(currentLang.code);
+  const [langChoice, setLangChoice] = useState<string>(getStoredLanguageChoice);
+  const [pendingLangCode, setPendingLangCode] = useState<string>(getStoredLanguageChoice);
   const [langSavedMsg, setLangSavedMsg] = useState('');
 
   // Chat Text Size subview state
@@ -253,7 +325,10 @@ export default function SettingsPage({
   const vaultUi = useMemo(() => getVaultUiStrings(locale), [locale]);
   const accountIdentifier = user.email || user.uid || 'yfactory-account';
 
-  // Vault Security state
+  // Vault Security state (cached non-sensitive UI flag avoids initial flicker)
+  const [cachedVaultState, setCachedVaultState] = useState<CachedVaultUiState | null>(
+    readCachedVaultUiState,
+  );
   const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
   const [localRecoveryKey, setLocalRecoveryKey] = useState<string | null>(null);
   const [revealRecoveryKey, setRevealRecoveryKey] = useState(false);
@@ -282,9 +357,13 @@ export default function SettingsPage({
         const init = await ensureBrowserVaultInitialized();
         const nextStatus = await getBrowserVaultStatus();
         setVaultStatus(nextStatus);
+        setCachedVaultState(nextStatus.state);
+        writeCachedVaultUiState(nextStatus.state);
         setLocalRecoveryKey(init.recoveryKey ?? (await getLocalRecoveryKeyForDisplay()));
       } else {
         setVaultStatus(status);
+        setCachedVaultState(status.state);
+        writeCachedVaultUiState(status.state);
         setLocalRecoveryKey(
           status.state === 'unlocked' ? await getLocalRecoveryKeyForDisplay() : null,
         );
@@ -362,7 +441,9 @@ export default function SettingsPage({
   const displayName = savedName || user.displayName || user.email || t('settings.creator');
 
   useEffect(() => {
-    setPendingLangCode(currentLang.code);
+    const stored = getStoredLanguageChoice();
+    setLangChoice(stored);
+    setPendingLangCode(stored);
   }, [currentLang.code]);
 
   useEffect(() => {
@@ -516,12 +597,10 @@ export default function SettingsPage({
     }
   };
 
-  const handleToggleTheme = () => {
-    setTheme((current) => {
-      const next: AppTheme = current === 'dark' ? 'light' : 'dark';
-      writeAppTheme(next);
-      return next;
-    });
+  const handleSelectThemeMode = (nextMode: AppThemeMode) => {
+    setThemeMode(nextMode);
+    const resolved = writeAppThemeMode(nextMode);
+    setTheme(resolved);
   };
 
   const handleToggleNotifications = async () => {
@@ -617,6 +696,12 @@ export default function SettingsPage({
     }
   };
 
+  const closeActiveSubview = useCallback(() => {
+    stopSpeechPreview();
+    setSpeakingVoiceUri(null);
+    setSubview(null);
+  }, []);
+
   const handleTopBack = () => {
     stopSpeechPreview();
     setSpeakingVoiceUri(null);
@@ -627,8 +712,18 @@ export default function SettingsPage({
     }
   };
 
-  // Settings (and its sub-views) are a sub-view layer on the back stack.
-  useBackEntry(true, handleTopBack, { kind: 'view' });
+  // Separate back-stack entries so closing a sub-view pops ONLY the sub-view
+  // and cleanly re-activates the Settings root entry (never triggering app exit).
+  useBackEntry(subview === null, onBack, {
+    priority: BACK_PRIORITY.subView,
+    kind: 'view',
+    id: 'settings-root',
+  });
+  useBackEntry(subview !== null, closeActiveSubview, {
+    priority: BACK_PRIORITY.subView + 1,
+    kind: 'view',
+    id: `settings-subview-${subview ?? 'none'}`,
+  });
 
   return (
     <main className="auth-screen settings-screen yf-stg-root" data-pb-surface="view" dir={isRtl ? 'rtl' : 'ltr'}>
@@ -660,6 +755,11 @@ export default function SettingsPage({
             <span className="yf-stg-topbar-spacer" aria-hidden="true" />
           )}
         </header>
+
+        <div
+          ref={settingsScrollRef}
+          className={`yf-stg-scroll${subview === 'language' ? ' has-fixed-footer' : ''}`}
+        >
 
         {/* SUBVIEW: SKILLS */}
         {subview === 'skills' && (
@@ -933,6 +1033,49 @@ export default function SettingsPage({
             )}
 
             <div className="yf-stg-option-list">
+              {!langSearch.trim() && (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={pendingLangCode === SYSTEM_LANGUAGE_CODE}
+                  className={`yf-stg-option-card${pendingLangCode === SYSTEM_LANGUAGE_CODE ? ' is-selected' : ''}`}
+                  onClick={() => {
+                    setPendingLangCode(SYSTEM_LANGUAGE_CODE);
+                    setLangSavedMsg('');
+                  }}
+                  data-testid="option-language-system-default"
+                >
+                  <span className="yf-stg-icon" aria-hidden="true">
+                    <Globe2 size={18} />
+                  </span>
+                  <span className="yf-stg-option-copy">
+                    <strong>
+                      {isAr
+                        ? 'لغة النظام (تلقائي حسب الهاتف)'
+                        : isFr
+                          ? 'Par défaut du système (téléphone)'
+                          : 'System Default (Follow Phone Language)'}
+                    </strong>
+                    <small dir="auto">
+                      {isAr
+                        ? `تلقائي · ${systemDetectedLang.nativeName}`
+                        : isFr
+                          ? `Auto · ${systemDetectedLang.nativeName}`
+                          : `Auto · ${systemDetectedLang.nativeName}`}
+                    </small>
+                  </span>
+                  <span className="yf-stg-lang-system-badge">
+                    {isAr ? 'تلقائي' : 'Auto'}
+                  </span>
+                  <span
+                    className={`yf-stg-radio${pendingLangCode === SYSTEM_LANGUAGE_CODE ? ' is-selected' : ''}`}
+                    aria-hidden="true"
+                  >
+                    <span />
+                  </span>
+                </button>
+              )}
+
               {filteredLanguages.map((lang) => {
                 const active = lang.code === pendingLangCode;
                 return (
@@ -957,25 +1100,6 @@ export default function SettingsPage({
                   </button>
                 );
               })}
-            </div>
-
-            <div className="yf-stg-sticky-footer">
-              <button
-                type="button"
-                className="yf-settings-save-btn"
-                style={{ width: '100%' }}
-                disabled={pendingLangCode === currentLang.code}
-                onClick={() => {
-                  changeAppLanguage(pendingLangCode);
-                  setLangSavedMsg(
-                    isAr ? 'تم تطبيق اللغة وحفظها بنجاح.' : 'Language saved & applied.',
-                  );
-                }}
-                data-testid="button-confirm-settings-language"
-              >
-                <Check size={16} aria-hidden="true" />
-                <span>{isAr ? 'تأكيد وحفظ اللغة' : isFr ? 'Confirmer la langue' : 'Confirm & Save Language'}</span>
-              </button>
             </div>
           </div>
         )}
@@ -1237,26 +1361,80 @@ export default function SettingsPage({
         {subview === 'preferences' && (
           <div className="yf-stg-subview" data-testid="settings-subview-preferences">
             <section className="settings-preferences-panel">
-              <div className="settings-preference-row">
+              <div className="yf-theme-block">
                 <div className="settings-preference-copy">
-                  {theme === 'dark' ? <Moon size={19} aria-hidden="true" /> : <Sun size={19} aria-hidden="true" />}
+                  {themeMode === 'system' ? (
+                    <Monitor size={19} aria-hidden="true" />
+                  ) : theme === 'dark' ? (
+                    <Moon size={19} aria-hidden="true" />
+                  ) : (
+                    <Sun size={19} aria-hidden="true" />
+                  )}
                   <span className="settings-secrets-link-copy">
-                    <strong>{theme === 'dark' ? (isAr ? 'الوضع الداكن' : 'Dark Mode') : (isAr ? 'الوضع الفاتح' : 'Light Mode')}</strong>
-                    <small>{theme === 'dark' ? (isAr ? 'مظهر داكن بلمسات ذهبية' : 'Dark workspace with gold accents') : (isAr ? 'مظهر فاتح وواضح' : 'Bright light theme')}</small>
+                    <strong>
+                      {isAr ? 'مظهر التطبيق' : isFr ? 'Thème de l’application' : 'App Theme'}
+                    </strong>
+                    <small>
+                      {themeMode === 'system'
+                        ? isAr
+                          ? `تلقائي حسب الهاتف (${theme === 'dark' ? 'داكن' : 'فاتح'})`
+                          : isFr
+                            ? `Système (${theme === 'dark' ? 'Sombre' : 'Clair'})`
+                            : `Following phone (${theme === 'dark' ? 'Dark' : 'Light'})`
+                        : themeMode === 'dark'
+                          ? isAr
+                            ? 'مظهر داكن بلمسات ذهبية'
+                            : isFr
+                              ? 'Thème sombre'
+                              : 'Dark workspace with gold accents'
+                          : isAr
+                            ? 'مظهر فاتح وواضح'
+                            : isFr
+                              ? 'Thème clair'
+                              : 'Bright high-contrast light theme'}
+                    </small>
                   </span>
                 </div>
-                <div className="settings-preference-state">
-                  <button
-                    type="button"
-                    className={theme === 'dark' ? 'settings-switch is-on' : 'settings-switch'}
-                    role="switch"
-                    aria-checked={theme === 'dark'}
-                    aria-label={t('settings.darkMode')}
-                    onClick={handleToggleTheme}
-                    data-testid="toggle-dark-mode"
-                  >
-                    <span />
-                  </button>
+                <div
+                  className="yf-theme-segmented"
+                  role="radiogroup"
+                  aria-label={isAr ? 'مظهر التطبيق' : isFr ? 'Thème' : 'App Theme'}
+                >
+                  {(
+                    [
+                      {
+                        mode: 'system' as const,
+                        icon: <Monitor size={15} aria-hidden="true" />,
+                        label: isAr ? 'النظام' : isFr ? 'Système' : 'System',
+                      },
+                      {
+                        mode: 'dark' as const,
+                        icon: <Moon size={15} aria-hidden="true" />,
+                        label: isAr ? 'داكن' : isFr ? 'Sombre' : 'Dark',
+                      },
+                      {
+                        mode: 'light' as const,
+                        icon: <Sun size={15} aria-hidden="true" />,
+                        label: isAr ? 'فاتح' : isFr ? 'Clair' : 'Light',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = themeMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`yf-theme-seg-btn${active ? ' is-active' : ''}`}
+                        onClick={() => handleSelectThemeMode(opt.mode)}
+                        data-testid={`button-theme-${opt.mode}`}
+                      >
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1660,7 +1838,7 @@ export default function SettingsPage({
             <button
               type="button"
               className="yf-stg-profile-row"
-              onClick={() => setSubview('profile')}
+              onClick={() => openSubview('profile')}
               data-testid="button-open-profile"
             >
               <UserAvatar
@@ -1685,7 +1863,7 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('skills')}
+                  onClick={() => openSubview('skills')}
                   data-testid="button-open-skills"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><Sparkles size={18} /></span>
@@ -1702,7 +1880,7 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('api-keys')}
+                  onClick={() => openSubview('api-keys')}
                   data-testid="button-open-api-keys"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><LockKeyhole size={18} /></span>
@@ -1716,18 +1894,23 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('vault-security')}
+                  onClick={() => openSubview('vault-security')}
                   data-testid="button-open-vault-security"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><KeyRound size={18} /></span>
                   <span className="yf-stg-copy">
                     <strong>{vaultUi.vaultSecurityTitle}</strong>
                     <small>
-                      {vaultStatus?.state === 'locked'
-                        ? vaultUi.vaultSecuritySubtitleLocked
-                        : vaultStatus?.state === 'unlocked'
-                          ? vaultUi.vaultSecuritySubtitleUnlocked
-                          : vaultUi.vaultSecuritySubtitleInit}
+                      {(() => {
+                        const effectiveState = vaultStatus?.state ?? cachedVaultState;
+                        if (effectiveState === 'locked') {
+                          return vaultUi.vaultSecuritySubtitleLocked;
+                        }
+                        if (effectiveState === 'unlocked') {
+                          return vaultUi.vaultSecuritySubtitleUnlocked;
+                        }
+                        return vaultUi.vaultSecuritySubtitleInit;
+                      })()}
                     </small>
                   </span>
                   <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
@@ -1744,13 +1927,21 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('language')}
+                  onClick={() => openSubview('language')}
                   data-testid="select-language"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><Globe2 size={18} /></span>
                   <span className="yf-stg-copy">
                     <strong>{t('settings.language')}</strong>
-                    <small dir="auto">{currentLang.nativeName}</small>
+                    <small dir="auto">
+                      {langChoice === SYSTEM_LANGUAGE_CODE
+                        ? isAr
+                          ? `النظام · ${currentLang.nativeName}`
+                          : isFr
+                            ? `Système · ${currentLang.nativeName}`
+                            : `System · ${currentLang.nativeName}`
+                        : currentLang.nativeName}
+                    </small>
                   </span>
                   <ChevronRight size={18} className="yf-stg-chevron" aria-hidden="true" />
                 </button>
@@ -1758,7 +1949,7 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('font-size')}
+                  onClick={() => openSubview('font-size')}
                   data-testid="button-open-font-size"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><Type size={18} /></span>
@@ -1772,7 +1963,7 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('default-screen')}
+                  onClick={() => openSubview('default-screen')}
                   data-testid="button-open-default-screen"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><Home size={18} /></span>
@@ -1787,7 +1978,7 @@ export default function SettingsPage({
                   <button
                     type="button"
                     className="yf-stg-row"
-                    onClick={() => setSubview('voice')}
+                    onClick={() => openSubview('voice')}
                     data-testid="button-open-voice"
                   >
                     <span className="yf-stg-icon" aria-hidden="true"><Volume2 size={18} /></span>
@@ -1802,14 +1993,22 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('preferences')}
+                  onClick={() => openSubview('preferences')}
                   data-testid="button-open-preferences"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><SlidersHorizontal size={18} /></span>
                   <span className="yf-stg-copy">
                     <strong>{isAr ? 'المظهر والتفضيلات' : isFr ? 'Apparence et préférences' : 'Appearance & Preferences'}</strong>
                     <small>
-                      {theme === 'dark' ? (isAr ? 'داكن' : 'Dark') : (isAr ? 'فاتح' : 'Light')}
+                      {themeMode === 'system'
+                        ? isAr
+                          ? `تلقائي (${theme === 'dark' ? 'داكن' : 'فاتح'})`
+                          : isFr
+                            ? `Système (${theme === 'dark' ? 'Sombre' : 'Clair'})`
+                            : `System (${theme === 'dark' ? 'Dark' : 'Light'})`
+                        : themeMode === 'dark'
+                          ? (isAr ? 'داكن' : isFr ? 'Sombre' : 'Dark')
+                          : (isAr ? 'فاتح' : isFr ? 'Clair' : 'Light')}
                       {' · '}
                       {notificationsEnabled ? (isAr ? 'الإشعارات مفعّلة' : 'Notifications On') : (isAr ? 'الإشعارات متوقفة' : 'Notifications Off')}
                     </small>
@@ -1828,7 +2027,7 @@ export default function SettingsPage({
                 <button
                   type="button"
                   className="yf-stg-row"
-                  onClick={() => setSubview('storage-about')}
+                  onClick={() => openSubview('storage-about')}
                   data-testid="button-open-storage-about"
                 >
                   <span className="yf-stg-icon" aria-hidden="true"><HardDrive size={18} /></span>
@@ -1846,6 +2045,41 @@ export default function SettingsPage({
               <span className="footer-separator" />
               <span>{t('settings.creatorWorkspace')}</span>
             </footer>
+          </div>
+        )}
+        </div>
+
+        {subview === 'language' && (
+          <div className="yf-stg-fixed-footer" data-testid="language-sticky-footer">
+            <div className="yf-stg-fixed-footer-inner">
+              <button
+                type="button"
+                className="yf-settings-save-btn"
+                style={{ width: '100%', minHeight: 46 }}
+                disabled={pendingLangCode === langChoice}
+                onClick={() => {
+                  changeAppLanguage(pendingLangCode);
+                  setLangChoice(pendingLangCode);
+                  setLangSavedMsg(
+                    isAr
+                      ? 'تم تطبيق اللغة وحفظها بنجاح.'
+                      : isFr
+                        ? 'Langue enregistrée et appliquée.'
+                        : 'Language saved & applied.',
+                  );
+                }}
+                data-testid="button-confirm-settings-language"
+              >
+                <Check size={16} aria-hidden="true" />
+                <span>
+                  {isAr
+                    ? 'تأكيد وحفظ اللغة'
+                    : isFr
+                      ? 'Confirmer et enregistrer'
+                      : 'Confirm & Save Language'}
+                </span>
+              </button>
+            </div>
           </div>
         )}
       </div>

@@ -53,11 +53,26 @@ export function setQuickConnectDismissed(dismissed: boolean): void {
 
 export type ActiveProviderCheckState = 'active' | 'none' | 'unknown';
 
+const NON_CHAT_UTILITY_PROVIDERS = new Set([
+  'cloudinary',
+  'supabase',
+  's3',
+  'r2',
+  'uploadthing',
+  'firebase_storage',
+]);
+
+export function isChatCapableProviderId(providerId: string): boolean {
+  const normalized = providerId.trim().toLowerCase();
+  return Boolean(normalized) && !NON_CHAT_UTILITY_PROVIDERS.has(normalized);
+}
+
 /**
- * Checks whether the user has at least one active configured provider:
+ * Checks whether the user has at least one active configured CHAT AI provider:
  * - OpenRouter OAuth PKCE connection, OR
  * - Any enabled Custom Gateway, OR
- * - Any enabled encrypted key in the client-side vault.
+ * - Any enabled encrypted key in the client-side vault that is NOT a storage/media
+ *   utility (e.g. Cloudinary does NOT count as a connected chat model).
  *
  * Returns 'unknown' on transient read errors so existing users are never interrupted.
  */
@@ -70,7 +85,11 @@ export async function checkActiveProviderState(): Promise<ActiveProviderCheckSta
   }
   try {
     const keys = await listBrowserVaultKeys();
-    return keys.some((k) => k.enabled !== false) ? 'active' : 'none';
+    return keys.some(
+      (k) => k.enabled !== false && isChatCapableProviderId(k.provider),
+    )
+      ? 'active'
+      : 'none';
   } catch {
     return 'unknown';
   }

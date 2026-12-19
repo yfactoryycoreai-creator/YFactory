@@ -52,7 +52,6 @@ import SettingsPage from '@/pages/settings';
 import NotFound from '@/pages/not-found';
 import ChatScreen from '@/components/chat-screen';
 import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
-import SplashAnimation from '@/components/SplashAnimation';
 import { AppUpdateBanner } from '@/components/app-update-banner';
 import { notifyOtaAppReady } from '@/lib/platform/appUpdater';
 import { BACK_EXIT_TOAST_EVENT } from '@/lib/navigation/backStack';
@@ -93,6 +92,7 @@ import {
   readDefaultAppSection,
   readSavedDisplayName,
   sanitizeDisplayName,
+  subscribeSystemThemeChange,
   writeSavedDisplayName,
   type DefaultAppSection,
 } from '@/lib/appPreferences';
@@ -1855,33 +1855,30 @@ function RoutedErrorBoundary({ children }: { children: ReactNode }) {
 }
 
 function App() {
-  const [showSplash, setShowSplash] = useState(true);
-  const handleSplashComplete = useCallback(() => {
-    setShowSplash(false);
-  }, []);
-
   useEffect(() => {
     // Confirm the active OTA bundle booted cleanly so the native watchdog
     // clears pendingBuild and removes stale older bundle directories.
     void notifyOtaAppReady();
+    return subscribeSystemThemeChange(() => undefined);
   }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
-          <LocaleDirectionSync />
-          <AuthProvider>
-            <Router />
-            <VaultBootstrapHost />
-            <OpenRouterOAuthCallbackHost />
-          </AuthProvider>
-        </WouterRouter>
-        <Toaster />
-        <AppUpdateBanner />
-        <YFactoryExportSheetHost />
-        <RootExitToastHost />
-        {showSplash && <SplashAnimation onComplete={handleSplashComplete} />}
+        <div className="yf-app-enter">
+          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
+            <LocaleDirectionSync />
+            <AuthProvider>
+              <Router />
+              <VaultBootstrapHost />
+              <OpenRouterOAuthCallbackHost />
+            </AuthProvider>
+          </WouterRouter>
+          <Toaster />
+          <AppUpdateBanner />
+          <YFactoryExportSheetHost />
+          <RootExitToastHost />
+        </div>
       </TooltipProvider>
     </QueryClientProvider>
   );

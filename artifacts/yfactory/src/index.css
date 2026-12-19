@@ -182,7 +182,7 @@
 }
 
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
     color-scheme: light;
     --app-bg: #F4F4F2;
     --app-surface: #FFFFFF;

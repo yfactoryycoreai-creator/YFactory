@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -189,9 +190,21 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
 
   const [formOpen, setFormOpen] = useState(false);
   useBackEntry(formOpen, () => setFormOpen(false), {
-    priority: BACK_PRIORITY.subView + 2,
-    kind: 'view',
+    priority: BACK_PRIORITY.sheet,
+    kind: 'sheet',
+    id: 'custom-gateway-form-sheet',
   });
+  useEffect(() => {
+    if (!formOpen) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevDocOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevDocOverflow;
+    };
+  }, [formOpen]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -438,19 +451,37 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
         )}
       </div>
 
-      {formOpen && (
-        <form className="pc-v2-form-card" onSubmit={(e) => void handleSaveForm(e)}>
-          <div className="pc-v2-form-head">
-            <h3>{editingId ? ui.formEditTitle : ui.formNewTitle}</h3>
-            <button
-              type="button"
-              className="pc-btn pc-v2-icon-btn"
-              onClick={() => setFormOpen(false)}
-              aria-label={ui.cancelBtn}
-            >
-              <X size={16} />
-            </button>
-          </div>
+      {formOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          className="pc-gw-portal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingId ? ui.formEditTitle : ui.formNewTitle}
+          dir={isRtl ? 'rtl' : 'ltr'}
+          data-pb-surface="sheet"
+          data-testid="custom-gateway-portal-sheet"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setFormOpen(false);
+          }}
+        >
+          <form
+            className="pc-gw-portal-sheet"
+            onSubmit={(e) => void handleSaveForm(e)}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="pc-gw-portal-head">
+              <h3>{editingId ? ui.formEditTitle : ui.formNewTitle}</h3>
+              <button
+                type="button"
+                className="pc-btn pc-v2-icon-btn"
+                onClick={() => setFormOpen(false)}
+                aria-label={ui.cancelBtn}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="pc-gw-portal-body">
 
           <label className="pc-v2-field">
             <span>{ui.nameLabel}</span>
@@ -639,7 +670,10 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
               {ui.cancelBtn}
             </button>
           </div>
-        </form>
+            </div>
+          </form>
+        </div>,
+        document.body,
       )}
 
       {gateways.length === 0 ? (

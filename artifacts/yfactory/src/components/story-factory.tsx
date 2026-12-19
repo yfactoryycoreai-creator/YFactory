@@ -1,5 +1,6 @@
 import { useBackEntry } from '@/hooks/use-back-entry';
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   BookOpen,
@@ -24,13 +25,14 @@ import StoryImageLightbox from '@/components/story-image-lightbox';
 import StorySceneText from '@/components/story-scene-text';
 import StorySettingsPanel from '@/components/story-settings-panel';
 import { useModalHistory } from '@/hooks/use-modal-history';
+import { BACK_PRIORITY } from '@/lib/platform/backStack';
+import { downloadBlob as nativeDownloadBlob } from '@/lib/platform/nativeDownload';
+import { createStoreZipBlob, fetchImageBytesForZip } from '@/lib/storiesZip';
 import {
   createStory,
-  createStoryZipDownloadToken,
   deleteStory,
   deleteStoryImage,
   fetchOlderStories,
-  getStoryZipDownloadProgress,
   MAX_STORY_IMAGES,
   resumeStorySceneGeneration,
   retryStoryScene,
@@ -117,40 +119,6 @@ function downloadBlob(blob: Blob, filename: string): void {
         mimeType: mime,
       }),
     });
-  });
-}
-
-function supportsZipFileShare(): boolean {
-  if (
-    typeof File === 'undefined' ||
-    typeof navigator.share !== 'function' ||
-    typeof navigator.canShare !== 'function'
-  ) return false;
-  try {
-    return navigator.canShare({
-      files: [new File([], 'story.zip', { type: 'application/zip' })],
-    });
-  } catch {
-    return false;
-  }
-}
-
-function waitForDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const timeout = window.setTimeout(() => {
-      signal.removeEventListener('abort', abort);
-      resolve();
-    }, milliseconds);
-    const abort = () => {
-      window.clearTimeout(timeout);
-      signal.removeEventListener('abort', abort);
-      resolve();
-    };
-    signal.addEventListener('abort', abort, { once: true });
   });
 }
 
@@ -243,8 +211,34 @@ function StoryFactory({
   const [generatingStoryImages, setGeneratingStoryImages] = useState(false);
   const [imageAction, setImageAction] = useState<string | null>(null);
   const [lightboxImageId, setLightboxImageId] = useState<string | null>(null);
-  useModalHistory(createDialogOpen, () => setCreateDialogOpen(false));
-  useModalHistory(Boolean(lightboxImageId), () => setLightboxImageId(null));
+  const [actionMenuTarget, setActionMenuTarget] = useState<{
+    image: StoryImageRecord;
+    index: number;
+  } | null>(null);
+  useModalHistory(createDialogOpen, () => setCreateDialogOpen(false), {
+    priority: BACK_PRIORITY.sheet,
+    kind: 'sheet',
+  });
+  useModalHistory(Boolean(lightboxImageId), () => setLightboxImageId(null), {
+    priority: BACK_PRIORITY.sheet,
+    kind: 'sheet',
+  });
+  useBackEntry(actionMenuTarget !== null, () => setActionMenuTarget(null), {
+    priority: BACK_PRIORITY.popover,
+    kind: 'popover',
+    id: 'story-scene-action-menu',
+  });
+  useEffect(() => {
+    if (!actionMenuTarget) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevDocOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevDocOverflow;
+    };
+  }, [actionMenuTarget]);
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [zipProgress, setZipProgress] = useState<{ completed: number; total: number } | null>(null);
   const [resumingScenes, setResumingScenes] = useState(false);
@@ -777,64 +771,67 @@ function StoryFactory({
 
   const handleDownloadStoryZip = async () => {
     if (!selectedStory || downloadingZip) return;
+    const completedScenes = images.filter(
+      (img) => img.status === 'done' && Boolean(img.url),
+    );
+    if (completedScenes.length === 0) {
+      setError(t('stories.zipFailed'));
+      toast({ title: t('stories.zipFailed'), variant: 'destructive' });
+      return;
+    }
+
     setDownloadingZip(true);
     setError('');
-    setZipProgress({ completed: 0, total: 0 });
-    const isMobileBrowser = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const shareFallbackAvailable = supportsZipFileShare() && !isMobileBrowser;
-    const downloadWindow = shareFallbackAvailable ? null : window.open('about:blank', '_blank');
+    setZipProgress({ completed: 0, total: completedScenes.length });
     const controller = makeController();
-    try {
-      const download = await createStoryZipDownloadToken(
-        selectedStory.id,
-        await getIdToken(),
-        controller.signal,
-      );
-      setZipProgress({ completed: 0, total: download.imageCount });
-      const destination = new URL(download.downloadUrl, window.location.href).toString();
-      if (downloadWindow) downloadWindow.location.assign(destination);
-      else if (shareFallbackAvailable) {
-        const response = await fetch(destination, { signal: controller.signal });
-        if (!response.ok) throw new Error('zip_failed');
-        const blob = await response.blob();
-        const filename = `${selectedStory.storyName.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 70) || 'story'}.zip`;
-        const file = new File([blob], filename, { type: 'application/zip' });
-        try {
-          await navigator.share({ files: [file], title: selectedStory.storyName });
-        } catch (shareError) {
-          if (!(shareError instanceof DOMException && shareError.name === 'AbortError')) {
-            downloadBlob(blob, filename);
-          }
-        }
-      } else window.location.assign(destination);
 
-      const startedAt = Date.now();
-      let isComplete = false;
-      while (!controller.signal.aborted && Date.now() - startedAt < 5 * 60_000) {
-        await waitForDelay(900, controller.signal);
+    try {
+      const zipEntries: Array<{ name: string; bytes: Uint8Array }> = [];
+      let completedCount = 0;
+
+      for (let i = 0; i < completedScenes.length; i++) {
         if (controller.signal.aborted) break;
-        const progress = await getStoryZipDownloadProgress(
-          selectedStory.id,
-          download.token,
-          await getIdToken(),
-          controller.signal,
-        );
-        setZipProgress({
-          completed: progress.completedCount,
-          total: progress.imageCount || download.imageCount,
-        });
-        if (progress.status === 'done') {
-          isComplete = true;
-          break;
+        const scene = completedScenes[i]!;
+        try {
+          const { bytes, extension } = await fetchImageBytesForZip(
+            scene.url,
+            controller.signal,
+          );
+          if (bytes.length > 0) {
+            const label = String(scene.index ?? i + 1).padStart(3, '0');
+            zipEntries.push({
+              name: `scene_${label}.${extension}`,
+              bytes,
+            });
+          }
+        } catch {
+          // Continue packing remaining scenes even if one remote image fails
         }
-        if (progress.status === 'failed') throw new Error('zip_failed');
+        completedCount += 1;
+        setZipProgress({ completed: completedCount, total: completedScenes.length });
       }
-      if (!isComplete && !controller.signal.aborted) throw new Error('zip_timeout');
+
+      if (controller.signal.aborted) return;
+      if (zipEntries.length === 0) {
+        throw new Error('zip_no_images');
+      }
+
+      const zipBlob = createStoreZipBlob(zipEntries);
+      const safeName =
+        selectedStory.storyName.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 70) ||
+        'story';
+      const filename = `${safeName}.zip`;
+      await nativeDownloadBlob(zipBlob, filename);
+      setZipProgress({ completed: zipEntries.length, total: completedScenes.length });
+      toast({
+        title: t('stories.zipDone'),
+        description: `${zipEntries.length} / ${completedScenes.length}`,
+      });
     } catch {
       if (!controller.signal.aborted) {
+        setZipProgress(null);
         setError(t('stories.zipFailed'));
         toast({ title: t('stories.zipFailed'), variant: 'destructive' });
-        if (downloadWindow && !downloadWindow.closed) downloadWindow.close();
       }
     } finally {
       setDownloadingZip(false);
@@ -1274,87 +1271,17 @@ function StoryFactory({
                       )}
                     </div>
                     <div className="story-image-actions">
-                      <details className="story-action-menu">
-                        <summary
-                          className="story-icon-button"
-                          aria-label={t('stories.moreActions')}
-                          title={t('stories.moreActions')}
-                        >
-                          <MoreHorizontal size={19} aria-hidden="true" />
-                        </summary>
-                        <button
-                          className="story-action-dismiss"
-                          type="button"
-                          aria-label={t('stories.cancel')}
-                          onClick={(event) => event.currentTarget.closest('details')?.removeAttribute('open')}
-                        />
-                        <div
-                          className="story-action-sheet"
-                          onClick={(event) => {
-                            if ((event.target as HTMLElement).closest('button')) {
-                              event.currentTarget.closest('details')?.removeAttribute('open');
-                            }
-                          }}
-                        >
-                      {image.status === 'failed' && !image.legacyGrid &&
-                        image.error !== 'provider_switch_pending' && (
-                        <button
-                          className="story-sheet-action"
-                          type="button"
-                          aria-label={t('stories.retryScene')}
-                          disabled={Boolean(retryingSceneId)}
-                          onClick={() => void handleRetryScene(image)}
-                          data-testid={`button-retry-scene-${image.index ?? image.id}`}
-                        >
-                          {retryingSceneId === image.id
-                            ? <LoaderCircle className="loading-spinner" size={15} />
-                            : <ImageIcon size={15} />}
-                          <span>{t('stories.retryScene')}</span>
-                        </button>
-                      )}
-                      {image.status === 'done' && image.url && (
-                        <>
-                          <button
-                            className="story-sheet-action"
-                            type="button"
-                            aria-label={t('stories.downloadScene', {
-                              index: imageSequenceLabel(image, index),
-                            })}
-                            disabled={imageAction === image.id}
-                            onClick={() => void handleImageDownload(image, index, false)}
-                          >
-                            {imageAction === image.id ? <LoaderCircle className="loading-spinner" size={15} /> : <Download size={15} />}
-                            <span>{t('stories.downloadScene', {
-                              index: imageSequenceLabel(image, index),
-                            })}</span>
-                          </button>
-                          <button
-                            className="story-sheet-action"
-                            type="button"
-                            aria-label={t('stories.shareScene', {
-                              index: imageSequenceLabel(image, index),
-                            })}
-                            disabled={imageAction === image.id}
-                            onClick={() => void handleImageDownload(image, index, true)}
-                          >
-                            <Share2 size={15} />
-                            <span>{t('stories.shareScene', {
-                              index: imageSequenceLabel(image, index),
-                            })}</span>
-                          </button>
-                        </>
-                      )}
                       <button
-                        className="story-sheet-action delete-action"
+                        className="story-icon-button"
                         type="button"
-                        aria-label={t('stories.deleteImage')}
-                        onClick={() => requestDeleteImage(image)}
+                        aria-label={t('stories.moreActions')}
+                        title={t('stories.moreActions')}
+                        onClick={() => setActionMenuTarget({ image, index })}
+                        data-testid={`button-scene-menu-${image.index ?? image.id}`}
+                        style={{ minWidth: 40, minHeight: 40, touchAction: 'manipulation' }}
                       >
-                        <Trash2 size={15} />
-                        <span>{t('stories.deleteImage')}</span>
+                        <MoreHorizontal size={19} aria-hidden="true" />
                       </button>
-                        </div>
-                      </details>
                     </div>
                   </div>
                   {!image.legacyGrid && image.index && (
@@ -1541,6 +1468,123 @@ function StoryFactory({
         </>
       )}
 
+      {actionMenuTarget && typeof document !== 'undefined' && createPortal(
+        <div
+          className="story-portal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('stories.moreActions')}
+          data-pb-surface="popover"
+          data-testid="story-scene-action-sheet"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setActionMenuTarget(null);
+            }
+          }}
+        >
+          <div className="story-portal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="story-portal-grabber" aria-hidden="true" />
+            <div className="story-portal-sheet-head">
+              <strong>
+                {actionMenuTarget.image.index
+                  ? t('stories.sceneNumber', { index: actionMenuTarget.image.index })
+                  : t('stories.moreActions')}
+              </strong>
+              <button
+                type="button"
+                className="story-icon-button"
+                aria-label={t('stories.cancel')}
+                onClick={() => setActionMenuTarget(null)}
+                style={{ minWidth: 40, minHeight: 40 }}
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            {actionMenuTarget.image.status === 'failed' &&
+              !actionMenuTarget.image.legacyGrid &&
+              actionMenuTarget.image.error !== 'provider_switch_pending' && (
+                <button
+                  className="story-sheet-action"
+                  type="button"
+                  aria-label={t('stories.retryScene')}
+                  disabled={Boolean(retryingSceneId)}
+                  onClick={() => {
+                    const target = actionMenuTarget.image;
+                    setActionMenuTarget(null);
+                    void handleRetryScene(target);
+                  }}
+                  data-testid={`button-retry-scene-${actionMenuTarget.image.index ?? actionMenuTarget.image.id}`}
+                >
+                  {retryingSceneId === actionMenuTarget.image.id
+                    ? <LoaderCircle className="loading-spinner" size={16} />
+                    : <ImageIcon size={16} />}
+                  <span>{t('stories.retryScene')}</span>
+                </button>
+              )}
+            {actionMenuTarget.image.status === 'done' && actionMenuTarget.image.url && (
+              <>
+                <button
+                  className="story-sheet-action"
+                  type="button"
+                  aria-label={t('stories.downloadScene', {
+                    index: imageSequenceLabel(actionMenuTarget.image, actionMenuTarget.index),
+                  })}
+                  disabled={imageAction === actionMenuTarget.image.id}
+                  onClick={() => {
+                    const { image: target, index: targetIdx } = actionMenuTarget;
+                    setActionMenuTarget(null);
+                    void handleImageDownload(target, targetIdx, false);
+                  }}
+                >
+                  {imageAction === actionMenuTarget.image.id
+                    ? <LoaderCircle className="loading-spinner" size={16} />
+                    : <Download size={16} />}
+                  <span>
+                    {t('stories.downloadScene', {
+                      index: imageSequenceLabel(actionMenuTarget.image, actionMenuTarget.index),
+                    })}
+                  </span>
+                </button>
+                <button
+                  className="story-sheet-action"
+                  type="button"
+                  aria-label={t('stories.shareScene', {
+                    index: imageSequenceLabel(actionMenuTarget.image, actionMenuTarget.index),
+                  })}
+                  disabled={imageAction === actionMenuTarget.image.id}
+                  onClick={() => {
+                    const { image: target, index: targetIdx } = actionMenuTarget;
+                    setActionMenuTarget(null);
+                    void handleImageDownload(target, targetIdx, true);
+                  }}
+                >
+                  <Share2 size={16} />
+                  <span>
+                    {t('stories.shareScene', {
+                      index: imageSequenceLabel(actionMenuTarget.image, actionMenuTarget.index),
+                    })}
+                  </span>
+                </button>
+              </>
+            )}
+            <button
+              className="story-sheet-action delete-action"
+              type="button"
+              aria-label={t('stories.deleteImage')}
+              onClick={() => {
+                const target = actionMenuTarget.image;
+                setActionMenuTarget(null);
+                requestDeleteImage(target);
+              }}
+            >
+              <Trash2 size={16} />
+              <span>{t('stories.deleteImage')}</span>
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+
       {lightboxIndex >= 0 && (
         <StoryImageLightbox
           images={previewImages}
@@ -1549,6 +1593,10 @@ function StoryFactory({
           onDownload={(image) => {
             const imageIndex = images.findIndex((item) => item.id === image.id);
             return handleImageDownload(image, Math.max(0, imageIndex), false);
+          }}
+          onShare={(image) => {
+            const imageIndex = images.findIndex((item) => item.id === image.id);
+            return handleImageDownload(image, Math.max(0, imageIndex), true);
           }}
           downloadingImageId={imageAction}
         />
