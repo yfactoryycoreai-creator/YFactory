@@ -145,11 +145,24 @@ const StoryFactory = lazy(() => import('@/components/story-factory'));
 const BookPublisher = lazy(() => import('@/components/book-publisher'));
 const HiggsfieldConnector = lazy(() => import('@/components/higgsfield-connector'));
 
-function StoryTabFallback({ resetError }: ErrorFallbackProps) {
+function StoryTabFallback({ error, resetError }: ErrorFallbackProps) {
   const { t } = useTranslation();
+  const detail = error?.message ? error.message.slice(0, 180) : '';
   return (
     <div className="factory-error story-tab-error" role="alert">
       <span>{t('stories.tabFailed')}</span>
+      {detail && (
+        <span
+          style={{
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: '0.72rem',
+            opacity: 0.72,
+            wordBreak: 'break-word',
+          }}
+        >
+          {detail}
+        </span>
+      )}
       <button className="factory-quiet-button" type="button" onClick={resetError}>
         {t('stories.retryTab')}
       </button>
