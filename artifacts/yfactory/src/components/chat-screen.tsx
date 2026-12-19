@@ -34,6 +34,7 @@ import {
   Link2,
   XCircle,
   ChevronDown,
+  Clapperboard,
   ClipboardPaste,
   Clock,
   Code2,
@@ -162,6 +163,8 @@ import {
   type VoiceNoteRecord,
 } from "@/lib/notes";
 import { VoiceNotesStudio } from "@/components/notes";
+import { listYMotionProjects } from "@/lib/ymotion";
+import { YMotionStudio } from "@/components/ymotion";
 import {
   buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
@@ -1060,6 +1063,19 @@ export default function ChatScreen({
   useEffect(() => {
     void refreshNotesCount();
   }, [refreshNotesCount, notesRefreshSeq]);
+  const [ymotionCount, setYMotionCount] = useState(0);
+  const [ymotionRefreshSeq, setYMotionRefreshSeq] = useState(0);
+  const refreshYMotionCount = useCallback(async () => {
+    try {
+      const rows = await listYMotionProjects();
+      setYMotionCount(rows.length);
+    } catch {
+      // ignore if IndexedDB is unavailable
+    }
+  }, []);
+  useEffect(() => {
+    void refreshYMotionCount();
+  }, [refreshYMotionCount, ymotionRefreshSeq]);
   const [activeProjectHubId, setActiveProjectHubId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>(() =>
     readLocalProjects(user?.uid),
@@ -1756,6 +1772,7 @@ export default function ChatScreen({
   });
   useModalHistory(chatView === "yapps", () => setChatView("chat"));
   useModalHistory(chatView === "ynotes", () => setChatView("chat"));
+  useModalHistory(chatView === "ymotion", () => setChatView("chat"));
   useModalHistory(
     chatView === "projects" && activeProjectHubId !== null,
     () => setActiveProjectHubId(null),
@@ -5497,6 +5514,26 @@ ${candidate}` : candidate));
           }
           onNotesChanged={(count) => setNotesCount(count)}
         />
+      ) : chatView === "ymotion" ? (
+        <YMotionStudio
+          locale={locale}
+          refreshSignal={ymotionRefreshSeq}
+          activeModelHint={
+            selModel
+              ? {
+                  providerId: selModel.provider,
+                  modelName: selModel.modelName,
+                  keyId: selModel.id,
+                }
+              : undefined
+          }
+          onBack={() => setChatView("chat")}
+          onProjectsChanged={(count) => setYMotionCount(count)}
+          onSendPromptToChat={(prompt) => {
+            setChatView("chat");
+            setDraft(prompt);
+          }}
+        />
       ) : chatView === "projects" ? (
         <ProjectsWorkspace
           dir={isRtl ? "rtl" : "ltr"}
@@ -5926,6 +5963,23 @@ ${candidate}` : candidate));
                       <Mic size={16} className="text-amber-400" aria-hidden="true" />
                       <span>
                         {isArChat ? "الملاحظات (YNotes)" : isFrChat ? "YNotes" : "YNotes"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConvsOpen(false);
+                        setActiveProjectHubId(null);
+                        setChatView("ymotion");
+                        setYMotionRefreshSeq((n) => n + 1);
+                      }}
+                      data-testid="quick-open-ymotion"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 transition hover:bg-white/10"
+                      style={{ touchAction: "manipulation" }}
+                    >
+                      <Clapperboard size={16} className="text-amber-400" aria-hidden="true" />
+                      <span>
+                        {isArChat ? "الفيديو (YMotion)" : isFrChat ? "YMotion" : "YMotion"}
                       </span>
                     </button>
                   </div>
@@ -8407,6 +8461,26 @@ ${candidate}` : candidate));
               <button
                 type="button"
                 role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  setConvsOpen(false);
+                  setActiveProjectHubId(null);
+                  setChatView("ymotion");
+                  setYMotionRefreshSeq((n) => n + 1);
+                }}
+              >
+                <Clapperboard size={16} aria-hidden="true" />
+                <span>
+                  {isArChat
+                    ? "استوديو الفيديو (YMotion)"
+                    : isFrChat
+                      ? "Studio vidéo (YMotion)"
+                      : "Video Studio (YMotion)"}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 onClick={() => void addHomeScreen()}
               >
                 <Smartphone size={16} aria-hidden="true" />
@@ -9247,6 +9321,7 @@ ${candidate}` : candidate));
         projectsCount={projects.length}
         miniAppsCount={miniAppsCount}
         notesCount={notesCount}
+        ymotionCount={ymotionCount}
         conversations={convs}
         loadingConvs={convsBusy}
         activeConvId={activeConvId}
@@ -9276,6 +9351,12 @@ ${candidate}` : candidate));
           setActiveProjectHubId(null);
           setChatView("ynotes");
           setNotesRefreshSeq((n) => n + 1);
+        }}
+        onSelectYMotion={() => {
+          setConvsOpen(false);
+          setActiveProjectHubId(null);
+          setChatView("ymotion");
+          setYMotionRefreshSeq((n) => n + 1);
         }}
         onSelectConversation={(convId) => {
           setChatView("chat");

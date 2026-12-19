@@ -18,6 +18,9 @@ export const PROTECTED_IDB_DATABASES: ReadonlySet<string> = new Set([
   // Offline voice notes, transcripts, summaries & action items (Dexie).
   // Must never be wiped during media/temp cache cleanup.
   "yfactory_notes_v1",
+  // YMotion video studio projects, scripts, scene metadata & activity logs (Dexie).
+  // Must never be wiped during media/temp cache cleanup.
+  "yfactory_ymotion_v1",
   "firebaseLocalStorageDb",
   "firebase-heartbeat-database",
   "firebase-installations-database",
