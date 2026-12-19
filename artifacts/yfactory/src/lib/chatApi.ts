@@ -41,6 +41,11 @@ import {
   type PastedContentItem,
 } from "@/lib/pastedContent";
 
+import {
+  type UnifiedToolCall,
+  type UnifiedToolDefinition,
+} from "@/lib/ai/toolProtocol";
+
 export type ChatModelOption = {
   provider: string;
   id: string;
@@ -49,7 +54,7 @@ export type ChatModelOption = {
   keyStatus?: VaultKeyStatus;
   cooldownUntil?: number;
 };
-export type ChatRole = "system" | "user" | "assistant";
+export type ChatRole = "system" | "user" | "assistant" | "tool";
 
 export type ChatImageAttachment = {
   mimeType: "image/jpeg" | "image/png" | "image/webp" | "image/gif";
@@ -60,6 +65,9 @@ export type ChatMessageInput = {
   role: ChatRole;
   content: string;
   images?: ChatImageAttachment[];
+  toolCalls?: UnifiedToolCall[];
+  toolCallId?: string;
+  toolName?: string;
 };
 
 export type ChatFailureCode =
@@ -406,6 +414,63 @@ export async function sendChatCompletion(
   }
 }
 
+export type StreamChatDetailedResult = {
+  reply: string;
+  toolCalls: UnifiedToolCall[];
+  toolsUnsupported: boolean;
+};
+
+export async function streamChatCompletionDetailed(
+  _idToken: string,
+  input: {
+    provider: string;
+    keyId: string;
+    modelName: string;
+    messages: ChatMessageInput[];
+    tools?: ReadonlyArray<UnifiedToolDefinition>;
+    allowCooldownFallback?: boolean;
+  },
+  options: {
+    signal?: AbortSignal;
+    onDelta: (chunk: string) => void;
+    onRetry?: (info: DirectRetryInfo) => void;
+  },
+): Promise<StreamChatDetailedResult> {
+  try {
+    const { resolvedProvider, keys, openRouterKeys } = await resolveKeysForChat(
+      input.provider,
+      input.keyId,
+      input.modelName,
+      { allowCooldownFallback: input.allowCooldownFallback },
+    );
+    const result = await runDirectChatWithFailover({
+      providerId: resolvedProvider,
+      model: input.modelName,
+      messages: input.messages,
+      tools: input.tools,
+      keys,
+      openRouterKeys,
+      stream: true,
+      signal: options.signal,
+      onDelta: options.onDelta,
+      onRetry: options.onRetry,
+      onKeySuccess: (keyId) => {
+        void clearBrowserKeyFailure(keyId);
+      },
+      onKeyFailure: (keyId, status) => {
+        void recordBrowserKeyFailure(keyId, status);
+      },
+    });
+    return {
+      reply: result.reply,
+      toolCalls: result.toolCalls,
+      toolsUnsupported: Boolean(result.toolsUnsupported),
+    };
+  } catch (err) {
+    throw mapDirectError(err);
+  }
+}
+
 export async function streamChatCompletion(
   _idToken: string,
   input: {
@@ -421,34 +486,8 @@ export async function streamChatCompletion(
     onRetry?: (info: DirectRetryInfo) => void;
   },
 ): Promise<string> {
-  try {
-    const { resolvedProvider, keys, openRouterKeys } = await resolveKeysForChat(
-      input.provider,
-      input.keyId,
-      input.modelName,
-      { allowCooldownFallback: input.allowCooldownFallback },
-    );
-    const result = await runDirectChatWithFailover({
-      providerId: resolvedProvider,
-      model: input.modelName,
-      messages: input.messages,
-      keys,
-      openRouterKeys,
-      stream: true,
-      signal: options.signal,
-      onDelta: options.onDelta,
-      onRetry: options.onRetry,
-      onKeySuccess: (keyId) => {
-        void clearBrowserKeyFailure(keyId);
-      },
-      onKeyFailure: (keyId, status) => {
-        void recordBrowserKeyFailure(keyId, status);
-      },
-    });
-    return result.reply;
-  } catch (err) {
-    throw mapDirectError(err);
-  }
+  const result = await streamChatCompletionDetailed(_idToken, input, options);
+  return result.reply;
 }
 
 /* ==================== DIRECT FIRESTORE CONVERSATIONS SYNC ==================== */

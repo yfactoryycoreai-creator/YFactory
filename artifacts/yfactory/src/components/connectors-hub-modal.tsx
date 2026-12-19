@@ -81,13 +81,13 @@ function getCopy(lang: string) {
       disconnect: "حذف الموصّل",
       getToken: "الحصول على توكن",
       privacyNote:
-        "تُحفظ روابط وتوكنات MCP محلياً على جهازك فقط؛ يقوم خادم YFactory بتمرير طلبات JSON-RPC لحظياً دون تخزين أي مفاتيح.",
+        "تُحفظ روابط وتوكنات MCP محلياً على جهازك فقط؛ يتصل المتصفح مباشرةً بخادم MCP عبر البروتوكول الرسمي دون أي خادم وسيط.",
       toolsTitle: (n: number) => `الأدوات المكتشَفة (${n})`,
       testTool: "اختبار",
       connectedOk: (n: number) => `تم الاتصال بنجاح واكتشاف ${n} أداة عبر MCP!`,
       emptySearch: "لا توجد موصّلات مطابقة للبحث.",
       enabledLbl: "تفعيل هذا الموصّل في الدردشة والبرمجة",
-      signInReq: "يرجى تسجيل الدخول لاختبار اتصال MCP.",
+      signInReq: "يمكنك اختبار اتصال MCP مباشرةً من متصفحك.",
       categories: {
         all: "الكل",
         dev: "التطوير والبرمجة",
@@ -122,13 +122,13 @@ function getCopy(lang: string) {
     disconnect: "Remove Connector",
     getToken: "Get Token",
     privacyNote:
-      "Your MCP URLs and tokens stay locally on your device. YFactory proxies JSON-RPC calls statelessly without storing any credentials.",
+      "Your MCP URLs and tokens stay locally on your device. Connections run directly from your browser to the MCP server with zero YFactory proxy.",
     toolsTitle: (n: number) => `Discovered Tools (${n})`,
     testTool: "Test",
     connectedOk: (n: number) => `Connected via MCP — discovered ${n} tool(s)!`,
     emptySearch: "No connectors match your search.",
     enabledLbl: "Enable this connector in Chat & Code",
-    signInReq: "Sign in to test MCP connections.",
+    signInReq: "MCP connections run directly from your browser.",
     categories: {
       all: "All",
       dev: "Development",
@@ -247,10 +247,6 @@ export function ConnectorsHubContent({
 
   const handleConnectDiscover = async () => {
     if (busy) return;
-    if (!getIdToken) {
-      setError(ui.signInReq);
-      return;
-    }
     const cleanUrl = formUrl.trim();
     const cleanName = formName.trim() || "MCP Server";
     if (!cleanUrl) {
@@ -263,13 +259,12 @@ export function ConnectorsHubContent({
     setNotice("");
     setTestOutput("");
     try {
-      const tok = await getIdToken();
       const customHeaders =
         formHeaderName.trim() && formHeaderVal.trim()
           ? { [formHeaderName.trim()]: formHeaderVal.trim() }
           : undefined;
 
-      const discovery = await discoverMcpServerApi(tok, {
+      const discovery = await discoverMcpServerApi(undefined, {
         url: cleanUrl,
         authToken: formToken.trim() || undefined,
         customHeaders,
@@ -322,13 +317,12 @@ export function ConnectorsHubContent({
   };
 
   const handleTestTool = async (srv: StoredMcpServer, toolName: string) => {
-    if (!getIdToken || testingTool) return;
+    if (testingTool) return;
     setTestingTool(toolName);
     setError("");
     setTestOutput("");
     try {
-      const tok = await getIdToken();
-      const res = await callMcpServerToolApi(tok, {
+      const res = await callMcpServerToolApi(undefined, {
         url: srv.url,
         authToken: srv.authToken || undefined,
         customHeaders: buildServerCustomHeaders(srv),

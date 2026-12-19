@@ -5,16 +5,21 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Star,
   Trash2,
 } from 'lucide-react';
 import {
   deleteMemory,
   exportMemorySnapshotJson,
+  getAutoLearnMemoryEnabled,
   getAutoMemoryEnabled,
   getMemoryStats,
   saveMemory,
   searchMemories,
+  setAutoLearnMemoryEnabled,
   setAutoMemoryEnabled,
+  updateMemory,
+  type MemoryImportance,
   type MemoryKind,
   type MemoryRecord,
   type MemoryStats,
@@ -49,6 +54,7 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
 
   const [stats, setStats] = useState<MemoryStats | null>(null);
   const [autoInject, setAutoInject] = useState<boolean>(getAutoMemoryEnabled);
+  const [autoLearn, setAutoLearn] = useState<boolean>(getAutoLearnMemoryEnabled);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<MemoryRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -57,6 +63,7 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
   const [newTitle, setNewTitle] = useState('');
   const [newKind, setNewKind] = useState<MemoryKind>('note');
   const [newContent, setNewContent] = useState('');
+  const [newPinCore, setNewPinCore] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -96,6 +103,26 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
     setAutoMemoryEnabled(next);
   };
 
+  const handleToggleAutoLearn = () => {
+    const next = !autoLearn;
+    setAutoLearn(next);
+    setAutoLearnMemoryEnabled(next);
+  };
+
+  const handleToggleCorePin = async (item: MemoryRecord) => {
+    const nextImportance: MemoryImportance = item.importance === 3 ? 2 : 3;
+    setFeedback(null);
+    try {
+      await updateMemory(item.id, { importance: nextImportance });
+      await refreshData(query);
+    } catch {
+      setFeedback({
+        ok: false,
+        text: tr('تعذّر تحديث أولوية الذاكرة.', 'Impossible de mettre à jour la priorité.', 'Could not update memory priority.'),
+      });
+    }
+  };
+
   const handleAddMemory = async (e: FormEvent) => {
     e.preventDefault();
     const title = newTitle.trim();
@@ -110,10 +137,11 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
         kind: newKind,
         content,
         scope: 'global',
-        importance: 2,
+        importance: newPinCore ? 3 : 2,
       });
       setNewTitle('');
       setNewContent('');
+      setNewPinCore(false);
       setShowAddForm(false);
       setFeedback({
         ok: true,
@@ -284,9 +312,9 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
           </strong>
           <small style={{ color: 'var(--app-tertiary)' }}>
             {tr(
-              'يُضاف فقط السياق المطابق بحد أقصى 900 حرف.',
-              'Ajoute uniquement le contexte pertinent (900 caractères max).',
-              'Adds only matching context, capped at 900 characters.',
+              'يُضاف الملف الأساسي دائماً مع السياق المطابق بحد أقصى 900 حرف.',
+              'Ajoute le profil principal et le contexte pertinent (900 caractères max).',
+              'Always loads your Core Profile plus matching context (900 chars max).',
             )}
           </small>
         </div>
@@ -302,6 +330,59 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
           data-testid="toggle-local-memory-auto-inject"
           className={`yf-toggle-switch ${autoInject ? 'is-on' : ''}`}
           onClick={handleToggleAutoInject}
+          style={{
+            flexShrink: 0,
+            touchAction: 'manipulation',
+            minWidth: 48,
+            minHeight: 40,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <span />
+        </button>
+      </div>
+
+      {/* Auto-Learn Toggle */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: '8px 0',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <strong style={{ display: 'block', fontSize: 14 }}>
+            {tr(
+              'التعلّم التلقائي من المحادثات (بأسلوب ChatGPT)',
+              'Apprentissage automatique des conversations (style ChatGPT)',
+              'Auto-learn from conversations (ChatGPT-style)',
+            )}
+          </strong>
+          <small style={{ color: 'var(--app-tertiary)' }}>
+            {tr(
+              'يحفظ التفضيلات والحقائق الدائمة تلقائياً دون أي طلبات إضافية أو مفاتيح سرية.',
+              'Mémorise les préférences durables sans appel supplémentaire ni secret.',
+              'Automatically remembers durable facts and preferences with zero extra calls.',
+            )}
+          </small>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={autoLearn}
+          aria-label={tr(
+            'تفعيل التعلّم التلقائي من المحادثات',
+            'Activer l’apprentissage automatique',
+            'Auto-learn from conversations (ChatGPT-style)',
+          )}
+          data-testid="toggle-local-memory-auto-learn"
+          className={`yf-toggle-switch ${autoLearn ? 'is-on' : ''}`}
+          onClick={handleToggleAutoLearn}
           style={{
             flexShrink: 0,
             touchAction: 'manipulation',
@@ -458,6 +539,33 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
             }}
           />
 
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              minHeight: 40,
+              fontSize: 13,
+              cursor: 'pointer',
+              userSelect: 'none',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={newPinCore}
+              onChange={(e) => setNewPinCore(e.target.checked)}
+              data-testid="checkbox-memory-pin-core"
+              style={{ width: 18, height: 18, accentColor: '#eab308' }}
+            />
+            <span>
+              {tr(
+                'تثبيت في الملف الأساسي (مفعّل دائماً في كل محادثة)',
+                'Épingler au profil principal (toujours actif)',
+                'Pin to Core Profile (Always On in every chat)',
+              )}
+            </span>
+          </label>
+
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="submit"
@@ -499,76 +607,133 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
               : tr('لا توجد ذكريات محفوظة بعد. أضف أول ملاحظة أعلاه.', 'Aucune mémoire enregistrée.', 'No memories saved yet. Add your first note above.')}
           </p>
         ) : (
-          items.map((item) => (
-            <div
-              key={item.id}
-              data-testid="local-memory-item"
-              style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                justifyContent: 'space-between',
-                gap: 8,
-                padding: '10px 12px',
-                borderRadius: 10,
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                background: 'rgba(255, 255, 255, 0.025)',
-                minWidth: 0,
-              }}
-            >
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    gap: 6,
-                    marginBottom: 4,
-                  }}
-                >
-                  <strong style={{ fontSize: 14, overflowWrap: 'anywhere' }}>
-                    {item.title}
-                  </strong>
-                  <span
-                    style={{
-                      fontSize: 11,
-                      padding: '2px 7px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(255, 255, 255, 0.14)',
-                      color: 'var(--app-tertiary)',
-                    }}
-                  >
-                    {getKindLabel(item.kind, isAr, isFr)}
-                  </span>
-                </div>
-                <p
-                  style={{
-                    margin: 0,
-                    fontSize: 13,
-                    opacity: 0.85,
-                    whiteSpace: 'pre-wrap',
-                    overflowWrap: 'anywhere',
-                  }}
-                >
-                  {item.content}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="yf-vault-icon-btn"
-                onClick={() => void handleDeleteMemory(item.id)}
-                aria-label={tr(`حذف ${item.title}`, `Supprimer ${item.title}`, `Delete ${item.title}`)}
-                data-testid="button-delete-memory"
+          items.map((item) => {
+            const isCoreProfile = item.importance === 3;
+            return (
+              <div
+                key={item.id}
+                data-testid="local-memory-item"
                 style={{
-                  flexShrink: 0,
-                  touchAction: 'manipulation',
-                  minWidth: 40,
-                  minHeight: 40,
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: isCoreProfile
+                    ? '1px solid rgba(234, 179, 8, 0.35)'
+                    : '1px solid rgba(255, 255, 255, 0.08)',
+                  background: isCoreProfile
+                    ? 'rgba(234, 179, 8, 0.05)'
+                    : 'rgba(255, 255, 255, 0.025)',
+                  minWidth: 0,
                 }}
               >
-                <Trash2 size={15} aria-hidden="true" />
-              </button>
-            </div>
-          ))
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: 6,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <strong style={{ fontSize: 14, overflowWrap: 'anywhere' }}>
+                      {item.title}
+                    </strong>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(255, 255, 255, 0.14)',
+                        color: 'var(--app-tertiary)',
+                      }}
+                    >
+                      {getKindLabel(item.kind, isAr, isFr)}
+                    </span>
+                    {isCoreProfile && (
+                      <span
+                        data-testid="badge-core-profile"
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          border: '1px solid rgba(234, 179, 8, 0.45)',
+                          background: 'rgba(234, 179, 8, 0.12)',
+                          color: '#fde047',
+                        }}
+                      >
+                        {tr(
+                          'الملف الأساسي · دائم',
+                          'Profil principal · Toujours actif',
+                          'Core Profile · Always On',
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: 13,
+                      opacity: 0.85,
+                      whiteSpace: 'pre-wrap',
+                      overflowWrap: 'anywhere',
+                    }}
+                  >
+                    {item.content}
+                  </p>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'row', gap: 4, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="yf-vault-icon-btn"
+                    onClick={() => void handleToggleCorePin(item)}
+                    aria-pressed={isCoreProfile}
+                    aria-label={
+                      isCoreProfile
+                        ? tr(`إلغاء تثبيت ${item.title} من الملف الأساسي`, `Désépingler ${item.title}`, `Unpin ${item.title} from Core Profile`)
+                        : tr(`تثبيت ${item.title} في الملف الأساسي`, `Épingler ${item.title}`, `Pin ${item.title} to Core Profile`)
+                    }
+                    title={
+                      isCoreProfile
+                        ? tr('إزالة من الملف الأساسي', 'Retirer du profil principal', 'Remove from Core Profile')
+                        : tr('تثبيت في الملف الأساسي', 'Épingler au profil principal', 'Pin to Core Profile')
+                    }
+                    data-testid="button-pin-core-memory"
+                    style={{
+                      touchAction: 'manipulation',
+                      minWidth: 40,
+                      minHeight: 40,
+                      color: isCoreProfile ? '#facc15' : undefined,
+                    }}
+                  >
+                    <Star
+                      size={15}
+                      aria-hidden="true"
+                      fill={isCoreProfile ? 'currentColor' : 'none'}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className="yf-vault-icon-btn"
+                    onClick={() => void handleDeleteMemory(item.id)}
+                    aria-label={tr(`حذف ${item.title}`, `Supprimer ${item.title}`, `Delete ${item.title}`)}
+                    data-testid="button-delete-memory"
+                    style={{
+                      touchAction: 'manipulation',
+                      minWidth: 40,
+                      minHeight: 40,
+                    }}
+                  >
+                    <Trash2 size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            );
+          })
         )}
       </div>
     </section>
