@@ -26,6 +26,8 @@ import {
 } from "@/lib/bookApi";
 import { isRtlLanguage } from "@/lib/languages";
 import { subscribeToStories, type StoryRecord } from "@/lib/stories";
+import { useMcpConnectors } from "@/lib/mcpStore";
+import { isGoogleFlowServer } from "@/lib/mcp/googleFlowAdapter";
 import "./higgsfield-connector.css";
 
 type HiggsfieldConnectorProps = {
@@ -33,6 +35,8 @@ type HiggsfieldConnectorProps = {
   locale: string;
   initialStory: StoryRecord | null;
   getIdToken: () => Promise<string>;
+  onOpenGoogleFlowMcp?: () => void;
+  onGenerateWithGoogleFlowMcp?: (promptText: string) => void;
 };
 
 type MotionPreset = {
@@ -243,11 +247,23 @@ export default function HiggsfieldConnector({
   locale,
   initialStory,
   getIdToken,
+  onOpenGoogleFlowMcp,
+  onGenerateWithGoogleFlowMcp,
 }: HiggsfieldConnectorProps) {
   const isRtl = isRtlLanguage(locale);
   const isAr = locale.startsWith("ar");
+  const isFr = locale.startsWith("fr");
   const ui = getCopy(locale);
   const { activeIds: activeSkillIds } = useYFactorySkills(getIdToken);
+  const { state: mcpState } = useMcpConnectors();
+  const googleFlowServer = useMemo(
+    () => mcpState.servers.find((s) => isGoogleFlowServer(s)) ?? null,
+    [mcpState.servers],
+  );
+  const googleFlowReady = Boolean(googleFlowServer?.connected && googleFlowServer?.enabled);
+  const googleFlowToolCount = googleFlowServer
+    ? Math.max(0, googleFlowServer.tools.length - googleFlowServer.disabledTools.length)
+    : 0;
 
   const [link, setLink] = useState<StoredHiggsfieldLink>(() => readLink(uid));
   const [accountInput, setAccountInput] = useState(link.accountLabel);
@@ -590,6 +606,116 @@ export default function HiggsfieldConnector({
             </button>
           </div>
         )}
+      </div>
+
+      {/* Optional Bridge: Google Flow (MCP · Experimental) */}
+      <div
+        className="hf-card"
+        style={{
+          background: "#1B1B1A",
+          borderColor: googleFlowReady
+            ? "rgba(34, 197, 94, 0.35)"
+            : "rgba(255, 255, 255, 0.12)",
+        }}
+        data-testid="stories-google-flow-mcp-card"
+      >
+        <div className="hf-head-row">
+          <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 999,
+                  background: googleFlowReady ? "#22c55e" : "#71717a",
+                  flexShrink: 0,
+                }}
+              />
+              <strong style={{ fontSize: 13.5 }}>
+                {isAr
+                  ? "Google Flow (MCP · تجريبي)"
+                  : isFr
+                    ? "Google Flow (MCP · Expérimental)"
+                    : "Google Flow (MCP · Experimental)"}
+              </strong>
+            </div>
+            <span style={{ fontSize: 12, color: "var(--app-secondary)" }}>
+              {googleFlowReady
+                ? isAr
+                  ? `متصل · ${googleFlowToolCount} أداة متاحة لتوليد المشاهد عبر المحادثة.`
+                  : isFr
+                    ? `Connecté · ${googleFlowToolCount} outil(s) prêt(s) dans le chat.`
+                    : `Connected · ${googleFlowToolCount} tool(s) ready in Chat.`
+                : isAr
+                  ? "موصّل Remote MCP اختياري يتطلب رابط خادمك الخاص لأدوات الصور والفيديو."
+                  : isFr
+                    ? "Connecteur MCP distant optionnel nécessitant votre propre URL."
+                    : "Optional Remote MCP connector using your own endpoint URL."}
+            </span>
+          </div>
+          <div className="hf-row">
+            {googleFlowReady && onGenerateWithGoogleFlowMcp ? (
+              <button
+                type="button"
+                className="hf-btn is-primary"
+                style={{ minHeight: 40 }}
+                onClick={() => {
+                  const activeStoryName =
+                    stories.find((s) => s.id === selectedStoryId)?.storyName ||
+                    initialStory?.storyName ||
+                    "";
+                  const sceneSnippet = selectedScene
+                    ? cleanScenePrompt(selectedScene.prompt)
+                    : "";
+                  const prompt = [
+                    activeStoryName
+                      ? `Use my connected Google Flow MCP tools to generate a scene for the story "${activeStoryName}".`
+                      : "Use my connected Google Flow MCP tools to generate a scene.",
+                    sceneSnippet ? `Scene prompt:\n${sceneSnippet}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n");
+                  onGenerateWithGoogleFlowMcp(prompt);
+                }}
+                data-testid="button-stories-generate-google-flow"
+              >
+                <Clapperboard size={14} />
+                <span>
+                  {isAr
+                    ? "توليد مشهد عبر Google Flow MCP"
+                    : isFr
+                      ? "Générer avec Google Flow MCP"
+                      : "Generate Scene with Google Flow MCP"}
+                </span>
+              </button>
+            ) : null}
+            {onOpenGoogleFlowMcp ? (
+              <button
+                type="button"
+                className="hf-btn"
+                style={{ minHeight: 40 }}
+                onClick={onOpenGoogleFlowMcp}
+                data-testid="button-stories-connect-google-flow"
+              >
+                <Link2 size={14} />
+                <span>
+                  {googleFlowReady
+                    ? isAr
+                      ? "إعدادات الموصّل"
+                      : isFr
+                        ? "Paramètres MCP"
+                        : "Manage MCP"
+                    : isAr
+                      ? "ربط Google Flow MCP"
+                      : isFr
+                        ? "Connecter Google Flow MCP"
+                        : "Connect Google Flow MCP"}
+                </span>
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
 
       {notice && (

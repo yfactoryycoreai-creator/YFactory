@@ -47,6 +47,7 @@ export async function discoverMcpServerApi(
     url: string;
     authToken?: string;
     customHeaders?: Record<string, string>;
+    transportMode?: "auto" | "streamable-http" | "sse";
   },
   signal?: AbortSignal,
 ): Promise<McpServerDiscoveryResult> {
@@ -65,6 +66,7 @@ export async function callMcpServerToolApi(
     url: string;
     authToken?: string;
     customHeaders?: Record<string, string>;
+    transportMode?: "auto" | "streamable-http" | "sse";
     toolName: string;
     arguments?: Record<string, unknown>;
   },

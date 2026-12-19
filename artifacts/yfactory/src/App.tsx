@@ -256,6 +256,10 @@ function Home() {
   const [activeStory, setActiveStory] = useState<StoryRecord | null>(null);
   const [pendingStorySave, setPendingStorySave] =
     useState<GeneratedImageHistoryItem | null>(null);
+  const [connectorsInitialPreset, setConnectorsInitialPreset] =
+    useState<'google_flow' | null>(null);
+  const [chatPromptSeed, setChatPromptSeed] =
+    useState<{ id: string; text: string } | null>(null);
   const [highlightedImageId, setHighlightedImageId] = useState<string | null>(null);
   const [isImageGenerating, setIsImageGenerating] = useState(false);
   const [imageEditFile, setImageEditFile] = useState<File | null>(null);
@@ -1262,9 +1266,14 @@ function Home() {
             onOpenImagePage={openImageWorkspaceFromChat}
             onOpenStoryPage={openStoryWorkspaceFromChat}
             onOpenProviderCenter={(providerId) => openProviderCenterFromHub(providerId)}
-            onOpenConnectors={() => setConnectorsOpen(true)}
+            onOpenConnectors={() => {
+              setConnectorsInitialPreset(null);
+              setConnectorsOpen(true);
+            }}
             hasNoActiveProvider={activeProviderState === 'none'}
             onOpenQuickConnect={() => setQuickConnectOpen(true)}
+            initialPromptSeed={chatPromptSeed}
+            onConsumePromptSeed={() => setChatPromptSeed(null)}
           />
           </div>
         )}
@@ -1328,6 +1337,17 @@ function Home() {
                     locale={locale}
                     initialStory={activeStory}
                     getIdToken={getUserIdToken}
+                    onOpenGoogleFlowMcp={() => {
+                      setConnectorsInitialPreset('google_flow');
+                      setConnectorsOpen(true);
+                    }}
+                    onGenerateWithGoogleFlowMcp={(promptText) => {
+                      setChatPromptSeed({
+                        id: `gf_${Date.now()}`,
+                        text: promptText,
+                      });
+                      selectSection('chat');
+                    }}
                   />
                 </div>
               )}
@@ -1406,7 +1426,11 @@ function Home() {
         open={connectorsOpen}
         locale={locale}
         getIdToken={user ? getUserIdToken : undefined}
-        onClose={() => setConnectorsOpen(false)}
+        initialPresetId={connectorsInitialPreset}
+        onClose={() => {
+          setConnectorsOpen(false);
+          setConnectorsInitialPreset(null);
+        }}
       />
       {namePromptOpen && (
         <div
