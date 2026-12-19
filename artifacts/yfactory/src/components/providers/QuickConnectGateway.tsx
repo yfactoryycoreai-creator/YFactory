@@ -22,6 +22,8 @@ import {
 import { getCachedDiscoveredModels } from '@/lib/providers/modelDiscovery';
 import { listCustomGateways } from '@/lib/providers/customGateways';
 import { listBrowserVaultKeys } from '@/lib/e2eeBrowserVault';
+import { useModalHistory } from '@/hooks/use-modal-history';
+import { BACK_PRIORITY } from '@/lib/platform/backStack';
 
 export const QUICK_CONNECT_DISMISSED_KEY = 'yfactory_quick_connect_dismissed';
 export const QUICK_CONNECT_DISMISSED_EVENT = 'yfactory:quick-connect-dismissed';
@@ -216,6 +218,7 @@ export function QuickConnectGateway({
   onOpenProviderCenter,
   onConnected,
 }: QuickConnectGatewayProps) {
+  useModalHistory(true, onSkip, { priority: BACK_PRIORITY.sheet, kind: 'sheet' });
   const copy = getCopy(locale);
   const [status, setStatus] = useState<OpenRouterOAuthStatus>(() =>
     getOpenRouterOAuthStatus(),

@@ -43,6 +43,8 @@ import {
   type TranscriptionProviderOption,
   type VoiceNoteRecord,
 } from "@/lib/notes";
+import { useBackEntry } from "@/hooks/use-back-entry";
+import { BACK_PRIORITY } from "@/lib/platform/backStack";
 
 export type VoiceNotesStudioProps = {
   locale: string;
@@ -131,6 +133,14 @@ export default function VoiceNotesStudio({
 
   // Paste text modal
   const [pasteOpen, setPasteOpen] = useState(false);
+  useBackEntry(pasteOpen, () => setPasteOpen(false), {
+    priority: BACK_PRIORITY.sheet,
+    kind: "sheet",
+  });
+  useBackEntry(selectedId !== null, () => setSelectedId(null), {
+    priority: BACK_PRIORITY.subView + 1,
+    kind: "view",
+  });
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteText, setPasteText] = useState("");
 
@@ -617,7 +627,7 @@ export default function VoiceNotesStudio({
         style={{
           background: "#1B1B1A",
           borderColor: "rgba(255,255,255,0.08)",
-          paddingTop: "max(10px, env(safe-area-inset-top, 10px))",
+          paddingTop: "calc(10px + var(--yf-safe-top, env(safe-area-inset-top, 0px)))",
         }}
       >
         <button

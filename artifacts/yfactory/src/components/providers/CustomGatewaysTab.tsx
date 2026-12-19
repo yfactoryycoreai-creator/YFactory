@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  Eye,
+  EyeOff,
   Globe,
-  LoaderCircle,
   Pencil,
   Plus,
   RefreshCw,
@@ -28,6 +30,9 @@ import {
   syncProviderModels,
 } from '@/lib/providers/modelDiscovery';
 import { getDefaultBrowserKeySecret } from '@/lib/e2eeBrowserVault';
+import { BrokenRingLoader } from '@/components/ui/ActivityLoaders';
+import { useBackEntry } from '@/hooks/use-back-entry';
+import { BACK_PRIORITY } from '@/lib/platform/backStack';
 
 type CustomGatewaysTabProps = {
   locale: string;
@@ -77,6 +82,8 @@ function getCopy(locale: string) {
       savedOk: 'تم حفظ البوابة بنجاح.',
       formNewTitle: 'إضافة بوابة مخصصة جديدة',
       formEditTitle: 'تعديل البوابة المخصصة',
+      showKey: 'إظهار المفتاح',
+      hideKey: 'إخفاء المفتاح',
     };
   }
   if (lower.startsWith('fr')) {
@@ -119,6 +126,8 @@ function getCopy(locale: string) {
       savedOk: 'Passerelle enregistrée.',
       formNewTitle: 'Nouvelle passerelle personnalisée',
       formEditTitle: 'Modifier la passerelle',
+      showKey: 'Afficher la clé',
+      hideKey: 'Masquer la clé',
     };
   }
   return {
@@ -160,6 +169,8 @@ function getCopy(locale: string) {
     savedOk: 'Custom gateway saved.',
     formNewTitle: 'Add Custom Gateway',
     formEditTitle: 'Edit Custom Gateway',
+    showKey: 'Show API key',
+    hideKey: 'Hide API key',
   };
 }
 
@@ -177,12 +188,18 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
   const [, setDiscoveryTick] = useState(0);
 
   const [formOpen, setFormOpen] = useState(false);
+  useBackEntry(formOpen, () => setFormOpen(false), {
+    priority: BACK_PRIORITY.subView + 2,
+    kind: 'view',
+  });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [protocol, setProtocol] = useState<CustomGatewayProtocol>('openai');
   const [apiKey, setApiKey] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
   const [headerRows, setHeaderRows] = useState<HeaderRow[]>([]);
+  const [headersExpanded, setHeadersExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingForm, setTestingForm] = useState(false);
   const [formFeedback, setFormFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -215,7 +232,9 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
     setBaseUrl('');
     setProtocol('openai');
     setApiKey('');
+    setShowApiKey(false);
     setHeaderRows([]);
+    setHeadersExpanded(false);
     setFormFeedback(null);
     setFormOpen(true);
   };
@@ -226,7 +245,10 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
     setBaseUrl(gw.baseUrl);
     setProtocol(gw.protocol);
     setApiKey('');
-    setHeaderRows((gw.headerNames ?? []).map((k) => ({ key: k, value: '' })));
+    setShowApiKey(false);
+    const existingHeaders = (gw.headerNames ?? []).map((k) => ({ key: k, value: '' }));
+    setHeaderRows(existingHeaders);
+    setHeadersExpanded(existingHeaders.length > 0);
     setFormFeedback(null);
     setFormOpen(true);
   };
@@ -463,14 +485,14 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
 
           <div className="pc-v2-field">
             <span>{ui.protocolLabel}</span>
-            <div className="pc-v2-seg" role="radiogroup">
+            <div className="pc-v2-proto-seg" role="radiogroup">
               {(['openai', 'anthropic', 'gemini'] as const).map((proto) => (
                 <button
                   key={proto}
                   type="button"
                   role="radio"
                   aria-checked={protocol === proto}
-                  className={`pc-filter-pill pc-v2-touch ${protocol === proto ? 'is-active' : ''}`}
+                  className={`pc-v2-proto-btn ${protocol === proto ? 'is-active' : ''}`}
                   onClick={() => setProtocol(proto)}
                 >
                   {protocolLabel(proto)}
@@ -479,71 +501,102 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
             </div>
           </div>
 
-          <label className="pc-v2-field">
-            <span>{ui.apiKeyLabel}</span>
-            <input
-              type="password"
-              dir="ltr"
-              className="pc-input"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.currentTarget.value)}
-              placeholder={ui.apiKeyPh}
-              autoComplete="off"
-            />
-            {editingId && <small className="pc-v2-hint">{ui.apiKeyKeepHint}</small>}
-          </label>
-
           <div className="pc-v2-field">
-            <div className="pc-v2-field-row">
-              <span>{ui.headersLabel}</span>
+            <label htmlFor="pc-gw-apikey">{ui.apiKeyLabel}</label>
+            <div className="pc-v2-key-wrap">
+              <input
+                id="pc-gw-apikey"
+                type={showApiKey ? 'text' : 'password'}
+                dir="ltr"
+                className="pc-input"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.currentTarget.value)}
+                placeholder={ui.apiKeyPh}
+                autoComplete="off"
+              />
               <button
                 type="button"
-                className="pc-btn pc-v2-touch"
-                onClick={() => setHeaderRows((prev) => [...prev, { key: '', value: '' }])}
+                className="pc-v2-key-eye"
+                onClick={() => setShowApiKey((v) => !v)}
+                aria-label={showApiKey ? ui.hideKey : ui.showKey}
+                aria-pressed={showApiKey}
               >
-                <Plus size={13} />
-                <span>{ui.addHeader}</span>
+                {showApiKey ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
               </button>
             </div>
-            {headerRows.map((row, idx) => (
-              <div className="pc-v2-header-row" key={idx}>
-                <input
-                  type="text"
-                  dir="ltr"
-                  className="pc-input"
-                  value={row.key}
-                  onChange={(e) => {
-                    const val = e.currentTarget.value;
-                    setHeaderRows((prev) =>
-                      prev.map((r, i) => (i === idx ? { ...r, key: val } : r)),
-                    );
-                  }}
-                  placeholder={ui.headerNamePh}
+            {editingId && <small className="pc-v2-hint">{ui.apiKeyKeepHint}</small>}
+          </div>
+
+          <div className="pc-v2-field">
+            <button
+              type="button"
+              className="pc-v2-collapsible-toggle"
+              onClick={() => setHeadersExpanded((v) => !v)}
+              aria-expanded={headersExpanded}
+            >
+              <span>{ui.headersLabel}</span>
+              <span className="pc-v2-collapsible-meta">
+                {headerRows.length > 0 && (
+                  <span className="pc-cap-badge">{headerRows.length}</span>
+                )}
+                <ChevronDown
+                  size={16}
+                  className={`pc-v2-collapsible-chevron ${headersExpanded ? 'is-open' : ''}`}
+                  aria-hidden="true"
                 />
-                <input
-                  type="password"
-                  dir="ltr"
-                  className="pc-input"
-                  value={row.value}
-                  onChange={(e) => {
-                    const val = e.currentTarget.value;
-                    setHeaderRows((prev) =>
-                      prev.map((r, i) => (i === idx ? { ...r, value: val } : r)),
-                    );
-                  }}
-                  placeholder={ui.headerValPh}
-                  autoComplete="off"
-                />
+              </span>
+            </button>
+            {headersExpanded && (
+              <>
+                {headerRows.map((row, idx) => (
+                  <div className="pc-v2-header-row" key={idx}>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      className="pc-input"
+                      value={row.key}
+                      onChange={(e) => {
+                        const val = e.currentTarget.value;
+                        setHeaderRows((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, key: val } : r)),
+                        );
+                      }}
+                      placeholder={ui.headerNamePh}
+                    />
+                    <input
+                      type="password"
+                      dir="ltr"
+                      className="pc-input"
+                      value={row.value}
+                      onChange={(e) => {
+                        const val = e.currentTarget.value;
+                        setHeaderRows((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, value: val } : r)),
+                        );
+                      }}
+                      placeholder={ui.headerValPh}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      className="pc-btn is-danger pc-v2-icon-btn"
+                      onClick={() => setHeaderRows((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label={ui.delBtn}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
                 <button
                   type="button"
-                  className="pc-btn is-danger pc-v2-icon-btn"
-                  onClick={() => setHeaderRows((prev) => prev.filter((_, i) => i !== idx))}
-                  aria-label={ui.delBtn}
+                  className="pc-btn pc-v2-touch"
+                  onClick={() => setHeaderRows((prev) => [...prev, { key: '', value: '' }])}
                 >
-                  <Trash2 size={14} />
+                  <Plus size={13} />
+                  <span>{ui.addHeader}</span>
                 </button>
-              </div>
-            ))}
+              </>
+            )}
           </div>
 
           {formFeedback && (
@@ -564,7 +617,7 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
               onClick={() => void handleTestAndSyncForm()}
             >
               {testingForm ? (
-                <LoaderCircle className="loading-spinner" size={14} />
+                <BrokenRingLoader size={14} />
               ) : (
                 <RefreshCw size={14} />
               )}
@@ -575,7 +628,7 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
               className="pc-btn is-primary pc-v2-touch"
               disabled={saving || Boolean(urlValidation && !urlValidation.valid)}
             >
-              {saving && <LoaderCircle className="loading-spinner" size={14} />}
+              {saving && <BrokenRingLoader size={14} />}
               <span>{saving ? ui.savingBtn : ui.saveBtn}</span>
             </button>
             <button
@@ -629,7 +682,7 @@ export function CustomGatewaysTab({ locale }: CustomGatewaysTabProps) {
                       onClick={() => void handleSyncGateway(gw)}
                     >
                       {isSyncing ? (
-                        <LoaderCircle className="loading-spinner" size={14} />
+                        <BrokenRingLoader size={14} />
                       ) : (
                         <RefreshCw size={14} />
                       )}

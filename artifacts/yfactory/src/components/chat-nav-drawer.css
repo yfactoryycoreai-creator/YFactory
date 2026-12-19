@@ -35,7 +35,7 @@
   will-change: transform;
   transition-property: transform;
   transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--yf-safe-top, env(safe-area-inset-top, 0px));
 }
 
 .yf-nav-drawer-panel.is-ltr.is-entering,

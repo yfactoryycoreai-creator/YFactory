@@ -1168,12 +1168,32 @@ function extractOpenAiChunkText(parsed: Record<string, unknown>): string {
   return "";
 }
 
+function extractOpenAiChunkReasoning(parsed: Record<string, unknown>): string {
+  const choices = parsed.choices as
+    | Array<{ delta?: { reasoning_content?: unknown; reasoning?: unknown } }>
+    | undefined;
+  const delta = choices?.[0]?.delta;
+  if (typeof delta?.reasoning_content === "string") return delta.reasoning_content;
+  if (typeof delta?.reasoning === "string") return delta.reasoning;
+  return "";
+}
+
 function extractGeminiText(parsed: Record<string, unknown>): string {
   const candidates = parsed.candidates as
     | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
     | undefined;
   return (candidates?.[0]?.content?.parts ?? [])
     .filter((p) => p?.thought !== true)
+    .map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .join("");
+}
+
+function extractGeminiThought(parsed: Record<string, unknown>): string {
+  const candidates = parsed.candidates as
+    | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+    | undefined;
+  return (candidates?.[0]?.content?.parts ?? [])
+    .filter((p) => p?.thought === true)
     .map((p) => (typeof p?.text === "string" ? p.text : ""))
     .join("");
 }
@@ -1222,6 +1242,7 @@ async function executeSingleAttempt(params: {
   stream: boolean;
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
+  onReasoningDelta?: (chunk: string) => void;
   firstByteTimeoutMs?: number;
 }): Promise<{ text: string; toolCalls: UnifiedToolCall[] }> {
   const attemptStartedAt = Date.now();
@@ -1591,21 +1612,31 @@ async function executeSingleAttempt(params: {
         return;
       }
       let delta = "";
+      let reasoningDelta = "";
       if (params.wireFormat === "gemini") {
         delta = extractGeminiText(parsed);
+        reasoningDelta = extractGeminiThought(parsed);
         const found = extractGeminiToolCalls(parsed, geminiCalls.length);
         if (found.length > 0) geminiCalls.push(...found);
       } else if (params.wireFormat === "anthropic") {
         anthropicAcc.ingestEvent(parsed);
         if (parsed.type === "content_block_delta") {
-          const d = parsed.delta as { type?: unknown; text?: unknown } | undefined;
+          const d = parsed.delta as
+            | { type?: unknown; text?: unknown; thinking?: unknown }
+            | undefined;
           if (d?.type === "text_delta" && typeof d.text === "string") {
             delta = d.text;
+          } else if (d?.type === "thinking_delta" && typeof d.thinking === "string") {
+            reasoningDelta = d.thinking;
           }
         }
       } else {
         openAiAcc.ingestDelta(parsed);
         delta = extractOpenAiChunkText(parsed);
+        reasoningDelta = extractOpenAiChunkReasoning(parsed);
+      }
+      if (reasoningDelta) {
+        params.onReasoningDelta?.(reasoningDelta);
       }
       if (delta) {
         fullText += delta;
@@ -1700,6 +1731,7 @@ export async function runDirectChatWithFailover(params: {
   stream: boolean;
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
+  onReasoningDelta?: (chunk: string) => void;
   onRetry?: (info: DirectRetryInfo) => void;
   onKeySuccess?: (keyId: string) => void;
   onKeyFailure?: (keyId: string, status: number | null) => void;
@@ -1781,6 +1813,7 @@ export async function runDirectChatWithFailover(params: {
           if (chunk) emittedAnyDelta = true;
           params.onDelta?.(chunk);
         },
+        onReasoningDelta: params.onReasoningDelta,
       });
 
     try {

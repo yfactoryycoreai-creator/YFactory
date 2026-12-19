@@ -22,7 +22,6 @@ import {
   Image as ImageIcon,
   KeyRound,
   Layers,
-  Loader2,
   Pause,
   Play,
   Plus,
@@ -71,6 +70,9 @@ import {
   type YMotionStockByokProvider,
   type YMotionStockKeySummary,
 } from "@/lib/ymotion";
+import { BrokenRingLoader, OrbitPairLoader } from "@/components/ui/ActivityLoaders";
+import { useBackEntry } from "@/hooks/use-back-entry";
+import { BACK_PRIORITY } from "@/lib/platform/backStack";
 
 export type YMotionStudioProps = {
   locale: string;
@@ -176,6 +178,34 @@ export default function YMotionStudio({
   const [swapQuery, setSwapQuery] = useState("");
   const [swapSearching, setSwapSearching] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBackEntry(swapSceneId !== null, () => setSwapSceneId(null), {
+    priority: BACK_PRIORITY.sheet + 1,
+    kind: "sheet",
+  });
+  useBackEntry(keysOpen, () => setKeysOpen(false), {
+    priority: BACK_PRIORITY.sheet,
+    kind: "sheet",
+  });
+  useBackEntry(
+    activeProject !== null,
+    () => {
+      abortRef.current?.abort();
+      setIsPlaying(false);
+      if (typeof window !== "undefined") {
+        try {
+          window.speechSynthesis?.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      setActiveProject(null);
+    },
+    {
+      priority: BACK_PRIORITY.subView + 1,
+      kind: "view",
+    },
+  );
 
   const showToast = useCallback((msg: string) => {
     setStatusToast(msg);
@@ -738,7 +768,10 @@ export default function YMotionStudio({
       data-testid="ymotion-studio"
     >
       {/* Top Bar */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#1b1b1a] px-3 py-2.5">
+      <header
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#1b1b1a] px-3 pb-2.5"
+        style={{ paddingTop: "calc(10px + var(--yf-safe-top, env(safe-area-inset-top, 0px)))" }}
+      >
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
@@ -974,7 +1007,7 @@ export default function YMotionStudio({
                     data-testid="ymotion-start-btn"
                   >
                     {busyStage === "scripting" ? (
-                      <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                      <OrbitPairLoader size={16} />
                     ) : (
                       <Search size={16} aria-hidden="true" />
                     )}
@@ -1164,9 +1197,12 @@ export default function YMotionStudio({
                   aria-expanded={activityOpen}
                 >
                   <span className="inline-flex items-center gap-2">
-                    {busyStage && (
-                      <Loader2 size={14} className="animate-spin text-[#d9941e]" aria-hidden="true" />
-                    )}
+                    {busyStage &&
+                      (busyStage === "scripting" ? (
+                        <OrbitPairLoader size={14} color="#d9941e" />
+                      ) : (
+                        <BrokenRingLoader size={14} color="#d9941e" />
+                      ))}
                     <span>
                       {tr("سجل الوكلاء الأربعة", "Journal des 4 agents", "Agent Activity Log")}
                     </span>
@@ -1422,7 +1458,7 @@ export default function YMotionStudio({
                       data-testid="ymotion-approve-btn"
                     >
                       {busyStage === "producing" ? (
-                        <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                        <BrokenRingLoader size={16} />
                       ) : (
                         <CheckCircle2 size={16} aria-hidden="true" />
                       )}
@@ -1441,7 +1477,7 @@ export default function YMotionStudio({
               {/* STAGE 3: PRODUCING PROGRESS */}
               {activeProject.stage === "producing" && (
                 <section className="flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#1b1b1a] p-6 text-center">
-                  <Loader2 size={24} className="animate-spin text-[#d9941e]" aria-hidden="true" />
+                  <BrokenRingLoader size={28} color="#d9941e" />
                   <p className="text-sm font-semibold text-zinc-100">
                     {tr("المنتج يجهّز المشاهد…", "Production des scènes…", "Producer preparing scenes…")}
                   </p>
@@ -1763,7 +1799,7 @@ export default function YMotionStudio({
                   className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#d9941e] px-3.5 text-xs font-semibold text-[#141413]"
                 >
                   {swapSearching ? (
-                    <Loader2 size={14} className="animate-spin" />
+                    <BrokenRingLoader size={14} />
                   ) : (
                     <Search size={14} />
                   )}

@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppWindow, Check, Copy, ExternalLink, Link2, X } from "lucide-react";
 import {
   CodeVideoPlayerCard,
@@ -19,6 +19,12 @@ import type {
 import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
 import { isSaveableMiniAppHtml } from "@/lib/miniapps";
 import {
+  derivePublisherLabel,
+  parseCitationCluster,
+  type TurnSource,
+} from "@/lib/ysearch/citations";
+import { normalizeUrlForDedup } from "@/lib/ysearch/sources";
+import {
   splitIntoFadeWordParts,
   splitMarkdownIntoBlockChunks,
   stabilizeStreamingInlineSyntax,
@@ -30,6 +36,8 @@ type ChatMarkdownProps = {
   copiedLabel?: string;
   streaming?: boolean;
   locale?: string;
+  sources?: TurnSource[];
+  onSelectCitation?: (sources: TurnSource[]) => void;
   onCopyLink?: (url: string) => void;
   codeVideoAssets?: CodeVideoMediaAsset[];
   videoEditSources?: ChatVideoEditMediaSource[];
@@ -257,17 +265,95 @@ function renderPlainTextSegment(
   });
 }
 
+function InlineCitationChip({
+  sources,
+  onSelect,
+}: {
+  sources: TurnSource[];
+  onSelect: (sources: TurnSource[]) => void;
+}) {
+  const timerRef = useRef<number | null>(null);
+  const longPressedRef = useRef(false);
+  const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const primary = sources[0];
+  if (!primary) return null;
+
+  const extraCount = sources.length - 1;
+  const label = primary.publisherLabel || derivePublisherLabel(primary.domain, primary.url);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className="yf-cite-chip"
+      dir="ltr"
+      aria-label={
+        extraCount > 0 ? `${label} +${extraCount}` : label
+      }
+      data-testid="inline-citation-chip"
+      onPointerDown={(e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        longPressedRef.current = false;
+        startPosRef.current = { x: e.clientX, y: e.clientY };
+        clearTimer();
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          longPressedRef.current = true;
+          onSelect(sources);
+        }, 380);
+      }}
+      onPointerMove={(e) => {
+        const s = startPosRef.current;
+        if (!s || timerRef.current === null) return;
+        if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > 8) {
+          clearTimer();
+        }
+      }}
+      onPointerUp={clearTimer}
+      onPointerCancel={clearTimer}
+      onContextMenu={(e) => {
+        e.preventDefault();
+      }}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (longPressedRef.current) {
+          longPressedRef.current = false;
+          return;
+        }
+        onSelect(sources);
+      }}
+    >
+      <span className="yf-cite-chip-label">{label}</span>
+      {extraCount > 0 && <span className="yf-cite-chip-more">+{extraCount}</span>}
+    </button>
+  );
+}
+
+type InlineCitationCtx = {
+  byIndex: Map<number, TurnSource>;
+  byUrl: Map<string, TurnSource>;
+  onSelect: (sources: TurnSource[]) => void;
+};
+
 function renderInline(
   rawText: string,
   keyPrefix: string,
   onLinkPress: (url: string, label: string) => void,
   fadeWords = false,
   wordCounter: { count: number } = { count: 0 },
+  citationCtx?: InlineCitationCtx,
 ): ReactNode[] {
   const text = fadeWords ? stabilizeStreamingInlineSyntax(rawText) : rawText;
   const nodes: ReactNode[] = [];
   const tokenRegex =
-    /`([^`]+)`|\$([^\s$][^$]*[^\s$]|[^\s$])\$|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]"'»]+)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+    /`([^`]+)`|\$([^\s$][^$]*[^\s$]|[^\s$])\$|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]"'»]+)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*|((?:\[\d{1,2}(?:\s*,\s*\d{1,2})*\])+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let tokenIndex = 0;
@@ -310,6 +396,7 @@ function renderInline(
       const safeUrl = match[4];
       const linkLabel = match[3];
       if (isSafeExternalUrl(safeUrl)) {
+        const matchedSource = citationCtx?.byUrl.get(normalizeUrlForDedup(safeUrl));
         nodes.push(
           <a
             className={`chat-md-link ${fadeWords ? "yf-stream-word" : ""}`}
@@ -318,7 +405,11 @@ function renderInline(
             key={key}
             onClick={(e) => {
               e.preventDefault();
-              onLinkPress(safeUrl, linkLabel);
+              if (matchedSource && citationCtx) {
+                citationCtx.onSelect([matchedSource]);
+              } else {
+                onLinkPress(safeUrl, linkLabel);
+              }
             }}
           >
             {linkLabel}
@@ -331,6 +422,7 @@ function renderInline(
       const rawMatched = match[5];
       const { cleaned: cleanedUrl, trailing } = trimLinkPunct(rawMatched);
       if (isSafeExternalUrl(cleanedUrl)) {
+        const matchedSource = citationCtx?.byUrl.get(normalizeUrlForDedup(cleanedUrl));
         nodes.push(
           <Fragment key={key}>
             <a
@@ -340,7 +432,11 @@ function renderInline(
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
-                onLinkPress(cleanedUrl, cleanedUrl);
+                if (matchedSource && citationCtx) {
+                  citationCtx.onSelect([matchedSource]);
+                } else {
+                  onLinkPress(cleanedUrl, cleanedUrl);
+                }
               }}
             >
               {cleanedUrl}
@@ -354,21 +450,42 @@ function renderInline(
     } else if (match[6] !== undefined) {
       nodes.push(
         <strong key={key}>
-          {renderInline(match[6], key, onLinkPress, fadeWords, wordCounter)}
+          {renderInline(match[6], key, onLinkPress, fadeWords, wordCounter, citationCtx)}
         </strong>,
       );
     } else if (match[7] !== undefined) {
       nodes.push(
         <del key={key}>
-          {renderInline(match[7], key, onLinkPress, fadeWords, wordCounter)}
+          {renderInline(match[7], key, onLinkPress, fadeWords, wordCounter, citationCtx)}
         </del>,
       );
     } else if (match[8] !== undefined) {
       nodes.push(
         <em key={key}>
-          {renderInline(match[8], key, onLinkPress, fadeWords, wordCounter)}
+          {renderInline(match[8], key, onLinkPress, fadeWords, wordCounter, citationCtx)}
         </em>,
       );
+    } else if (match[9] !== undefined) {
+      const rawCluster = match[9];
+      if (citationCtx && citationCtx.byIndex.size > 0) {
+        const indices = parseCitationCluster(rawCluster);
+        const resolved = indices
+          .map((idx) => citationCtx.byIndex.get(idx))
+          .filter((s): s is TurnSource => Boolean(s));
+        if (resolved.length > 0) {
+          nodes.push(
+            <InlineCitationChip
+              key={key}
+              sources={resolved}
+              onSelect={citationCtx.onSelect}
+            />,
+          );
+        } else {
+          nodes.push(rawCluster);
+        }
+      } else {
+        nodes.push(rawCluster);
+      }
     }
     lastIndex = tokenRegex.lastIndex;
   }
@@ -500,6 +617,7 @@ type MemoMarkdownChunkProps = {
   onOpenVideoEditPlan?: (plan: AiVideoEditPlan, project?: VideoEditProject) => void;
   onSaveMiniApp?: (htmlCode: string) => void;
   onLinkPress: (url: string, label: string) => void;
+  citationCtx?: InlineCitationCtx;
 };
 
 /**
@@ -522,6 +640,7 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
   onOpenVideoEditPlan,
   onSaveMiniApp,
   onLinkPress,
+  citationCtx,
 }: MemoMarkdownChunkProps) {
   const blocks = useMemo(() => parseBlocks(raw), [raw]);
 
@@ -608,7 +727,7 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
             const Tag = `h${block.level}` as "h1" | "h2" | "h3" | "h4";
             return (
               <Tag className={`chat-md-h${block.level}`} dir="auto" key={key}>
-                {renderInline(block.text, key, onLinkPress, fadeActive)}
+                {renderInline(block.text, key, onLinkPress, fadeActive, undefined, citationCtx)}
               </Tag>
             );
           }
@@ -622,6 +741,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                       `${key}-${itemIndex}`,
                       onLinkPress,
                       fadeActive && itemIndex === block.items.length - 1,
+                      undefined,
+                      citationCtx,
                     )}
                   </li>
                 ))}
@@ -637,6 +758,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                       `${key}-${itemIndex}`,
                       onLinkPress,
                       fadeActive && itemIndex === block.items.length - 1,
+                      undefined,
+                      citationCtx,
                     )}
                   </li>
                 ))}
@@ -652,6 +775,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                       `${key}-${lineIndex}`,
                       onLinkPress,
                       fadeActive && lineIndex === block.lines.length - 1,
+                      undefined,
+                      citationCtx,
                     )}
                   </p>
                 ))}
@@ -670,6 +795,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                             `${key}-h-${headerIndex}`,
                             onLinkPress,
                             false,
+                            undefined,
+                            citationCtx,
                           )}
                         </th>
                       ))}
@@ -685,6 +812,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                               `${key}-c-${rowIndex}-${colIndex}`,
                               onLinkPress,
                               fadeActive && rowIndex === block.rows.length - 1,
+                              undefined,
+                              citationCtx,
                             )}
                           </td>
                         ))}
@@ -707,6 +836,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                       `${key}-${lineIndex}`,
                       onLinkPress,
                       fadeActive && lineIndex === block.lines.length - 1,
+                      undefined,
+                      citationCtx,
                     )}
                   </Fragment>
                 ))}
@@ -724,6 +855,8 @@ export default function ChatMarkdown({
   copiedLabel = "Copied",
   streaming = false,
   locale = "en",
+  sources,
+  onSelectCitation,
   onCopyLink,
   codeVideoAssets,
   videoEditSources,
@@ -788,6 +921,17 @@ export default function ChatMarkdown({
     }
   };
 
+  const citationCtx = useMemo<InlineCitationCtx | undefined>(() => {
+    if (!sources || sources.length === 0 || !onSelectCitation) return undefined;
+    const byIndex = new Map<number, TurnSource>();
+    const byUrl = new Map<string, TurnSource>();
+    for (const src of sources) {
+      if (src.index >= 1) byIndex.set(src.index, src);
+      byUrl.set(normalizeUrlForDedup(src.url), src);
+    }
+    return { byIndex, byUrl, onSelect: onSelectCitation };
+  }, [sources, onSelectCitation]);
+
   const segments = useMemo(
     () => splitMarkdownIntoBlockChunks(content, streaming),
     [content, streaming],
@@ -813,6 +957,7 @@ export default function ChatMarkdown({
           onOpenVideoEditPlan={onOpenVideoEditPlan}
           onSaveMiniApp={onSaveMiniApp}
           onLinkPress={handleLinkPress}
+          citationCtx={citationCtx}
         />
       ))}
 

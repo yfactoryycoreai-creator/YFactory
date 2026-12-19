@@ -19,6 +19,7 @@ export type SmoothBottomSheetProps = {
   initialHeight?: "compact" | "tall";
   hideHeader?: boolean;
   headerActions?: ReactNode;
+  backPriority?: number;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -61,6 +62,7 @@ export default function SmoothBottomSheet({
   initialHeight = "compact",
   hideHeader = false,
   headerActions,
+  backPriority = BACK_PRIORITY.sheet,
   onClose,
   children,
   footer,
@@ -141,7 +143,7 @@ export default function SmoothBottomSheet({
   }, [clearPendingTimers]);
 
   // Android edge back-swipe & browser Back support
-  useModalHistory(open, requestClose, { priority: BACK_PRIORITY.sheet, kind: "sheet" });
+  useModalHistory(open, requestClose, { priority: backPriority, kind: "sheet" });
 
   // Sync mount & open/close transitions
   useEffect(() => {

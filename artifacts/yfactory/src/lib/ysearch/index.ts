@@ -56,3 +56,18 @@ export {
   YSEARCH_TOOLS,
   YSEARCH_WEB_TOOL_NAME,
 } from "./ysearchTools";
+
+export {
+  buildFaviconUrl,
+  buildTurnSources,
+  derivePublisherLabel,
+  extractCitedIndicesFromText,
+  formatActivitySummaryHeadline,
+  normalizeStoredSources,
+  parseCitationCluster,
+  type MinimalStoredSource,
+  type TurnActivitySearchResult,
+  type TurnActivityStep,
+  type TurnActivityStepType,
+  type TurnSource,
+} from "./citations";

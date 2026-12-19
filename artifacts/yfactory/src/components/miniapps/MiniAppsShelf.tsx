@@ -172,7 +172,10 @@ export default function MiniAppsShelf({
           display: "flex",
           alignItems: "center",
           gap: 10,
-          padding: "10px 14px",
+          paddingTop: "calc(10px + var(--yf-safe-top, env(safe-area-inset-top, 0px)))",
+          paddingRight: 14,
+          paddingBottom: 10,
+          paddingLeft: 14,
           background: "#1B1B1A",
           borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
         }}

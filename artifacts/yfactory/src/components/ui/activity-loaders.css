@@ -1,0 +1,138 @@
+/*
+ * Source and license: Original by UI Moments · MIT
+ * Copyright (c) 2026 guanmo-ai
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+/* Orbit Pair (Thinking / Reasoning / Live Stream) */
+.um-orbit-pair {
+  position: relative;
+  display: inline-block;
+  width: var(--size, 18px);
+  height: var(--size, 18px);
+  flex: none;
+  vertical-align: middle;
+}
+
+.um-orbit-pair .path {
+  position: absolute;
+  inset: 18%;
+  border-radius: 50%;
+  border: calc(var(--size, 18px) * .03) solid currentColor;
+  opacity: .2;
+}
+
+.um-orbit-pair .star {
+  position: absolute;
+  inset: 0;
+  animation: um-pair-turn var(--speed, 1.4s) linear infinite;
+}
+
+.um-orbit-pair .star::before {
+  content: "";
+  position: absolute;
+  top: 12%;
+  left: 50%;
+  width: 16%;
+  height: 16%;
+  margin-left: -8%;
+  border-radius: 50%;
+  background: currentColor;
+  animation: um-pair-size var(--speed, 1.4s) ease-in-out infinite;
+}
+
+.um-orbit-pair .star-b {
+  animation-direction: reverse;
+}
+
+.um-orbit-pair .star-b::before {
+  animation-delay: calc(var(--speed, 1.4s) * -0.5);
+}
+
+@keyframes um-pair-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes um-pair-size {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.55);
+    opacity: 0.45;
+  }
+}
+
+/* Broken Ring (Web Search / Page Read / Tools / Loading) */
+.um-gap-ring {
+  position: relative;
+  display: inline-block;
+  width: var(--size, 18px);
+  height: var(--size, 18px);
+  flex: none;
+  vertical-align: middle;
+}
+
+.um-gap-ring .ring {
+  position: absolute;
+  inset: 14%;
+  border-radius: 50%;
+  border: calc(var(--size, 18px) * .07) dashed currentColor;
+  animation:
+    um-gap-spin var(--speed, 1.3s) linear infinite,
+    um-gap-breathe calc(var(--speed, 1.3s) * 1.4) ease-in-out infinite;
+}
+
+@keyframes um-gap-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes um-gap-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scale(0.88);
+    opacity: 0.55;
+  }
+}
+
+/* Respect reduced motion: slow rotation gently, disable scale pulsing */
+@media (prefers-reduced-motion: reduce) {
+  .um-orbit-pair .star {
+    animation-duration: 6s;
+  }
+  .um-orbit-pair .star::before {
+    animation: none;
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  .um-gap-ring .ring {
+    animation: um-gap-spin 6s linear infinite;
+    transform: scale(1);
+    opacity: 0.85;
+  }
+}

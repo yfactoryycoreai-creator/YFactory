@@ -99,7 +99,7 @@ export function buildYSearchSystemPrompt(mode: YSearchComposerMode): string {
   const base = [
     "[YSearch Web Tools]",
     `You have live client-side web search tools: \`${YSEARCH_WEB_TOOL_NAME}\`, \`${YSEARCH_READ_PAGE_TOOL_NAME}\`, and \`${YSEARCH_DEEP_RESEARCH_TOOL_NAME}\`.`,
-    "When answering from search results, cite sources inline using numbered markers like [1], [2].",
+    "When answering from search results, ALWAYS place inline citation markers like [1], [2], or [1, 2] immediately after supported statements matching the numbered sources returned by the tool. Never invent citation numbers outside the returned list.",
     `Use \`${YSEARCH_DEEP_RESEARCH_TOOL_NAME}\` for complex, multi-part, or current research questions, and \`${YSEARCH_READ_PAGE_TOOL_NAME}\` when inspecting a specific URL.`,
   ];
   if (mode === "deep") {
@@ -129,7 +129,7 @@ export function formatYSearchFallbackContext(response: YSearchResponse): string 
   if (response.results.length === 0) return "";
   const sections: string[] = [
     `[YSearch Live Web Context — query: "${response.query}" — mode: ${response.mode}]`,
-    "Use the numbered sources below to ground your answer and cite them inline as [1], [2], etc. If a source conflicts with older training data, prefer the newer web source.",
+    "Use the numbered sources below to ground your answer. ALWAYS place inline citation markers like [1], [2], or [1, 2] directly after supported claims matching the numbered list below. Never invent citation numbers. If a source conflicts with older training data, prefer the newer web source.",
     "",
     formatNumberedResults(response.results),
   ];
@@ -152,7 +152,12 @@ export async function executeYSearchTool(
     signal?: AbortSignal;
     onStatus?: (message: string) => void;
   },
-): Promise<{ result: UnifiedToolResult; sources: YSearchResult[] }> {
+): Promise<{
+  result: UnifiedToolResult;
+  sources: YSearchResult[];
+  query?: string;
+  pages?: Array<{ title: string; url: string; domain: string }>;
+}> {
   try {
     if (call.name === YSEARCH_WEB_TOOL_NAME) {
       const query = typeof call.parsedArgs.query === "string" ? call.parsedArgs.query.trim() : "";
@@ -198,6 +203,7 @@ export async function executeYSearchTool(
           meta: { sourceCount: res.results.length, latencyMs: res.totalLatencyMs },
         },
         sources: res.results,
+        query: res.query,
       };
     }
 
@@ -249,6 +255,7 @@ export async function executeYSearchTool(
           meta: { url: page.url, charCount: page.charCount },
         },
         sources: [sourceItem],
+        pages: [{ title: page.title, url: page.url, domain: page.domain }],
       };
     }
 
@@ -306,6 +313,12 @@ export async function executeYSearchTool(
           },
         },
         sources: res.results,
+        query: res.query,
+        pages: res.pages.map((p) => ({
+          title: p.title,
+          url: p.url,
+          domain: p.domain,
+        })),
       };
     }
 

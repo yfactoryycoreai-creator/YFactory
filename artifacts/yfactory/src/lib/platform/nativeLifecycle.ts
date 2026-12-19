@@ -1,10 +1,9 @@
 import { isNativePlatform } from "./isNative";
+import { peekTopBackEntry } from "./backStack";
 import {
-  getBackStackDepth,
-  handleBack,
-  peekTopBackEntry,
-  subscribeBackStack,
-} from "./backStack";
+  BACK_EXIT_TOAST_EVENT,
+  dispatchBackNavigation,
+} from "../navigation/backStack";
 
 export const NATIVE_BG_COLOR = "#0a0a0c";
 
@@ -61,6 +60,26 @@ function endBackTracking(mode: "cancel" | "commit"): void {
   );
 }
 
+function emitBackExitToast(message: string): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(BACK_EXIT_TOAST_EVENT, { detail: { message } }),
+  );
+}
+
+function applySafeAreaFallbackIfNeeded(): void {
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+  const probe = document.createElement("div");
+  probe.style.cssText =
+    "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top, 0px);";
+  document.body.appendChild(probe);
+  const measured = parseFloat(window.getComputedStyle(probe).paddingTop) || 0;
+  probe.remove();
+  if (measured <= 0) {
+    document.documentElement.style.setProperty("--yf-safe-top", "28px");
+  }
+}
+
 let initialized = false;
 
 /** Safe no-op on the web. */
@@ -78,9 +97,21 @@ export async function initNativeLifecycle(): Promise<void> {
     await StatusBar.setBackgroundColor({ color: NATIVE_BG_COLOR }).catch(
       () => undefined,
     );
-    await StatusBar.setOverlaysWebView({ overlay: false }).catch(
-      () => undefined,
-    );
+    let overlayDisabled = true;
+    await StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {
+      overlayDisabled = false;
+    });
+    if (!overlayDisabled) {
+      applySafeAreaFallbackIfNeeded();
+    }
+
+    const runBackDispatch = () => {
+      dispatchBackNavigation("native", {
+        locale: document.documentElement.lang,
+        onToast: emitBackExitToast,
+        onExit: () => void App.exitApp(),
+      });
+    };
 
     let nativeReady = false;
     try {
@@ -89,26 +120,23 @@ export async function initNativeLifecycle(): Promise<void> {
         endBackTracking("cancel"),
       );
       await NativeMotion.addListener("backCommitted", () => {
-        handleBack("native");
+        runBackDispatch();
         endBackTracking("commit");
       });
-      // Native only intercepts back while something can be dismissed; at the
-      // root the system plays the real back-to-home animation.
-      const sync = (depth: number) =>
-        void NativeMotion.setBackInterceptionEnabled({
-          enabled: depth > 0,
-        }).catch(() => undefined);
-      subscribeBackStack(sync);
-      sync(getBackStackDepth());
+      // Keep back interception enabled so root double-back exit guard works cleanly.
+      // markTrackedSurface() already no-ops when the stack is empty.
+      await NativeMotion.setBackInterceptionEnabled({ enabled: true }).catch(
+        () => undefined,
+      );
       nativeReady = true;
     } catch {
       nativeReady = false;
     }
 
     if (!nativeReady) {
-      // Shell without the local plugin: pop the stack, otherwise exit.
+      // Shell without the local plugin: pop the stack, otherwise require double-back to exit.
       await App.addListener("backButton", () => {
-        if (!handleBack("native")) void App.exitApp();
+        runBackDispatch();
       });
     }
   } catch {

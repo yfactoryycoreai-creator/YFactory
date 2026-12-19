@@ -3,10 +3,10 @@ import test from 'node:test';
 import {
   MAX_LIVE_EXECUTION_STEPS,
   applyLiveStepEvent,
-  buildChatProgressSteps,
   extractRealSourcesFromText,
   formatCompletedStepsHeadline,
   getStepStatusLabel,
+  isLegacyBoilerplateStep,
   isSafeExternalUrl,
   resolveDisplayProgressSteps,
   summarizeExecutionSteps,
@@ -46,63 +46,25 @@ test('isSafeExternalUrl allows http/https and rejects javascript/data schemes', 
   assert.equal(isSafeExternalUrl('not-a-url'), false);
 });
 
-test('buildChatProgressSteps generates localized real task states (running, completed, failed, cancelled)', () => {
-  const running = buildChatProgressSteps({
-    locale: 'ar',
-    hasAttachments: true,
-    isAgentTask: true,
-    stage: 'executing',
-  });
-  assert.equal(running.length, 5);
-  assert.equal(running[0]?.status, 'completed');
-  assert.equal(running[1]?.status, 'completed');
-  assert.equal(running[2]?.status, 'running');
-  assert.equal(running[3]?.status, 'pending');
-  assert.equal(running[2]?.label, 'تجهيز الأدوات وتنفيذ المهمة');
-
-  const done = buildChatProgressSteps({
-    locale: 'en',
-    hasAttachments: false,
-    isAgentTask: false,
-    stage: 'done',
-  });
-  assert.equal(done.every((s) => s.status === 'completed'), true);
-
-  const failed = buildChatProgressSteps({
-    locale: 'ar',
-    hasAttachments: true,
-    isAgentTask: false,
-    stage: 'generating',
-    failed: true,
-  });
-  assert.equal(failed.find((s) => s.id === 'generating')?.status, 'failed');
-
-  const cancelled = buildChatProgressSteps({
-    locale: 'fr',
-    hasAttachments: false,
-    isAgentTask: true,
-    stage: 'executing',
-    cancelled: true,
-  });
-  assert.equal(cancelled.find((s) => s.id === 'executing')?.status, 'cancelled');
-});
-
-test('buildChatProgressSteps remains compatible with Students workspace call signatures', () => {
-  const tutor = buildChatProgressSteps({
-    locale: 'ar',
-    hasAttachments: true,
-    isAgentTask: true,
-    stage: 'generating',
-  });
-  assert.equal(tutor.find((s) => s.id === 'generating')?.status, 'running');
-
-  const analyze = buildChatProgressSteps({
-    locale: 'en',
-    hasAttachments: true,
-    isAgentTask: true,
-    stage: 'analyzing',
-  });
-  assert.equal(analyze.find((s) => s.id === 'analyzing')?.status, 'running');
+test('isLegacyBoilerplateStep identifies removed synthetic step IDs and preserves real events', () => {
+  for (const id of ['understanding', 'analyzing', 'executing', 'generating', 'reviewing', 'stream', 'save']) {
+    assert.equal(
+      isLegacyBoilerplateStep({ id, label: 'Legacy step', status: 'completed' }),
+      true,
+    );
+  }
+  assert.equal(
+    isLegacyBoilerplateStep({ id: 'ysearch-1', label: 'Searched AI news', status: 'completed' }),
+    false,
+  );
+  assert.equal(
+    isLegacyBoilerplateStep({ id: 'thinking-1', label: 'Thinking...', status: 'running' }),
+    false,
+  );
+  assert.equal(
+    isLegacyBoilerplateStep({ id: 'mcp-github', label: 'Running MCP tool', status: 'completed' }),
+    false,
+  );
 });
 
 test('applyLiveStepEvent transitions steps from real events and keeps reference on no-op', () => {
