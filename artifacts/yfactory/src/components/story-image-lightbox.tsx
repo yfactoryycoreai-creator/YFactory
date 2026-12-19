@@ -28,7 +28,7 @@ export default function StoryImageLightbox({
   onShare,
   downloadingImageId,
 }: StoryImageLightboxProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [index, setIndex] = useState(initialIndex);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -86,12 +86,6 @@ export default function StoryImageLightbox({
   };
 
   useEffect(() => {
-    const previousBodyOverflow = document.body.style.overflow;
-    const previousDocumentOverflow = document.documentElement.style.overflow;
-    const previousBodyTouch = document.body.style.touchAction;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
-    document.body.style.touchAction = 'none';
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onCloseRef.current();
       else if (scaleRef.current <= 1.05 && event.key === 'ArrowLeft') moveImage(-1);
@@ -99,9 +93,6 @@ export default function StoryImageLightbox({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = previousBodyOverflow;
-      document.documentElement.style.overflow = previousDocumentOverflow;
-      document.body.style.touchAction = previousBodyTouch;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
@@ -239,6 +230,8 @@ export default function StoryImageLightbox({
         backgroundColor: '#000000',
         display: 'flex',
         flexDirection: 'column',
+        touchAction: 'none',
+        overscrollBehavior: 'contain',
       }}
     >
       <div className="story-lightbox-topbar">
@@ -331,7 +324,23 @@ export default function StoryImageLightbox({
             onClick={() => onShare(image)}
           >
             <Share2 size={18} />
-            <span>{t('stories.share', { defaultValue: 'Share' })}</span>
+            <span>
+              {(() => {
+                const translated = t('stories.share', { defaultValue: '' });
+                if (
+                  translated &&
+                  translated !== 'stories.share' &&
+                  !/something went wrong/i.test(translated)
+                ) {
+                  return translated;
+                }
+                const lang = (i18n.language || 'en').toLowerCase().split('-')[0];
+                if (lang === 'fr') return 'Partager';
+                if (lang === 'ar') return 'مشاركة';
+                if (lang === 'es') return 'Compartir';
+                return 'Share';
+              })()}
+            </span>
           </button>
         )}
       </div>
