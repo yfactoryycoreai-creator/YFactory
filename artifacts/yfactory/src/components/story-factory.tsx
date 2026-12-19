@@ -1,5 +1,5 @@
 import { useBackEntry } from '@/hooks/use-back-entry';
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -228,17 +228,72 @@ function StoryFactory({
     kind: 'popover',
     id: 'story-scene-action-menu',
   });
-  useEffect(() => {
-    if (!actionMenuTarget) return;
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevDocOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevDocOverflow;
+  const rootRef = useRef<HTMLElement | null>(null);
+  const savedScrollRef = useRef<{
+    windowY: number;
+    scrollTop: number;
+    container: HTMLElement | null;
+  } | null>(null);
+  const prevOverlayOpenRef = useRef(false);
+  const hasOverlayOpen = actionMenuTarget !== null || lightboxImageId !== null;
+
+  const findScrollContainer = useCallback((el: HTMLElement | null): HTMLElement | null => {
+    let node: HTMLElement | null = el;
+    while (node && node !== document.body && node !== document.documentElement) {
+      const style = window.getComputedStyle(node);
+      if (
+        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        node.scrollHeight > node.clientHeight
+      ) {
+        return node;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }, []);
+
+  useLayoutEffect(() => {
+    const restore = () => {
+      const saved = savedScrollRef.current;
+      if (!saved) return;
+      if (saved.container && saved.container.scrollTop !== saved.scrollTop) {
+        saved.container.scrollTop = saved.scrollTop;
+      }
+      if (window.scrollY !== saved.windowY) {
+        window.scrollTo(0, saved.windowY);
+      }
     };
-  }, [actionMenuTarget]);
+
+    if (hasOverlayOpen && !prevOverlayOpenRef.current) {
+      const container = findScrollContainer(rootRef.current);
+      savedScrollRef.current = {
+        windowY: window.scrollY,
+        scrollTop: container ? container.scrollTop : 0,
+        container,
+      };
+    }
+
+    prevOverlayOpenRef.current = hasOverlayOpen;
+
+    if (!savedScrollRef.current) return;
+
+    restore();
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      restore();
+      raf2 = window.requestAnimationFrame(() => {
+        restore();
+        if (!hasOverlayOpen) {
+          savedScrollRef.current = null;
+        }
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [hasOverlayOpen, findScrollContainer]);
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [zipProgress, setZipProgress] = useState<{ completed: number; total: number } | null>(null);
   const [resumingScenes, setResumingScenes] = useState(false);
@@ -841,6 +896,7 @@ function StoryFactory({
 
   return (
     <section
+      ref={rootRef}
       className="story-factory"
       hidden={!visible}
       data-pb-surface="view"
@@ -1476,6 +1532,12 @@ function StoryFactory({
           aria-label={t('stories.moreActions')}
           data-pb-surface="popover"
           data-testid="story-scene-action-sheet"
+          style={{ touchAction: 'none', overscrollBehavior: 'contain' }}
+          onTouchMove={(event) => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault();
+            }
+          }}
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               setActionMenuTarget(null);
