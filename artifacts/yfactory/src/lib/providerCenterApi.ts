@@ -230,6 +230,37 @@ export type EnvMigrationResult = {
   summary: EnvMigrationStatus;
 };
 
+const VIDEO_CAPABILITIES: ReadonlySet<ProviderCapability> = new Set([
+  "video_generation",
+  "image_to_video",
+]);
+
+const HIDDEN_VIDEO_PROVIDER_IDS: ReadonlySet<string> = new Set([
+  "luma-ai",
+  "runway",
+  "runway-dev",
+  "pika",
+  "kuaishou",
+  "higgsfield",
+  "hailuo",
+]);
+
+export function isVideoOnlyProvider(provider: {
+  id: string;
+  capabilities: ReadonlyArray<ProviderCapability>;
+}): boolean {
+  const normalizedId = provider.id.trim().toLowerCase();
+  if (HIDDEN_VIDEO_PROVIDER_IDS.has(normalizedId)) return true;
+  if (provider.capabilities.length === 0) return false;
+  return provider.capabilities.every((cap) => VIDEO_CAPABILITIES.has(cap));
+}
+
+function stripVideoCapabilities(
+  capabilities: ReadonlyArray<ProviderCapability>,
+): ProviderCapability[] {
+  return capabilities.filter((cap) => !VIDEO_CAPABILITIES.has(cap));
+}
+
 function computeConnectionStatus(
   keys: BrowserVaultKeyMetadata[],
   hasPublicApi: boolean,
@@ -329,9 +360,14 @@ export async function fetchProviderCatalog(
     keysByProvider.set(key.provider, list);
   }
 
-  const providers: ProviderSummaryItem[] = PROVIDER_CATALOG.map((provider) => {
+  const providers: ProviderSummaryItem[] = PROVIDER_CATALOG.filter(
+    (provider) => !isVideoOnlyProvider(provider),
+  ).map((provider) => {
     const pKeys = keysByProvider.get(provider.id) ?? [];
-    const pModels = getModelsForProvider(provider.id, false);
+    const pModels = getModelsForProvider(provider.id, false).filter(
+      (m) => m.category !== "video_generation",
+    );
+    const cleanedCapabilities = stripVideoCapabilities(provider.capabilities);
     const connectionStatus = computeConnectionStatus(
       pKeys,
       provider.role !== "no_public_api",
@@ -341,6 +377,7 @@ export async function fetchProviderCatalog(
       : "";
     return {
       ...provider,
+      capabilities: cleanedCapabilities,
       usageLimitsNote: `${provider.usageLimitsNote}${corsNote}`.trim(),
       modelCount: pModels.length,
       activeModelCount: pModels.filter((m) => m.availability === "active").length,
@@ -372,7 +409,10 @@ export async function fetchProviderDetails(
   }
 
   const keys = await listBrowserProviderKeys(provider.id);
-  const allModels = getModelsForProvider(provider.id, true);
+  const allModels = getModelsForProvider(provider.id, true).filter(
+    (m) => m.category !== "video_generation",
+  );
+  const cleanedCapabilities = stripVideoCapabilities(provider.capabilities);
   const activeModels = allModels.filter(
     (m) =>
       m.availability === "active" ||
@@ -393,6 +433,7 @@ export async function fetchProviderDetails(
   return {
     provider: {
       ...provider,
+      capabilities: cleanedCapabilities,
       maxKeys: getCatalogProviderKeyLimit(provider.id),
       keyCount: keys.length,
       modelCount: activeModels.length,
@@ -732,8 +773,12 @@ export async function fetchSmartProviderRecommendations(
   const latestDiag = new Map(diag.latestByProvider.map((r) => [r.providerId, r]));
 
   const items: ProviderRecommendationItem[] = [];
+  if (task === "video_generation") {
+    return { task, priority, recommendations: [] };
+  }
   for (const provider of PROVIDER_CATALOG) {
     if (provider.role === "no_public_api") continue;
+    if (isVideoOnlyProvider(provider)) continue;
     if (!provider.capabilities.includes(task)) continue;
 
     const pKeys = keysByProvider.get(provider.id) ?? [];

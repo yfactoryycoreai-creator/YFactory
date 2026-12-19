@@ -516,7 +516,6 @@ export function ProviderDiagnosticsBar({
                   ['chat', ui.taskChat],
                   ['code', ui.taskCode],
                   ['image_generation', ui.taskImage],
-                  ['video_generation', ui.taskVideo],
                 ] as const
               ).map(([k, lbl]) => (
                 <button

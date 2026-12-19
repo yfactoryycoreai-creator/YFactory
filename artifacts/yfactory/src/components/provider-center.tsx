@@ -51,8 +51,19 @@ import { auth } from '@/lib/firebase';
 import {
   E2EE_VAULT_UPDATED_EVENT,
   getBrowserVaultStatus,
+  getDefaultBrowserKeySecret,
   type VaultStatusSnapshot,
 } from '@/lib/e2eeBrowserVault';
+import {
+  addManualModelId,
+  getCachedDiscoveredModels,
+  MODELS_DISCOVERY_UPDATED_EVENT,
+  removeManualModelId,
+  syncAllConfiguredProviders,
+  syncProviderModels,
+} from '@/lib/providers/modelDiscovery';
+import { CustomGatewaysTab } from '@/components/providers/CustomGatewaysTab';
+import { AutoSwitchTab } from '@/components/providers/AutoSwitchTab';
 import {
   ProviderConnectionTester,
   ProviderDiagnosticsBar,
@@ -70,13 +81,14 @@ type ProviderCenterProps = {
   initialModelTarget?: { provider: string; id: string } | null;
 };
 
+type PrimarySectionTab = 'official' | 'custom' | 'routing';
+
 type FilterTab =
   | 'all'
   | 'connected'
   | 'chat'
   | 'code'
   | 'image'
-  | 'video'
   | 'storage'
   | 'free_tier'
   | 'paid';
@@ -502,6 +514,10 @@ export default function ProviderCenter({
   const isAr = locale.startsWith('ar');
   const ui = getCopy(locale);
 
+  const [sectionTab, setSectionTab] = useState<PrimarySectionTab>('official');
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncAllNotice, setSyncAllNotice] = useState('');
+  const [, setDiscoveryTick] = useState(0);
   const [mode, setMode] = useState<'basic' | 'advanced'>('basic');
   const [providers, setProviders] = useState<ProviderSummaryItem[]>([]);
   const [audit, setAudit] = useState<CatalogAuditSummary | null>(null);
@@ -596,11 +612,36 @@ export default function ProviderCenter({
       void refreshVaultStatus();
       void loadCatalog();
     };
+    const onDiscoveryChange = () => {
+      setDiscoveryTick((t) => t + 1);
+    };
     window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+    window.addEventListener(MODELS_DISCOVERY_UPDATED_EVENT, onDiscoveryChange);
     return () => {
       window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+      window.removeEventListener(MODELS_DISCOVERY_UPDATED_EVENT, onDiscoveryChange);
     };
   }, [refreshVaultStatus, loadCatalog]);
+
+  const handleSyncAllModels = useCallback(async () => {
+    setSyncingAll(true);
+    setSyncAllNotice('');
+    try {
+      const res = await syncAllConfiguredProviders({ forceRefresh: true });
+      setDiscoveryTick((t) => t + 1);
+      setSyncAllNotice(
+        isAr
+          ? `تمت مزامنة ${res.totalModels} نموذجاً من ${res.results.length} مزوّد${res.failedCount > 0 ? ` (${res.failedCount} تعذر)` : ''}.`
+          : `Synced ${res.totalModels} model(s) across ${res.results.length} provider(s)${res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''}.`,
+      );
+    } catch {
+      setSyncAllNotice(
+        isAr ? 'تعذرت مزامنة بعض النماذج.' : 'Could not sync all providers.',
+      );
+    } finally {
+      setSyncingAll(false);
+    }
+  }, [isAr]);
 
   const loadLiveModels = useCallback(
     async (providerId: string, preferredKeyId?: string) => {
@@ -608,6 +649,29 @@ export default function ProviderCenter({
       setLiveLoading(true);
       setLiveError('');
       try {
+        const secret = await getDefaultBrowserKeySecret(providerId, preferredKeyId).catch(() => null);
+        if (secret?.value) {
+          const synced = await syncProviderModels({
+            providerId,
+            apiKey: secret.value,
+            baseUrl: secret.customBaseUrl ?? null,
+            forceRefresh: true,
+          });
+          setLiveSupported(true);
+          setLiveModels(
+            synced.models.map((m) => ({
+              modelId: m.id,
+              modelName: m.label,
+              pricingTier: m.pricingTier ?? 'unknown',
+              ...(m.contextWindow ? { contextLength: m.contextWindow } : {}),
+              source: 'live_api' as const,
+            })),
+          );
+          if (synced.error && synced.models.length === 0) {
+            setLiveError(synced.error);
+          }
+          return;
+        }
         const token = await getIdToken();
         const res = await fetchProviderLiveModels(token, providerId, preferredKeyId);
         setLiveSupported(res.supported);
@@ -690,13 +754,6 @@ export default function ProviderCenter({
         filter === 'image' &&
         !p.capabilities.includes('image_generation') &&
         !p.capabilities.includes('image_editing')
-      ) {
-        return false;
-      }
-      if (
-        filter === 'video' &&
-        !p.capabilities.includes('video_generation') &&
-        !p.capabilities.includes('image_to_video')
       ) {
         return false;
       }
@@ -1031,9 +1088,15 @@ export default function ProviderCenter({
     setDetailError('');
     try {
       const token = await getIdToken();
-      const updatedKey = enabledModelSet.has(modelId)
+      const removing = enabledModelSet.has(modelId);
+      const updatedKey = removing
         ? await removeProviderKeyModel(token, detail.provider.id, activeKey.id, modelId)
         : await addProviderKeyModel(token, detail.provider.id, activeKey.id, modelId);
+      if (removing) {
+        removeManualModelId(detail.provider.id, modelId);
+      } else {
+        addManualModelId(detail.provider.id, modelId);
+      }
       setDetail((prev) =>
         prev
           ? {
@@ -1060,6 +1123,7 @@ export default function ProviderCenter({
     try {
       const token = await getIdToken();
       const updatedKey = await addProviderKeyModel(token, detail.provider.id, activeKey.id, id);
+      addManualModelId(detail.provider.id, id);
       setDetail((prev) =>
         prev
           ? {
@@ -1229,11 +1293,13 @@ export default function ProviderCenter({
                 </div>
               </div>
               <div className="pc-badge-row">
-                {p.capabilities.map((cap) => (
-                  <span className="pc-cap-badge is-gold" key={cap}>
-                    {capLabel(cap, isAr)}
-                  </span>
-                ))}
+                {p.capabilities
+                  .filter((cap) => cap !== 'video_generation' && cap !== 'image_to_video')
+                  .map((cap) => (
+                    <span className="pc-cap-badge is-gold" key={cap}>
+                      {capLabel(cap, isAr)}
+                    </span>
+                  ))}
                 <span className="pc-cap-badge">{p.pricingSummary}</span>
                 {corsBlocked && (
                   <span className="pc-cap-badge is-warn">
@@ -2142,185 +2208,276 @@ export default function ProviderCenter({
           <h1>{ui.title}</h1>
           <p>{ui.subtitle}</p>
         </div>
-        <div className="pc-mode-switch" role="group" aria-label="View mode">
-          <button
-            type="button"
-            className={mode === 'basic' ? 'is-active' : ''}
-            onClick={() => setMode('basic')}
-          >
-            {ui.basic}
-          </button>
-          <button
-            type="button"
-            className={mode === 'advanced' ? 'is-active' : ''}
-            onClick={() => setMode('advanced')}
-          >
-            {ui.advanced}
-          </button>
-        </div>
-      </div>
-
-      <div className="pc-stats-row">
-        <div className="pc-stat-card">
-          <strong>{providers.length}</strong>
-          <span>{ui.statProviders}</span>
-        </div>
-        <div className="pc-stat-card">
-          <strong>{connectedCount}</strong>
-          <span>{ui.statConnected}</span>
-        </div>
-        <div className="pc-stat-card">
-          <strong>{audit?.verifiedActiveModels ?? 0}</strong>
-          <span>{ui.statModels}</span>
-        </div>
-      </div>
-
-      <ProviderDiagnosticsBar
-        locale={locale}
-        getIdToken={getIdToken}
-        onSelectProvider={(pid) => void openProvider(pid)}
-      />
-
-      <label className="pc-search-box">
-        <Search size={17} aria-hidden="true" />
-        <input
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
-          placeholder={ui.searchPh}
-          aria-label={ui.searchPh}
-          data-testid="input-pc-search"
-        />
-        {search && (
-          <button
-            type="button"
-            className="pc-clear-btn"
-            onClick={() => setSearch('')}
-            aria-label={ui.cancel}
-          >
-            <X size={14} />
-          </button>
-        )}
-      </label>
-
-      <div className="pc-filter-strip" role="tablist">
-        {(
-          [
-            ['all', ui.fAll],
-            ['connected', ui.fConn],
-            ['chat', ui.fChat],
-            ['code', ui.fCode],
-            ['image', ui.fImage],
-            ['video', ui.fVideo],
-            ['storage', ui.fStorage],
-            ['free_tier', ui.fFree],
-            ['paid', ui.fPaid],
-          ] as const
-        ).map(([k, lbl]) => (
-          <button
-            key={k}
-            type="button"
-            role="tab"
-            aria-selected={filter === k}
-            className={`pc-filter-pill ${filter === k ? 'is-active' : ''}`}
-            onClick={() => setFilter(k)}
-          >
-            {lbl}
-          </button>
-        ))}
-      </div>
-
-      {error && (
-        <div className="pc-banner-err" role="alert">
-          <AlertCircle size={16} />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {loading ? (
-        <div className="pc-empty-box">
-          <LoaderCircle className="loading-spinner" size={22} />
-          <p>{ui.loading}</p>
-        </div>
-      ) : filteredProviders.length === 0 ? (
-        <div className="pc-empty-box">
-          <Layers size={24} />
-          <p>{ui.emptySearch}</p>
-        </div>
-      ) : (
-        <div className="pc-grid">
-          {filteredProviders.map((provider) => (
+        {sectionTab === 'official' && (
+          <div className="pc-v2-top-actions">
             <button
               type="button"
-              key={provider.id}
-              className={`pc-card ${
-                provider.connectionStatus === 'connected' ? 'is-connected' : ''
-              }`}
-              onClick={() => void openProvider(provider.id)}
-              data-testid={`card-provider-${provider.id}`}
+              className="pc-btn pc-v2-touch"
+              disabled={syncingAll}
+              onClick={() => void handleSyncAllModels()}
+              data-testid="button-sync-all-models"
             >
-              <div className="pc-card-head">
-                <span className="pc-logo" aria-hidden="true">
-                  {providerInitials(provider.name)}
-                </span>
-                <div className="pc-card-title-wrap">
-                  <div className="pc-card-name-row">
-                    <strong>{provider.name}</strong>
-                    {provider.connectionDetails.verificationStatus ===
-                      'verified_official' && (
-                      <ShieldCheck size={14} className="pc-verified-dot" />
-                    )}
-                  </div>
-                  <span className={`pc-status-badge is-${provider.connectionStatus}`}>
-                    {statusText(provider.connectionStatus)}
-                  </span>
-                </div>
-              </div>
-
-              <p className="pc-card-desc">{provider.shortDescription}</p>
-
-              <div className="pc-badge-row">
-                {provider.capabilities.slice(0, 4).map((cap) => (
-                  <span className="pc-cap-badge" key={cap}>
-                    {capLabel(cap, isAr)}
-                  </span>
-                ))}
-                {(provider.accessTypes.includes('free_tier') ||
-                  provider.accessTypes.includes('free')) && (
-                  <span className="pc-cap-badge is-free">{ui.fFree}</span>
-                )}
-                {isProviderCorsBlocked(provider.id) && (
-                  <span className="pc-cap-badge is-warn">
-                    <ShieldAlert size={10} aria-hidden="true" />
-                    {ui.corsBadge}
-                  </span>
-                )}
-              </div>
-
-              {mode === 'advanced' && provider.connectionDetails.apiBaseUrl && (
-                <code
-                  dir="ltr"
-                  style={{
-                    fontSize: 10.5,
-                    color: 'var(--app-secondary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {provider.connectionDetails.apiBaseUrl}
-                </code>
+              {syncingAll ? (
+                <LoaderCircle className="loading-spinner" size={14} />
+              ) : (
+                <RefreshCw size={14} />
               )}
-
-              <div className="pc-card-foot">
-                <span>{ui.modelsCount(provider.modelCount)}</span>
-                <span>{ui.keysCount(provider.keyCount, provider.maxKeys)}</span>
-              </div>
+              <span>
+                {syncingAll
+                  ? isAr
+                    ? 'جارٍ المزامنة...'
+                    : 'Syncing...'
+                  : isAr
+                    ? 'مزامنة كل النماذج'
+                    : 'Sync All Models'}
+              </span>
             </button>
-          ))}
-        </div>
+            <div className="pc-mode-switch" role="group" aria-label="View mode">
+              <button
+                type="button"
+                className={mode === 'basic' ? 'is-active' : ''}
+                onClick={() => setMode('basic')}
+              >
+                {ui.basic}
+              </button>
+              <button
+                type="button"
+                className={mode === 'advanced' ? 'is-active' : ''}
+                onClick={() => setMode('advanced')}
+              >
+                {ui.advanced}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Primary Section Tabs: Official / Custom URL / Auto-Switch & Routing */}
+      <div className="pc-v2-primary-tabs" role="tablist" aria-label="Provider Center sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === 'official'}
+          className={`pc-v2-primary-tab ${sectionTab === 'official' ? 'is-active' : ''}`}
+          onClick={() => setSectionTab('official')}
+          data-testid="tab-pc-official"
+        >
+          {isAr ? 'المزودون الرسميون' : 'Official Providers'}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === 'custom'}
+          className={`pc-v2-primary-tab ${sectionTab === 'custom' ? 'is-active' : ''}`}
+          onClick={() => setSectionTab('custom')}
+          data-testid="tab-pc-custom"
+        >
+          {isAr ? 'بوابات مخصصة / URL' : 'Third-Party / Custom URL'}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === 'routing'}
+          className={`pc-v2-primary-tab ${sectionTab === 'routing' ? 'is-active' : ''}`}
+          onClick={() => setSectionTab('routing')}
+          data-testid="tab-pc-routing"
+        >
+          {isAr ? 'التبديل التلقائي والتوجيه' : 'Auto-Switch & Routing'}
+        </button>
+      </div>
+
+      {sectionTab === 'custom' ? (
+        <>
+          <CustomGatewaysTab locale={locale} />
+          {renderVaultSheets()}
+        </>
+      ) : sectionTab === 'routing' ? (
+        <>
+          <AutoSwitchTab locale={locale} getIdToken={getIdToken} />
+          {renderVaultSheets()}
+        </>
+      ) : (
+        <>
+          {syncAllNotice && (
+            <div className="pc-v2-banner-ok" role="status">
+              <CheckCircle2 size={15} />
+              <span>{syncAllNotice}</span>
+            </div>
+          )}
+
+          <div className="pc-stats-row">
+            <div className="pc-stat-card">
+              <strong>{providers.length}</strong>
+              <span>{ui.statProviders}</span>
+            </div>
+            <div className="pc-stat-card">
+              <strong>{connectedCount}</strong>
+              <span>{ui.statConnected}</span>
+            </div>
+            <div className="pc-stat-card">
+              <strong>{audit?.verifiedActiveModels ?? 0}</strong>
+              <span>{ui.statModels}</span>
+            </div>
+          </div>
+
+          <ProviderDiagnosticsBar
+            locale={locale}
+            getIdToken={getIdToken}
+            onSelectProvider={(pid) => void openProvider(pid)}
+          />
+
+          <label className="pc-search-box">
+            <Search size={17} aria-hidden="true" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.currentTarget.value)}
+              placeholder={ui.searchPh}
+              aria-label={ui.searchPh}
+              data-testid="input-pc-search"
+            />
+            {search && (
+              <button
+                type="button"
+                className="pc-clear-btn"
+                onClick={() => setSearch('')}
+                aria-label={ui.cancel}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </label>
+
+          <div className="pc-filter-strip" role="tablist">
+            {(
+              [
+                ['all', ui.fAll],
+                ['connected', ui.fConn],
+                ['chat', ui.fChat],
+                ['code', ui.fCode],
+                ['image', ui.fImage],
+                ['storage', ui.fStorage],
+                ['free_tier', ui.fFree],
+                ['paid', ui.fPaid],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={filter === k}
+                className={`pc-filter-pill ${filter === k ? 'is-active' : ''}`}
+                onClick={() => setFilter(k)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {error && (
+            <div className="pc-banner-err" role="alert">
+              <AlertCircle size={16} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {loading ? (
+            <div className="pc-empty-box">
+              <LoaderCircle className="loading-spinner" size={22} />
+              <p>{ui.loading}</p>
+            </div>
+          ) : filteredProviders.length === 0 ? (
+            <div className="pc-empty-box">
+              <Layers size={24} />
+              <p>{ui.emptySearch}</p>
+            </div>
+          ) : (
+            <div className="pc-grid">
+              {filteredProviders.map((provider) => {
+                const discoveredCount = getCachedDiscoveredModels(provider.id).length;
+                return (
+                  <button
+                    type="button"
+                    key={provider.id}
+                    className={`pc-card ${
+                      provider.connectionStatus === 'connected' ? 'is-connected' : ''
+                    }`}
+                    onClick={() => void openProvider(provider.id)}
+                    data-testid={`card-provider-${provider.id}`}
+                  >
+                    <div className="pc-card-head">
+                      <span className="pc-logo" aria-hidden="true">
+                        {providerInitials(provider.name)}
+                      </span>
+                      <div className="pc-card-title-wrap">
+                        <div className="pc-card-name-row">
+                          <strong>{provider.name}</strong>
+                          {provider.connectionDetails.verificationStatus ===
+                            'verified_official' && (
+                            <ShieldCheck size={14} className="pc-verified-dot" />
+                          )}
+                        </div>
+                        <span className={`pc-status-badge is-${provider.connectionStatus}`}>
+                          {statusText(provider.connectionStatus)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="pc-card-desc">{provider.shortDescription}</p>
+
+                    <div className="pc-badge-row">
+                      {provider.capabilities
+                        .filter((cap) => cap !== 'video_generation' && cap !== 'image_to_video')
+                        .slice(0, 4)
+                        .map((cap) => (
+                          <span className="pc-cap-badge" key={cap}>
+                            {capLabel(cap, isAr)}
+                          </span>
+                        ))}
+                      {(provider.accessTypes.includes('free_tier') ||
+                        provider.accessTypes.includes('free')) && (
+                        <span className="pc-cap-badge is-free">{ui.fFree}</span>
+                      )}
+                      {discoveredCount > 0 && (
+                        <span className="pc-cap-badge is-gold">
+                          {isAr ? `${discoveredCount} متزامن` : `${discoveredCount} synced`}
+                        </span>
+                      )}
+                      {isProviderCorsBlocked(provider.id) && (
+                        <span className="pc-cap-badge is-warn">
+                          <ShieldAlert size={10} aria-hidden="true" />
+                          {ui.corsBadge}
+                        </span>
+                      )}
+                    </div>
+
+                    {mode === 'advanced' && provider.connectionDetails.apiBaseUrl && (
+                      <code
+                        dir="ltr"
+                        style={{
+                          fontSize: 10.5,
+                          color: 'var(--app-secondary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {provider.connectionDetails.apiBaseUrl}
+                      </code>
+                    )}
+
+                    <div className="pc-card-foot">
+                      <span>{ui.modelsCount(Math.max(provider.modelCount, discoveredCount))}</span>
+                      <span>{ui.keysCount(provider.keyCount, provider.maxKeys)}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {renderVaultSheets()}
+        </>
       )}
-      {renderVaultSheets()}
     </section>
   );
 }
