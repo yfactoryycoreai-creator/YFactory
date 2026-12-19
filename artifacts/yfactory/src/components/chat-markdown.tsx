@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from "react";
-import { Check, Copy, ExternalLink, Link2, X } from "lucide-react";
+import { AppWindow, Check, Copy, ExternalLink, Link2, X } from "lucide-react";
 import {
   CodeVideoPlayerCard,
   CodeVideoStreamingCard,
@@ -17,6 +17,7 @@ import type {
   VideoEditProject,
 } from "@/lib/videoEdit";
 import { isSafeExternalUrl } from "@/lib/chatMessageUtils";
+import { isSaveableMiniAppHtml } from "@/lib/miniapps";
 import {
   splitIntoFadeWordParts,
   splitMarkdownIntoBlockChunks,
@@ -35,6 +36,7 @@ type ChatMarkdownProps = {
   allowCodeVideoJsonFallback?: boolean;
   onSendCodeVideoToEdit?: (clip: CodeVideoClipDescriptor) => void;
   onOpenVideoEditPlan?: (plan: AiVideoEditPlan, project?: VideoEditProject) => void;
+  onSaveMiniApp?: (htmlCode: string) => void;
 };
 
 type MarkdownBlock =
@@ -393,15 +395,23 @@ const CodeBlock = memo(function CodeBlock({
   copyLabel,
   copiedLabel,
   isStreamingOpen = false,
+  onSaveMiniApp,
+  saveMiniAppLabel = "Save as Mini-App",
 }: {
   language: string;
   code: string;
   copyLabel: string;
   copiedLabel: string;
   isStreamingOpen?: boolean;
+  onSaveMiniApp?: (htmlCode: string) => void;
+  saveMiniAppLabel?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const codeLines = code.split("\n");
+  const canSaveMiniApp =
+    Boolean(onSaveMiniApp) &&
+    !isStreamingOpen &&
+    isSaveableMiniAppHtml(language, code);
 
   const handleCopy = async () => {
     try {
@@ -418,21 +428,38 @@ const CodeBlock = memo(function CodeBlock({
       className={`chat-md-codeblock ${isStreamingOpen ? "is-streaming-code" : ""}`}
       dir="ltr"
     >
-      <div className="chat-md-code-header">
+      <div className="chat-md-code-header" style={{ flexWrap: "wrap", gap: 6 }}>
         <span className="chat-md-code-lang">{language || "code"}</span>
-        <button
-          type="button"
-          className="chat-md-code-copy"
-          onClick={() => void handleCopy()}
-          aria-label={copied ? copiedLabel : copyLabel}
-        >
-          {copied ? (
-            <Check size={14} aria-hidden="true" />
-          ) : (
-            <Copy size={14} aria-hidden="true" />
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          {canSaveMiniApp && (
+            <button
+              type="button"
+              className="chat-md-code-copy"
+              onClick={() => onSaveMiniApp?.(code)}
+              data-testid="button-save-codeblock-miniapp"
+              style={{
+                borderColor: "rgba(234, 179, 46, 0.45)",
+                color: "#eab32e",
+              }}
+            >
+              <AppWindow size={14} aria-hidden="true" />
+              <span>{saveMiniAppLabel}</span>
+            </button>
           )}
-          <span>{copied ? copiedLabel : copyLabel}</span>
-        </button>
+          <button
+            type="button"
+            className="chat-md-code-copy"
+            onClick={() => void handleCopy()}
+            aria-label={copied ? copiedLabel : copyLabel}
+          >
+            {copied ? (
+              <Check size={14} aria-hidden="true" />
+            ) : (
+              <Copy size={14} aria-hidden="true" />
+            )}
+            <span>{copied ? copiedLabel : copyLabel}</span>
+          </button>
+        </div>
       </div>
       <div className="chat-md-code-body">
         <pre>
@@ -471,6 +498,7 @@ type MemoMarkdownChunkProps = {
   allowCodeVideoJsonFallback?: boolean;
   onSendCodeVideoToEdit?: (clip: CodeVideoClipDescriptor) => void;
   onOpenVideoEditPlan?: (plan: AiVideoEditPlan, project?: VideoEditProject) => void;
+  onSaveMiniApp?: (htmlCode: string) => void;
   onLinkPress: (url: string, label: string) => void;
 };
 
@@ -492,6 +520,7 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
   allowCodeVideoJsonFallback = false,
   onSendCodeVideoToEdit,
   onOpenVideoEditPlan,
+  onSaveMiniApp,
   onLinkPress,
 }: MemoMarkdownChunkProps) {
   const blocks = useMemo(() => parseBlocks(raw), [raw]);
@@ -550,6 +579,12 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                 />
               );
             }
+            const lowerLoc = locale.toLowerCase();
+            const saveMiniAppLabel = lowerLoc.startsWith("ar")
+              ? "حفظ كتطبيق مصغّر"
+              : lowerLoc.startsWith("fr")
+                ? "Enregistrer en Mini-App"
+                : "Save as Mini-App";
             return (
               <CodeBlock
                 key={key}
@@ -558,6 +593,8 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                 copyLabel={copyLabel}
                 copiedLabel={copiedLabel}
                 isStreamingOpen={fadeActive && Boolean(block.open)}
+                onSaveMiniApp={onSaveMiniApp}
+                saveMiniAppLabel={saveMiniAppLabel}
               />
             );
           }
@@ -693,6 +730,7 @@ export default function ChatMarkdown({
   allowCodeVideoJsonFallback = false,
   onSendCodeVideoToEdit,
   onOpenVideoEditPlan,
+  onSaveMiniApp,
 }: ChatMarkdownProps) {
   const [activeLink, setActiveLink] = useState<{
     url: string;
@@ -773,6 +811,7 @@ export default function ChatMarkdown({
           allowCodeVideoJsonFallback={allowCodeVideoJsonFallback}
           onSendCodeVideoToEdit={onSendCodeVideoToEdit}
           onOpenVideoEditPlan={onOpenVideoEditPlan}
+          onSaveMiniApp={onSaveMiniApp}
           onLinkPress={handleLinkPress}
         />
       ))}

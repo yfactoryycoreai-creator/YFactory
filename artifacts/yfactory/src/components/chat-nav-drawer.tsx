@@ -11,6 +11,7 @@ import {
 import {
   ChevronDown,
   FolderKanban,
+  LayoutGrid,
   MessageSquare,
   MoreVertical,
   Pin,
@@ -25,7 +26,7 @@ import type { ChatUiStrings } from "@/lib/chatUiStrings";
 import { UserAvatar } from "@/components/user-avatar";
 import "./chat-nav-drawer.css";
 
-export type ChatNavView = "chat" | "projects";
+export type ChatNavView = "chat" | "projects" | "yapps";
 
 export type ChatNavDrawerProps = {
   open: boolean;
@@ -33,6 +34,7 @@ export type ChatNavDrawerProps = {
   locale: string;
   activeView: ChatNavView;
   projectsCount: number;
+  miniAppsCount?: number;
   conversations: ChatConversationSummary[];
   loadingConvs: boolean;
   activeConvId: string | null;
@@ -44,6 +46,7 @@ export type ChatNavDrawerProps = {
   onClose: () => void;
   onSelectConversations: () => void;
   onSelectProjects: () => void;
+  onSelectYApps?: () => void;
   onSelectConversation: (convId: string) => void;
   onOpenConvMenu: (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => void;
   onNewConversation: () => void;
@@ -122,6 +125,7 @@ export default function ChatNavDrawer({
   locale,
   activeView,
   projectsCount,
+  miniAppsCount = 0,
   conversations,
   loadingConvs,
   activeConvId,
@@ -133,6 +137,7 @@ export default function ChatNavDrawer({
   onClose,
   onSelectConversations,
   onSelectProjects,
+  onSelectYApps,
   onSelectConversation,
   onOpenConvMenu,
   onNewConversation,
@@ -490,6 +495,26 @@ export default function ChatNavDrawer({
               {projectsCount}
             </span>
           </button>
+
+          {onSelectYApps && (
+            <button
+              type="button"
+              className={`yf-drawer-nav-item ${activeView === "yapps" ? "is-active" : ""}`}
+              onClick={() => {
+                onSelectYApps();
+                requestClose();
+              }}
+              data-testid="drawer-nav-yapps"
+            >
+              <LayoutGrid size={18} aria-hidden="true" />
+              <span className="yf-drawer-nav-label">
+                {tr("تطبيقاتي (YApps)", "Mes mini-apps (YApps)", "My Mini-Apps (YApps)")}
+              </span>
+              <span className="yf-drawer-nav-badge" data-testid="drawer-yapps-count">
+                {miniAppsCount}
+              </span>
+            </button>
+          )}
         </nav>
 
         <div className="yf-drawer-search-wrap">
