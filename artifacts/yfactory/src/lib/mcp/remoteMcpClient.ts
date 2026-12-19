@@ -17,12 +17,15 @@ export const MCP_CONNECT_TIMEOUT_MS = 15_000;
 export const MCP_TOOL_CALL_TIMEOUT_MS = 30_000;
 export const MAX_ENABLED_MCP_TOOLS = 30;
 
+export type RemoteMcpTransportMode = "auto" | "streamable-http" | "sse";
+
 export type RemoteMcpServerConfig = {
   id?: string;
   name?: string;
   url: string;
   authToken?: string;
   customHeaders?: Record<string, string>;
+  transportMode?: RemoteMcpTransportMode;
 };
 
 export type EnabledMcpToolsBundle = {
@@ -272,37 +275,42 @@ async function withMcpClient<T>(
   let client: Client | null = null;
   let lastConnectError: unknown = null;
 
+  const mode: RemoteMcpTransportMode = config.transportMode ?? "auto";
+
   try {
     // 1. Primary transport: Streamable HTTP (modern MCP spec)
-    try {
-      const streamableClient = makeClient();
-      const transport = new StreamableHTTPClientTransport(url, {
-        requestInit: { headers, signal },
-        fetch: customFetch,
-      });
-      await streamableClient.connect(transport, { signal });
-      client = streamableClient;
-    } catch (err) {
-      lastConnectError = err;
-      const status = getHttpStatusFromError(err);
-      const shouldSkipFallback =
-        isAbortOrTimeoutError(err, didTimeout()) ||
-        Boolean(externalSignal?.aborted) ||
-        status === 401 ||
-        status === 403;
-      if (shouldSkipFallback) {
-        throw normalizeMcpError(
-          err,
-          headers,
-          didTimeout(),
-          Boolean(externalSignal?.aborted),
-          operationLabel,
-        );
+    if (mode === "auto" || mode === "streamable-http") {
+      try {
+        const streamableClient = makeClient();
+        const transport = new StreamableHTTPClientTransport(url, {
+          requestInit: { headers, signal },
+          fetch: customFetch,
+        });
+        await streamableClient.connect(transport, { signal });
+        client = streamableClient;
+      } catch (err) {
+        lastConnectError = err;
+        const status = getHttpStatusFromError(err);
+        const shouldSkipFallback =
+          mode === "streamable-http" ||
+          isAbortOrTimeoutError(err, didTimeout()) ||
+          Boolean(externalSignal?.aborted) ||
+          status === 401 ||
+          status === 403;
+        if (shouldSkipFallback) {
+          throw normalizeMcpError(
+            err,
+            headers,
+            didTimeout(),
+            Boolean(externalSignal?.aborted),
+            operationLabel,
+          );
+        }
       }
     }
 
-    // 2. Graceful fallback: Legacy SSE transport
-    if (!client) {
+    // 2. Graceful fallback (or explicit selection): SSE transport
+    if (!client && (mode === "auto" || mode === "sse")) {
       try {
         const sseClient = makeClient();
         const sseTransport = new SSEClientTransport(url, {
@@ -320,6 +328,16 @@ async function withMcpClient<T>(
           operationLabel,
         );
       }
+    }
+
+    if (!client) {
+      throw normalizeMcpError(
+        lastConnectError ?? new Error("Could not connect to MCP server."),
+        headers,
+        didTimeout(),
+        Boolean(externalSignal?.aborted),
+        operationLabel,
+      );
     }
 
     try {
@@ -527,12 +545,16 @@ export function listAllEnabledMcpTools(
 /**
  * Convenience helper to convert a `StoredMcpServer` into a `RemoteMcpServerConfig`.
  */
-export function toRemoteMcpConfig(server: StoredMcpServer): RemoteMcpServerConfig {
+export function toRemoteMcpConfig(
+  server: StoredMcpServer,
+  resolvedSecrets?: { authToken?: string; customHeaders?: Record<string, string> },
+): RemoteMcpServerConfig {
   return {
     id: server.id,
     name: server.name,
     url: server.url,
-    authToken: server.authToken || undefined,
-    customHeaders: buildServerCustomHeaders(server),
+    authToken: resolvedSecrets?.authToken ?? (server.authToken || undefined),
+    customHeaders: resolvedSecrets?.customHeaders ?? buildServerCustomHeaders(server),
+    transportMode: server.transportMode ?? "auto",
   };
 }

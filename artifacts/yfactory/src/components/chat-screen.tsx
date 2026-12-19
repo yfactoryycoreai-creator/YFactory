@@ -124,6 +124,14 @@ import {
   toRemoteMcpConfig,
 } from "@/lib/mcp/remoteMcpClient";
 import {
+  hasRichMcpMedia,
+  isGoogleFlowServer,
+  parseMcpMediaResult,
+  type NormalizedMcpMediaOutput,
+} from "@/lib/mcp/googleFlowAdapter";
+import { resolveMcpServerSecrets } from "@/lib/mcp/mcpVaultSecrets";
+import McpMediaPreview from "@/components/mcp/mcp-media-preview";
+import {
   buildYSearchSystemPrompt,
   executeYSearchTool,
   formatYSearchFallbackContext,
@@ -204,6 +212,7 @@ import {
   extractMcpCallFromText,
   getServerById,
   readMcpStore,
+  shouldRequireMcpToolApproval,
   useMcpConnectors,
   type ParsedMcpCallRequest,
 } from "@/lib/mcpStore";
@@ -379,6 +388,8 @@ type ChatScreenProps = {
   onOpenConnectors?: () => void;
   hasNoActiveProvider?: boolean;
   onOpenQuickConnect?: () => void;
+  initialPromptSeed?: { id: string; text: string } | null;
+  onConsumePromptSeed?: () => void;
 };
 
 type ChatToolExecutionChip = {
@@ -387,6 +398,7 @@ type ChatToolExecutionChip = {
   toolName: string;
   status: "running" | "done" | "error";
   outputPreview?: string;
+  mediaOutput?: NormalizedMcpMediaOutput;
 };
 
 type ChatMessage = {
@@ -966,6 +978,8 @@ export default function ChatScreen({
   onOpenConnectors,
   hasNoActiveProvider = false,
   onOpenQuickConnect,
+  initialPromptSeed,
+  onConsumePromptSeed,
 }: ChatScreenProps) {
   const { user } = useAuth();
   const { t, i18n } = useTranslation();
@@ -1296,6 +1310,54 @@ export default function ChatScreen({
   const { connectedCount: connectedDevCount } = useMcpConnectors();
   const [pendingChatMcp, setPendingChatMcp] = useState<ParsedMcpCallRequest | null>(null);
   const [chatMcpBusy, setChatMcpBusy] = useState(false);
+  const [pendingNativeMcpApproval, setPendingNativeMcpApproval] = useState<{
+    serverName: string;
+    toolName: string;
+    arguments: Record<string, unknown>;
+    isGoogleFlow: boolean;
+  } | null>(null);
+  const nativeMcpApprovalResolverRef = useRef<((approved: boolean) => void) | null>(null);
+  const consumedSeedIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!initialPromptSeed || !initialPromptSeed.text.trim()) return;
+    if (consumedSeedIdRef.current === initialPromptSeed.id) return;
+    consumedSeedIdRef.current = initialPromptSeed.id;
+    setDraft(initialPromptSeed.text);
+    onConsumePromptSeed?.();
+    window.setTimeout(() => inputRef.current?.focus(), 80);
+  }, [initialPromptSeed, onConsumePromptSeed]);
+
+  const requestNativeMcpApproval = useCallback(
+    (req: {
+      serverName: string;
+      toolName: string;
+      arguments: Record<string, unknown>;
+      isGoogleFlow: boolean;
+    }): Promise<boolean> => {
+      return new Promise<boolean>((resolve) => {
+        if (nativeMcpApprovalResolverRef.current) {
+          nativeMcpApprovalResolverRef.current(false);
+        }
+        nativeMcpApprovalResolverRef.current = (approved: boolean) => {
+          nativeMcpApprovalResolverRef.current = null;
+          setPendingNativeMcpApproval(null);
+          resolve(approved);
+        };
+        setPendingNativeMcpApproval(req);
+      });
+    },
+    [],
+  );
+
+  const settleNativeMcpApproval = useCallback((approved: boolean) => {
+    const resolver = nativeMcpApprovalResolverRef.current;
+    if (resolver) {
+      resolver(approved);
+    } else {
+      setPendingNativeMcpApproval(null);
+    }
+  }, []);
   const [expandedMemoryPillIds, setExpandedMemoryPillIds] = useState<Record<string, boolean>>({});
   const [expandedToolChipIds, setExpandedToolChipIds] = useState<Record<string, boolean>>({});
   const photoRef = useRef<HTMLInputElement>(null);
@@ -3747,15 +3809,60 @@ ${candidate}` : candidate));
             if (!route) {
               throw new Error(`Tool "${tc.name}" is not available or disabled.`);
             }
+            if (shouldRequireMcpToolApproval(route.server)) {
+              const approved = await requestNativeMcpApproval({
+                serverName: route.server.name,
+                toolName: route.originalToolName,
+                arguments: tc.parsedArgs,
+                isGoogleFlow: isGoogleFlowServer(route.server),
+              });
+              if (!approved) {
+                chip.status = "done";
+                chip.outputPreview = tr(
+                  "تم إلغاء تشغيل الأداة بناءً على طلب المستخدم.",
+                  "Exécution de l'outil annulée par l'utilisateur.",
+                  "Tool call cancelled by user.",
+                );
+                syncTurnMetaToUi();
+                commitLiveSteps({
+                  type: "complete",
+                  id: `tool_${round}`,
+                  label: `${displayServer} · ${displayTool}`,
+                });
+                toolResultMessages.push({
+                  role: "tool",
+                  toolCallId: tc.id,
+                  toolName: tc.name,
+                  content: JSON.stringify({
+                    declined: true,
+                    message: "User declined running this MCP tool call.",
+                  }),
+                });
+                continue;
+              }
+            }
+            const resolvedSecrets = await resolveMcpServerSecrets(
+              route.server.id,
+              route.server,
+            );
             const res = await callRemoteMcpTool(
-              toRemoteMcpConfig(route.server),
+              toRemoteMcpConfig(route.server, resolvedSecrets),
               route.originalToolName,
               tc.parsedArgs,
               ctrl.signal,
             );
+            const mediaOutput = parseMcpMediaResult(res, {
+              provider: isGoogleFlowServer(route.server)
+                ? "google_flow_mcp"
+                : route.server.id,
+              toolName: route.originalToolName,
+            });
             const clipped = res.contentText.slice(0, 4500);
             chip.status = res.isError ? "error" : "done";
             chip.outputPreview = clipped.slice(0, 1200);
+            if (hasRichMcpMedia(mediaOutput)) {
+              chip.mediaOutput = mediaOutput;
+            }
             syncTurnMetaToUi();
             commitLiveSteps({
               type: res.isError ? "fail" : "complete",
@@ -4240,17 +4347,35 @@ ${candidate}` : candidate));
     }
     setChatMcpBusy(true);
     try {
+      const resolvedSecrets = await resolveMcpServerSecrets(srv.id, srv);
       const res = await callMcpServerToolApi(undefined, {
         url: srv.url,
-        authToken: srv.authToken || undefined,
-        customHeaders: buildServerCustomHeaders(srv),
+        authToken: resolvedSecrets.authToken,
+        customHeaders: resolvedSecrets.customHeaders ?? buildServerCustomHeaders(srv),
+        transportMode: srv.transportMode ?? "auto",
         toolName: pendingChatMcp.toolName,
         arguments: pendingChatMcp.arguments,
+      });
+      const mediaOutput = parseMcpMediaResult(res, {
+        provider: isGoogleFlowServer(srv) ? "google_flow_mcp" : srv.id,
+        toolName: pendingChatMcp.toolName,
       });
       const summaryMsg: ChatMessage = {
         id: makeMsgId(),
         role: "user",
         text: `[MCP ${srv.name} / ${pendingChatMcp.toolName}]${res.isError ? " (error)" : ""}:\n${res.contentText.slice(0, 4500)}`,
+        toolExecutions: hasRichMcpMedia(mediaOutput)
+          ? [
+              {
+                id: makeMsgId(),
+                serverName: srv.name,
+                toolName: pendingChatMcp.toolName,
+                status: res.isError ? "error" : "done",
+                outputPreview: res.contentText.slice(0, 1200),
+                mediaOutput,
+              },
+            ]
+          : undefined,
         createdAt: Date.now(),
       };
       setPendingChatMcp(null);
@@ -6349,6 +6474,30 @@ ${candidate}` : candidate));
                                           {chip.outputPreview}
                                         </pre>
                                       )}
+                                      {chip.mediaOutput && hasRichMcpMedia(chip.mediaOutput) && (
+                                        <McpMediaPreview
+                                          output={chip.mediaOutput}
+                                          locale={locale}
+                                          onCopy={() => showToast(ui.copied)}
+                                          onSaveToStories={
+                                            onOpenStoryPage
+                                              ? (mediaUrl) => {
+                                                  void navigator.clipboard
+                                                    ?.writeText(mediaUrl)
+                                                    .catch(() => {});
+                                                  showToast(
+                                                    isArChat
+                                                      ? "تم نسخ رابط الوسائط وفتح قصصي"
+                                                      : isFrChat
+                                                        ? "URL copiée et Mes histoires ouvert"
+                                                        : "Media URL copied — opening My Stories",
+                                                  );
+                                                  onOpenStoryPage();
+                                                }
+                                              : undefined
+                                          }
+                                        />
+                                      )}
                                     </div>
                                   );
                                 })}
@@ -7265,6 +7414,75 @@ ${candidate}` : candidate));
                     </button>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {pendingNativeMcpApproval && (
+              <div
+                style={{
+                  margin: "0 0 8px",
+                  padding: "11px 12px",
+                  borderRadius: 14,
+                  border: "1px solid rgba(96, 165, 250, 0.45)",
+                  background: "#1B1B1A",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  maxWidth: "100%",
+                  minWidth: 0,
+                }}
+                data-testid="chat-native-mcp-approval-card"
+              >
+                <strong style={{ fontSize: 13, color: "#bfdbfe" }} dir="ltr">
+                  {pendingNativeMcpApproval.isGoogleFlow
+                    ? `Run Google Flow tool: ${pendingNativeMcpApproval.toolName}`
+                    : `Run ${pendingNativeMcpApproval.serverName} tool: ${pendingNativeMcpApproval.toolName}`}
+                </strong>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 8,
+                    borderRadius: 9,
+                    background: "#111110",
+                    fontSize: 11.5,
+                    maxHeight: 120,
+                    overflow: "auto",
+                    maxWidth: "100%",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                  }}
+                  dir="ltr"
+                >
+                  {JSON.stringify(pendingNativeMcpApproval.arguments, null, 2)}
+                </pre>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="ych-btn is-primary"
+                    style={{ minHeight: 40 }}
+                    onClick={() => settleNativeMcpApproval(true)}
+                    data-testid="button-native-mcp-approve"
+                  >
+                    <Check size={14} />
+                    <span>
+                      {isArChat
+                        ? "موافقة وتشغيل"
+                        : isFrChat
+                          ? "Approuver et exécuter"
+                          : "Approve & Run"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ych-btn is-danger"
+                    style={{ minHeight: 40 }}
+                    onClick={() => settleNativeMcpApproval(false)}
+                    data-testid="button-native-mcp-cancel"
+                  >
+                    <X size={14} />
+                    <span>{isArChat ? "إلغاء" : isFrChat ? "Annuler" : "Cancel"}</span>
+                  </button>
+                </div>
               </div>
             )}
 

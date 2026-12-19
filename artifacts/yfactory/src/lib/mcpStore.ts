@@ -28,6 +28,13 @@ export type McpCatalogItem = {
 export type StoredMcpServer = {
   id: string;
   catalogId?: string;
+  presetId?: string;
+  transportMode?: "auto" | "streamable-http" | "sse";
+  requiresApprovalByDefault?: boolean;
+  autoApproveTools?: boolean;
+  hasVaultSecret?: boolean;
+  vaultSecretKeyId?: string;
+  secretMaskedValue?: string;
   name: string;
   url: string;
   authToken: string;
@@ -384,6 +391,31 @@ export function toggleStoredMcpServerEnabled(serverId: string): void {
   }));
 }
 
+export function toggleStoredMcpAutoApprove(serverId: string): void {
+  updateMcpStore((cur) => ({
+    ...cur,
+    servers: cur.servers.map((s) =>
+      s.id === serverId ? { ...s, autoApproveTools: !s.autoApproveTools } : s,
+    ),
+  }));
+}
+
+/**
+ * Returns true when tool calls targeting this MCP server should pause
+ * for explicit inline user approval before execution.
+ */
+export function shouldRequireMcpToolApproval(
+  server: Pick<StoredMcpServer, "requiresApprovalByDefault" | "autoApproveTools" | "presetId" | "catalogId"> | null | undefined,
+): boolean {
+  if (!server) return false;
+  if (server.autoApproveTools === true) return false;
+  return (
+    server.requiresApprovalByDefault === true ||
+    server.presetId === "google_flow" ||
+    server.catalogId === "google_flow_mcp"
+  );
+}
+
 export function toggleStoredMcpToolEnabled(
   serverId: string,
   toolName: string,
@@ -527,6 +559,7 @@ export function useMcpConnectors() {
     upsertServer: upsertStoredMcpServer,
     removeServer: removeStoredMcpServer,
     toggleServerEnabled: toggleStoredMcpServerEnabled,
+    toggleServerAutoApprove: toggleStoredMcpAutoApprove,
     toggleToolEnabled: toggleStoredMcpToolEnabled,
   };
 }

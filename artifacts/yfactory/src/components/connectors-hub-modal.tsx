@@ -30,12 +30,35 @@ import {
   type McpCatalogItem,
   type StoredMcpServer,
 } from "@/lib/mcpStore";
+import {
+  getLocalizedPresetCopy,
+  getMcpPresetByCatalogId,
+  getMcpPresetById,
+  MCP_CONNECTOR_PRESETS,
+  type McpConnectorPreset,
+  type McpConnectorPresetId,
+  type McpTransportHint,
+} from "@/lib/mcp/mcpPresets";
+import {
+  categorizeGoogleFlowTools,
+  hasRichMcpMedia,
+  isGoogleFlowServer,
+  parseMcpMediaResult,
+  type NormalizedMcpMediaOutput,
+} from "@/lib/mcp/googleFlowAdapter";
+import {
+  deleteMcpServerSecretsFromVault,
+  resolveMcpServerSecrets,
+  saveMcpServerSecretsToVault,
+} from "@/lib/mcp/mcpVaultSecrets";
+import McpMediaPreview from "@/components/mcp/mcp-media-preview";
 import "./connectors-hub.css";
 
 type ConnectorsHubModalProps = {
   open: boolean;
   locale: string;
   getIdToken?: () => Promise<string>;
+  initialPresetId?: McpConnectorPresetId | null;
   onClose: () => void;
   onOpenCodeTab?: () => void;
 };
@@ -43,7 +66,12 @@ type ConnectorsHubModalProps = {
 type ViewState =
   | { kind: "home" }
   | { kind: "browse" }
-  | { kind: "detail"; catalogItem?: McpCatalogItem; serverId?: string }
+  | {
+      kind: "detail";
+      catalogItem?: McpCatalogItem;
+      preset?: McpConnectorPreset;
+      serverId?: string;
+    }
   | { kind: "custom" };
 
 const CATEGORIES: ReadonlyArray<McpCatalogCategory> = [
@@ -142,16 +170,19 @@ function getCopy(lang: string) {
 export function ConnectorsHubContent({
   locale,
   getIdToken,
+  initialPresetId,
   onClose,
   embedded = false,
 }: {
   locale: string;
   getIdToken?: () => Promise<string>;
+  initialPresetId?: McpConnectorPresetId | null;
   onClose?: () => void;
   embedded?: boolean;
 }) {
   const isRtl = isRtlLanguage(locale);
   const isAr = locale.startsWith("ar");
+  const isFr = locale.startsWith("fr");
   const ui = getCopy(locale);
   const {
     state,
@@ -159,6 +190,7 @@ export function ConnectorsHubContent({
     upsertServer,
     removeServer,
     toggleServerEnabled,
+    toggleServerAutoApprove,
     toggleToolEnabled,
   } = useMcpConnectors();
 
@@ -171,22 +203,67 @@ export function ConnectorsHubContent({
   const [formToken, setFormToken] = useState("");
   const [formHeaderName, setFormHeaderName] = useState("");
   const [formHeaderVal, setFormHeaderVal] = useState("");
+  const [formTransport, setFormTransport] = useState<McpTransportHint>("auto");
+  const [formAskBeforeRun, setFormAskBeforeRun] = useState(false);
   const [busy, setBusy] = useState(false);
   const [testingTool, setTestingTool] = useState<string | null>(null);
   const [testOutput, setTestOutput] = useState("");
+  const [testMediaOutput, setTestMediaOutput] = useState<NormalizedMcpMediaOutput | null>(
+    null,
+  );
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const openDetailForPreset = (preset: McpConnectorPreset) => {
+    const existing = state.servers.find(
+      (s) => s.presetId === preset.id || s.catalogId === preset.catalogId,
+    );
+    const localized = getLocalizedPresetCopy(preset, locale);
+    setFormName(existing?.name ?? localized.name);
+    setFormUrl(existing?.url ?? preset.defaultUrl);
+    setFormToken(existing?.authToken ?? "");
+    setFormHeaderName(existing?.customHeaderName ?? "");
+    setFormHeaderVal(existing?.customHeaderValue ?? "");
+    setFormTransport(existing?.transportMode ?? preset.transportHint);
+    setFormAskBeforeRun(
+      existing ? existing.autoApproveTools !== true && (existing.requiresApprovalByDefault ?? preset.requiresApprovalByDefault) : preset.requiresApprovalByDefault,
+    );
+    setError("");
+    setNotice("");
+    setTestOutput("");
+    setTestMediaOutput(null);
+    setView({ kind: "detail", preset, serverId: existing?.id });
+  };
+
+  useEffect(() => {
+    if (!initialPresetId) return;
+    const preset = getMcpPresetById(initialPresetId);
+    if (preset) {
+      openDetailForPreset(preset);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPresetId]);
+
   const openDetailForCatalog = (item: McpCatalogItem) => {
+    const preset = getMcpPresetByCatalogId(item.id);
+    if (preset) {
+      openDetailForPreset(preset);
+      return;
+    }
     const existing = state.servers.find((s) => s.catalogId === item.id);
     setFormName(existing?.name ?? item.name);
     setFormUrl(existing?.url ?? item.defaultUrl);
     setFormToken(existing?.authToken ?? "");
     setFormHeaderName(existing?.customHeaderName ?? "");
     setFormHeaderVal(existing?.customHeaderValue ?? "");
+    setFormTransport(existing?.transportMode ?? "auto");
+    setFormAskBeforeRun(
+      existing ? existing.autoApproveTools !== true && Boolean(existing.requiresApprovalByDefault) : false,
+    );
     setError("");
     setNotice("");
     setTestOutput("");
+    setTestMediaOutput(null);
     setView({ kind: "detail", catalogItem: item, serverId: existing?.id });
   };
 
@@ -194,15 +271,23 @@ export function ConnectorsHubContent({
     const catalogItem = srv.catalogId
       ? MCP_CONNECTOR_CATALOG.find((c) => c.id === srv.catalogId)
       : undefined;
+    const preset =
+      getMcpPresetById(srv.presetId) ?? getMcpPresetByCatalogId(srv.catalogId);
     setFormName(srv.name);
     setFormUrl(srv.url);
     setFormToken(srv.authToken);
     setFormHeaderName(srv.customHeaderName ?? "");
     setFormHeaderVal(srv.customHeaderValue ?? "");
+    setFormTransport(srv.transportMode ?? preset?.transportHint ?? "auto");
+    setFormAskBeforeRun(
+      srv.autoApproveTools !== true &&
+        Boolean(srv.requiresApprovalByDefault ?? preset?.requiresApprovalByDefault),
+    );
     setError("");
     setNotice("");
     setTestOutput("");
-    setView({ kind: "detail", catalogItem, serverId: srv.id });
+    setTestMediaOutput(null);
+    setView({ kind: "detail", catalogItem, preset, serverId: srv.id });
   };
 
   const openCustomForm = () => {
@@ -211,9 +296,12 @@ export function ConnectorsHubContent({
     setFormToken("");
     setFormHeaderName("");
     setFormHeaderVal("");
+    setFormTransport("auto");
+    setFormAskBeforeRun(false);
     setError("");
     setNotice("");
     setTestOutput("");
+    setTestMediaOutput(null);
     setView({ kind: "custom" });
   };
 
@@ -221,6 +309,13 @@ export function ConnectorsHubContent({
     if (view.kind !== "detail") return null;
     if (view.serverId) {
       return state.servers.find((s) => s.id === view.serverId) ?? null;
+    }
+    if (view.preset) {
+      return (
+        state.servers.find(
+          (s) => s.presetId === view.preset!.id || s.catalogId === view.preset!.catalogId,
+        ) ?? null
+      );
     }
     if (view.catalogItem) {
       return state.servers.find((s) => s.catalogId === view.catalogItem!.id) ?? null;
@@ -250,7 +345,13 @@ export function ConnectorsHubContent({
     const cleanUrl = formUrl.trim();
     const cleanName = formName.trim() || "MCP Server";
     if (!cleanUrl) {
-      setError(isAr ? "أدخل رابط خادم MCP بصيغة HTTPS." : "Enter an HTTPS MCP server URL.");
+      setError(
+        isAr
+          ? "أدخل رابط خادم MCP بصيغة HTTPS."
+          : isFr
+            ? "Entrez une URL de serveur MCP en HTTPS."
+            : "Enter an HTTPS MCP server URL.",
+      );
       return;
     }
 
@@ -258,34 +359,87 @@ export function ConnectorsHubContent({
     setError("");
     setNotice("");
     setTestOutput("");
+    setTestMediaOutput(null);
     try {
-      const customHeaders =
+      const catItem = view.kind === "detail" ? view.catalogItem : undefined;
+      const preset = view.kind === "detail" ? view.preset : undefined;
+      const id =
+        activeServer?.id ??
+        (preset
+          ? `mcp_${preset.catalogId}`
+          : catItem
+            ? `mcp_${catItem.id}`
+            : `mcp_custom_${Date.now().toString(36)}`);
+
+      // If user left password field blank on reconnect, resolve previously saved vault secret.
+      const priorSecrets =
+        activeServer && !formToken.trim() && !formHeaderVal.trim()
+          ? await resolveMcpServerSecrets(activeServer.id, activeServer)
+          : undefined;
+
+      const typedCustomHeaders =
         formHeaderName.trim() && formHeaderVal.trim()
           ? { [formHeaderName.trim()]: formHeaderVal.trim() }
           : undefined;
 
+      const authTokenToUse = formToken.trim() || priorSecrets?.authToken || undefined;
+      const customHeadersToUse = typedCustomHeaders ?? priorSecrets?.customHeaders;
+
       const discovery = await discoverMcpServerApi(undefined, {
         url: cleanUrl,
-        authToken: formToken.trim() || undefined,
-        customHeaders,
+        authToken: authTokenToUse,
+        customHeaders: customHeadersToUse,
+        transportMode: formTransport,
       });
 
-      const catItem = view.kind === "detail" ? view.catalogItem : undefined;
-      const id =
-        activeServer?.id ??
-        (catItem ? `mcp_${catItem.id}` : `mcp_custom_${Date.now().toString(36)}`);
+      // Encrypt any supplied credentials inside YFactory's E2EE browser vault;
+      // NEVER write plaintext auth tokens or header values into localStorage.
+      let hasVaultSecret = Boolean(activeServer?.hasVaultSecret);
+      let vaultSecretKeyId = activeServer?.vaultSecretKeyId;
+      let secretMaskedValue = activeServer?.secretMaskedValue;
+      let storedInVault = false;
+
+      if (authTokenToUse || (formHeaderName.trim() && formHeaderVal.trim())) {
+        try {
+          const savedMeta = await saveMcpServerSecretsToVault(id, cleanName, {
+            authToken: authTokenToUse,
+            customHeaderName: formHeaderName.trim() || undefined,
+            customHeaderValue: formHeaderVal.trim() || undefined,
+          });
+          if (savedMeta) {
+            hasVaultSecret = true;
+            vaultSecretKeyId = savedMeta.keyId;
+            secretMaskedValue = savedMeta.maskedValue;
+            storedInVault = true;
+          }
+        } catch {
+          // If signed out or vault unavailable, refuse to persist plaintext secrets in localStorage.
+          hasVaultSecret = false;
+        }
+      }
 
       const nextServer: StoredMcpServer = {
         id,
-        catalogId: catItem?.id ?? activeServer?.catalogId,
+        catalogId: catItem?.id ?? preset?.catalogId ?? activeServer?.catalogId,
+        presetId: preset?.id ?? activeServer?.presetId,
+        transportMode: formTransport,
+        requiresApprovalByDefault:
+          preset?.requiresApprovalByDefault ?? activeServer?.requiresApprovalByDefault ?? formAskBeforeRun,
+        autoApproveTools: !formAskBeforeRun,
+        hasVaultSecret,
+        vaultSecretKeyId,
+        secretMaskedValue,
         name: cleanName,
         url: cleanUrl,
-        authToken: formToken.trim(),
+        // Plaintext secret is intentionally NOT persisted to localStorage.
+        authToken: "",
         customHeaderName: formHeaderName.trim() || undefined,
-        customHeaderValue: formHeaderVal.trim() || undefined,
-        iconBg: catItem?.iconBg ?? activeServer?.iconBg ?? "#27272a",
-        iconColor: catItem?.iconColor ?? activeServer?.iconColor ?? "#fde047",
+        customHeaderValue: undefined,
+        iconBg: preset?.iconBg ?? catItem?.iconBg ?? activeServer?.iconBg ?? "#27272a",
+        iconColor:
+          preset?.iconColor ?? catItem?.iconColor ?? activeServer?.iconColor ?? "#fde047",
         iconText:
+          preset?.iconText ??
           catItem?.iconText ??
           activeServer?.iconText ??
           cleanName.slice(0, 2).toUpperCase(),
@@ -301,16 +455,24 @@ export function ConnectorsHubContent({
       };
 
       upsertServer(nextServer);
-      setNotice(ui.connectedOk(discovery.tools.length));
-      setView({ kind: "detail", catalogItem: catItem, serverId: nextServer.id });
+      setFormToken("");
+      setFormHeaderVal("");
+      setNotice(
+        authTokenToUse && !storedInVault
+          ? isAr
+            ? `${ui.connectedOk(discovery.tools.length)} (سجّل الدخول لحفظ التوكن مشفّراً في الخزنة)`
+            : `${ui.connectedOk(discovery.tools.length)} (Sign in to save auth headers encrypted in Vault)`
+          : ui.connectedOk(discovery.tools.length),
+      );
+      setView({ kind: "detail", catalogItem: catItem, preset, serverId: nextServer.id });
     } catch (err) {
-      setError(
+      const msg =
         err instanceof McpApiError
           ? err.message
           : err instanceof Error
             ? err.message
-            : "MCP connection failed.",
-      );
+            : "MCP connection failed.";
+      setError(msg);
     } finally {
       setBusy(false);
     }
@@ -321,14 +483,24 @@ export function ConnectorsHubContent({
     setTestingTool(toolName);
     setError("");
     setTestOutput("");
+    setTestMediaOutput(null);
     try {
+      const resolvedSecrets = await resolveMcpServerSecrets(srv.id, srv);
       const res = await callMcpServerToolApi(undefined, {
         url: srv.url,
-        authToken: srv.authToken || undefined,
-        customHeaders: buildServerCustomHeaders(srv),
+        authToken: resolvedSecrets.authToken,
+        customHeaders: resolvedSecrets.customHeaders ?? buildServerCustomHeaders(srv),
+        transportMode: srv.transportMode ?? "auto",
         toolName,
         arguments: {},
       });
+      const media = parseMcpMediaResult(res, {
+        provider: isGoogleFlowServer(srv) ? "google_flow_mcp" : srv.id,
+        toolName,
+      });
+      if (hasRichMcpMedia(media)) {
+        setTestMediaOutput(media);
+      }
       setTestOutput(
         `[${toolName}]${res.isError ? " (error)" : ""}:\n${res.contentText.slice(0, 800)}`,
       );
@@ -419,6 +591,146 @@ export function ConnectorsHubContent({
 
         {view.kind === "home" && (
           <>
+            <section
+              aria-label={
+                isAr
+                  ? "قوالب الموصّلات السريعة"
+                  : isFr
+                    ? "Modèles rapides de connecteurs"
+                    : "Quick Connector Presets"
+              }
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                marginBottom: 4,
+              }}
+              data-testid="mcp-quick-presets-strip"
+            >
+              <strong style={{ fontSize: 12.5, color: "#a1a1aa", paddingInline: 2 }}>
+                {isAr
+                  ? "إعداد سريع بنقرة واحدة (Remote MCP)"
+                  : isFr
+                    ? "Configuration rapide MCP distant"
+                    : "Quick Connector Presets"}
+              </strong>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
+                  gap: 8,
+                }}
+              >
+                {MCP_CONNECTOR_PRESETS.map((preset) => {
+                  const localized = getLocalizedPresetCopy(preset, locale);
+                  const linked = state.servers.find(
+                    (s) => s.presetId === preset.id || s.catalogId === preset.catalogId,
+                  );
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => openDetailForPreset(preset)}
+                      data-testid={`mcp-preset-${preset.id}`}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "flex-start",
+                        gap: 6,
+                        padding: "10px 11px",
+                        minHeight: 74,
+                        borderRadius: 12,
+                        border: preset.featured
+                          ? "1px solid rgba(96, 165, 250, 0.38)"
+                          : "1px solid rgba(255, 255, 255, 0.1)",
+                        background: preset.featured ? "#1a2029" : "#1B1B1A",
+                        color: "#f4f4f5",
+                        textAlign: "start",
+                        cursor: "pointer",
+                        minWidth: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          width: "100%",
+                          minWidth: 0,
+                        }}
+                      >
+                        <span
+                          className="ych-app-icon"
+                          style={{
+                            background: preset.iconBg,
+                            color: preset.iconColor,
+                            width: 30,
+                            height: 30,
+                            fontSize: 11,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {preset.iconText}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: 650,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            flex: 1,
+                            minWidth: 0,
+                          }}
+                        >
+                          {localized.name}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          width: "100%",
+                          gap: 6,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            padding: "2px 7px",
+                            borderRadius: 999,
+                            border: preset.experimental
+                              ? "1px solid rgba(234, 179, 46, 0.4)"
+                              : "1px solid rgba(255, 255, 255, 0.14)",
+                            color: preset.experimental ? "#fde68a" : "#d4d4d8",
+                            background: preset.experimental
+                              ? "rgba(234, 179, 46, 0.1)"
+                              : "rgba(255, 255, 255, 0.04)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {localized.badge}
+                        </span>
+                        {linked?.connected && (
+                          <span
+                            style={{
+                              fontSize: 11,
+                              color: "#86efac",
+                              fontWeight: 600,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {Math.max(0, linked.tools.length - linked.disabledTools.length)}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
             <div className="ych-toggle-card">
               <span className="ych-toggle-icon" aria-hidden="true">
                 <LayoutGrid size={21} />
@@ -614,6 +926,50 @@ export function ConnectorsHubContent({
 
         {(view.kind === "detail" || view.kind === "custom") && (
           <>
+            {view.kind === "detail" && view.preset && (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 12,
+                  border: view.preset.experimental
+                    ? "1px solid rgba(234, 179, 46, 0.35)"
+                    : "1px solid rgba(255, 255, 255, 0.12)",
+                  background: view.preset.experimental
+                    ? "rgba(234, 179, 46, 0.08)"
+                    : "#1B1B1A",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                }}
+                data-testid="mcp-preset-banner"
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: 13 }}>
+                    {getLocalizedPresetCopy(view.preset, locale).name}
+                  </strong>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      border: view.preset.experimental
+                        ? "1px solid rgba(234, 179, 46, 0.45)"
+                        : "1px solid rgba(255, 255, 255, 0.16)",
+                      color: view.preset.experimental ? "#fde68a" : "#d4d4d8",
+                    }}
+                  >
+                    {getLocalizedPresetCopy(view.preset, locale).badge}
+                  </span>
+                </div>
+                <span style={{ color: "#d4d4d8" }}>
+                  {getLocalizedPresetCopy(view.preset, locale).note ??
+                    getLocalizedPresetCopy(view.preset, locale).description}
+                </span>
+              </div>
+            )}
+
             <div className="ych-note">
               <ShieldCheck size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
               {ui.privacyNote}
@@ -639,11 +995,34 @@ export function ConnectorsHubContent({
                   className="ych-input"
                   type="url"
                   dir="ltr"
-                  placeholder={ui.mcpUrlPh}
+                  placeholder={
+                    view.kind === "detail" && view.preset
+                      ? view.preset.placeholderUrl
+                      : ui.mcpUrlPh
+                  }
                   value={formUrl}
                   onChange={(e) => setFormUrl(e.currentTarget.value)}
                   data-testid="input-mcp-url"
                 />
+              </div>
+
+              <div className="ych-field">
+                <label htmlFor="mcp-transport">
+                  {isAr ? "بروتوكول النقل (Transport)" : isFr ? "Transport" : "Transport"}
+                </label>
+                <select
+                  id="mcp-transport"
+                  className="ych-input"
+                  dir="ltr"
+                  style={{ minHeight: 40 }}
+                  value={formTransport}
+                  onChange={(e) => setFormTransport(e.currentTarget.value as McpTransportHint)}
+                  data-testid="select-mcp-transport"
+                >
+                  <option value="auto">Auto (Streamable HTTP → SSE)</option>
+                  <option value="streamable-http">Streamable HTTP</option>
+                  <option value="sse">SSE</option>
+                </select>
               </div>
 
               <div className="ych-field">
@@ -654,11 +1033,17 @@ export function ConnectorsHubContent({
                   type="password"
                   dir="ltr"
                   placeholder={
-                    view.kind === "detail" && view.catalogItem
+                    activeServer?.hasVaultSecret
                       ? isAr
-                        ? view.catalogItem.tokenHintAr
-                        : view.catalogItem.tokenHintEn
-                      : ui.tokenPh
+                        ? `محفوظ مشفّراً في الخزنة (${activeServer.secretMaskedValue ?? "•••"})`
+                        : `Saved encrypted in Vault (${activeServer.secretMaskedValue ?? "•••"})`
+                      : view.kind === "detail" && view.preset
+                        ? getLocalizedPresetCopy(view.preset, locale).authHint
+                        : view.kind === "detail" && view.catalogItem
+                          ? isAr
+                            ? view.catalogItem.tokenHintAr
+                            : view.catalogItem.tokenHintEn
+                          : ui.tokenPh
                   }
                   value={formToken}
                   onChange={(e) => setFormToken(e.currentTarget.value)}
@@ -673,7 +1058,11 @@ export function ConnectorsHubContent({
                     id="mcp-hname"
                     className="ych-input"
                     dir="ltr"
-                    placeholder="X-API-Key"
+                    placeholder={
+                      view.kind === "detail" && view.preset?.headerPlaceholder
+                        ? view.preset.headerPlaceholder
+                        : "X-API-Key"
+                    }
                     value={formHeaderName}
                     onChange={(e) => setFormHeaderName(e.currentTarget.value)}
                   />
@@ -690,6 +1079,41 @@ export function ConnectorsHubContent({
                     onChange={(e) => setFormHeaderVal(e.currentTarget.value)}
                   />
                 </div>
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  padding: "6px 2px",
+                  minHeight: 40,
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: "#d4d4d8" }}>
+                  {isAr
+                    ? "السؤال قبل تشغيل أدوات التوليد"
+                    : isFr
+                      ? "Demander avant d'exécuter les outils de génération"
+                      : "Ask before running generation tools"}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={formAskBeforeRun}
+                  className={`ych-switch${formAskBeforeRun ? " is-on" : ""}`}
+                  onClick={() => {
+                    const next = !formAskBeforeRun;
+                    setFormAskBeforeRun(next);
+                    if (activeServer) {
+                      toggleServerAutoApprove(activeServer.id);
+                    }
+                  }}
+                  data-testid="switch-mcp-ask-before-run"
+                >
+                  <span className="ych-switch-knob" />
+                </button>
               </div>
 
               <div className="ych-row">
@@ -753,6 +1177,41 @@ export function ConnectorsHubContent({
                   </button>
                 </div>
 
+                {activeServer.tools.length > 0 && (() => {
+                  const caps = categorizeGoogleFlowTools(activeServer.tools);
+                  const chipLabels: Array<{ key: keyof typeof caps.counts; label: string }> = [
+                    { key: "video", label: isAr ? "فيديو" : isFr ? "Vidéo" : "Video" },
+                    { key: "image", label: isAr ? "صور" : isFr ? "Image" : "Image" },
+                    { key: "scene", label: isAr ? "مشاهد" : isFr ? "Scène" : "Scene" },
+                    { key: "character", label: isAr ? "شخصيات" : isFr ? "Personnage" : "Character" },
+                    { key: "other", label: isAr ? "أخرى" : isFr ? "Autre" : "Other" },
+                  ];
+                  return (
+                    <div
+                      style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
+                      data-testid="mcp-capability-chips"
+                    >
+                      {chipLabels
+                        .filter((c) => caps.counts[c.key] > 0)
+                        .map((c) => (
+                          <span
+                            key={c.key}
+                            style={{
+                              fontSize: 11.5,
+                              padding: "4px 9px",
+                              borderRadius: 999,
+                              border: "1px solid rgba(255, 255, 255, 0.14)",
+                              background: "#1B1B1A",
+                              color: "#e4e4e7",
+                            }}
+                          >
+                            {c.label}: {caps.counts[c.key]}
+                          </span>
+                        ))}
+                    </div>
+                  );
+                })()}
+
                 {activeServer.tools.length > 0 && (
                   <div className="ych-group">
                     <div
@@ -784,7 +1243,7 @@ export function ConnectorsHubContent({
                           <button
                             type="button"
                             className="ych-btn"
-                            style={{ minHeight: 30, padding: "0 9px", fontSize: 11.5 }}
+                            style={{ minHeight: 40, padding: "0 11px", fontSize: 12 }}
                             disabled={testingTool !== null}
                             onClick={() => void handleTestTool(activeServer, tool.name)}
                           >
@@ -810,6 +1269,18 @@ export function ConnectorsHubContent({
                   </div>
                 )}
 
+                {testMediaOutput && hasRichMcpMedia(testMediaOutput) && (
+                  <div
+                    style={{
+                      borderRadius: 12,
+                      border: "1px solid rgba(255, 255, 255, 0.1)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <McpMediaPreview output={testMediaOutput} locale={locale} />
+                  </div>
+                )}
+
                 {testOutput && (
                   <pre
                     style={{
@@ -832,7 +1303,9 @@ export function ConnectorsHubContent({
                 <button
                   type="button"
                   className="ych-btn is-danger"
+                  style={{ minHeight: 42 }}
                   onClick={() => {
+                    void deleteMcpServerSecretsFromVault(activeServer.id);
                     removeServer(activeServer.id);
                     setView({ kind: "home" });
                   }}
@@ -853,6 +1326,7 @@ export default function ConnectorsHubModal({
   open,
   locale,
   getIdToken,
+  initialPresetId,
   onClose,
 }: ConnectorsHubModalProps) {
   useEffect(() => {
@@ -880,6 +1354,7 @@ export default function ConnectorsHubModal({
       <ConnectorsHubContent
         locale={locale}
         getIdToken={getIdToken}
+        initialPresetId={initialPresetId}
         onClose={onClose}
       />
     </SmoothBottomSheet>
