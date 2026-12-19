@@ -1641,7 +1641,6 @@ body {
 .factory-modal-backdrop,
 .modal-backdrop,
 .confirmation-backdrop,
-.story-lightbox-backdrop,
 .ycam-backdrop,
 [data-radix-dialog-overlay],
 [data-radix-alert-dialog-overlay] {
@@ -1666,7 +1665,6 @@ body {
 :root[data-theme="light"] .factory-modal-backdrop,
 :root[data-theme="light"] .modal-backdrop,
 :root[data-theme="light"] .confirmation-backdrop,
-:root[data-theme="light"] .story-lightbox-backdrop,
 :root[data-theme="light"] .ycam-backdrop,
 :root[data-theme="light"] [data-radix-dialog-overlay],
 :root[data-theme="light"] [data-radix-alert-dialog-overlay] {
@@ -1860,4 +1858,589 @@ body {
   background: transparent;
   box-shadow: none;
   padding: 0;
+}
+
+/* === Batch 9: Mobile Stability, Layout, Portal, Scroll, Theme/Language & Light Mode Rescue === */
+
+/* Fix 1: Single-step instant 150ms app opacity fade-in (replaces duplicate web splash) */
+@keyframes yf-app-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.yf-app-enter {
+  min-height: 100dvh;
+  animation: yf-app-fade-in 150ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .yf-app-enter {
+    animation: none;
+  }
+}
+
+/* Fix 3: Rock-solid Settings mobile scroll shell & full phone width */
+.auth-screen.settings-screen.yf-stg-root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-height: 100dvh;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--app-bg);
+  color: var(--app-text);
+}
+
+.settings-shell.yf-stg-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.yf-stg-topbar {
+  flex: 0 0 auto;
+  position: relative;
+  top: auto;
+  z-index: 30;
+  width: 100%;
+  box-sizing: border-box;
+  padding: calc(10px + var(--yf-safe-top, env(safe-area-inset-top, 0px))) 16px 10px;
+}
+
+.yf-stg-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding-bottom: calc(48px + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  box-sizing: border-box;
+}
+
+.yf-stg-scroll.has-fixed-footer {
+  padding-bottom: 16px;
+}
+
+.yf-stg-home,
+.yf-stg-subview,
+.yf-stg-subview-wide {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 16px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+}
+
+@media (min-width: 768px) {
+  .yf-stg-home,
+  .yf-stg-subview {
+    max-width: 720px;
+    margin: 0 auto;
+  }
+  .yf-stg-subview-wide {
+    max-width: 960px;
+    margin: 0 auto;
+  }
+}
+
+.yf-stg-card,
+.yf-stg-list,
+.yf-stg-profile-row,
+.settings-screen .account-panel,
+.settings-screen .storage-usage-panel,
+.settings-screen .settings-info-card,
+.settings-screen .settings-preferences-panel,
+.settings-screen .danger-zone {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.yf-stg-copy small {
+  min-height: 17px;
+  line-height: 17px;
+}
+
+/* Fix 5: Fixed non-scrolling Language Confirm Bar outside scroll container */
+.yf-stg-fixed-footer {
+  flex: 0 0 auto;
+  width: 100%;
+  border-top: 1px solid var(--app-separator);
+  background: var(--app-bg);
+  padding: 12px 16px calc(12px + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  box-sizing: border-box;
+}
+
+.yf-stg-fixed-footer-inner {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.yf-stg-lang-system-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-accent) 16%, var(--app-raised));
+  color: var(--app-accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Fix 6: Theme Mode 3-option segmented selector & crisp Light Mode overrides */
+.yf-theme-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--app-separator);
+}
+
+.yf-theme-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 13px;
+  border: 1px solid var(--app-separator);
+  background: var(--app-raised);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.yf-theme-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--app-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+
+.yf-theme-seg-btn.is-active {
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --app-bg: #0E0E10;
+  --app-surface: #1A1A1D;
+  --app-raised: #242428;
+  --app-separator: rgba(255, 255, 255, 0.08);
+  --app-text: #F2F2F4;
+  --app-secondary: #9A9AA3;
+  --app-tertiary: #6B6B73;
+  --app-accent: #F0B24A;
+  --app-accent-text: #F0B24A;
+  --app-on-accent: #1A1A1D;
+}
+
+:root[data-theme="light"] .yf-stg-card,
+:root[data-theme="light"] .yf-stg-list,
+:root[data-theme="light"] .yf-stg-profile-row,
+:root[data-theme="light"] .yf-stg-option-card,
+:root[data-theme="light"] .yf-stg-voice-row,
+:root[data-theme="light"] .yf-stg-search-box,
+:root[data-theme="light"] .yf-stg-back-btn,
+:root[data-theme="light"] .yf-stg-icon-action,
+:root[data-theme="light"] .settings-info-card,
+:root[data-theme="light"] .storage-usage-panel,
+:root[data-theme="light"] .pc-panel,
+:root[data-theme="light"] .pc-card,
+:root[data-theme="light"] .pc-v2-primary-tabs,
+:root[data-theme="light"] .pc-v2-gw-card,
+:root[data-theme="light"] .pc-v2-form-card,
+:root[data-theme="light"] .pc-v2-chain-row,
+:root[data-theme="light"] .pc-search-box,
+:root[data-theme="light"] .pc-stats-strip {
+  background: var(--app-surface);
+  border-color: var(--app-separator);
+  color: var(--app-text);
+}
+
+:root[data-theme="light"] .yf-stg-row:hover,
+:root[data-theme="light"] .yf-stg-option-card.is-selected,
+:root[data-theme="light"] .yf-stg-voice-row.is-selected {
+  background: color-mix(in srgb, var(--app-accent) 11%, var(--app-surface));
+}
+
+:root[data-theme="light"] .settings-info-card h1,
+:root[data-theme="light"] .storage-usage-panel h2,
+:root[data-theme="light"] .key-pool-status-panel h2,
+:root[data-theme="light"] .yf-stg-copy strong,
+:root[data-theme="light"] .yf-stg-option-copy strong,
+:root[data-theme="light"] .yf-stg-card-head strong {
+  color: var(--app-text);
+}
+
+:root[data-theme="light"] .settings-info-card p,
+:root[data-theme="light"] .storage-usage-panel p,
+:root[data-theme="light"] .storage-usage-copy {
+  color: var(--app-secondary);
+}
+
+:root[data-theme="light"] [data-testid="section-local-memory"] [style*="rgba(255, 255, 255"],
+:root[data-theme="light"] [data-testid="section-local-memory"] [style*="rgba(0, 0, 0"] {
+  border-color: var(--app-separator) !important;
+  background: var(--app-raised) !important;
+  color: var(--app-text) !important;
+}
+
+/* Fix 7: My Stories Portal 3-Dot Sheet, 100% Opaque #000 Lightbox & Bottom Clearance */
+.story-factory {
+  padding-bottom: calc(112px + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
+}
+
+.story-portal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.65);
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+.story-portal-sheet {
+  width: min(100%, 560px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px calc(20px + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  border-top: 1px solid var(--app-separator);
+  border-radius: 22px 22px 0 0;
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: 0 -12px 38px rgba(0, 0, 0, 0.45);
+  touch-action: pan-y;
+}
+
+.story-portal-grabber {
+  width: 36px;
+  height: 4px;
+  margin: 0 auto 8px;
+  border-radius: 999px;
+  background: var(--app-tertiary);
+  opacity: 0.45;
+}
+
+.story-portal-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 8px;
+  border-bottom: 1px solid var(--app-separator);
+  margin-bottom: 4px;
+}
+
+.story-portal-sheet-head strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.story-lightbox-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  background: #000000 !important;
+  color: #ffffff !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  touch-action: none !important;
+  overscroll-behavior: contain !important;
+}
+
+.story-lightbox-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(12px + var(--yf-safe-top, env(safe-area-inset-top, 0px))) 16px 10px;
+  background: #000000;
+  z-index: 3;
+}
+
+.story-lightbox-counter {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f4f4f5;
+  font-variant-numeric: tabular-nums;
+}
+
+.story-lightbox-stage-flex {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+
+.story-lightbox-bottombar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px 16px calc(16px + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  background: #000000;
+  z-index: 3;
+}
+
+.story-lightbox-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.story-lightbox-action-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+/* Fix 8: Instant tab highlight sync, Custom Gateway portal sheet & mobile scrollbar hiding */
+.pc-v2-primary-tab {
+  transition: none !important;
+}
+
+.pc-gw-portal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.65);
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+.pc-gw-portal-sheet {
+  width: min(100%, 560px);
+  max-height: min(92dvh, 780px);
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--app-separator);
+  border-radius: 22px 22px 0 0;
+  background: var(--app-surface);
+  color: var(--app-text);
+  overflow: hidden;
+  box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.5);
+  touch-action: pan-y;
+}
+
+.pc-gw-portal-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--app-separator);
+}
+
+.pc-gw-portal-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--app-text);
+}
+
+.pc-gw-portal-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 16px 16px calc(20px + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pc-gw-portal-body .pc-input {
+  font-size: 16px;
+  min-height: 44px;
+}
+
+@media (min-width: 640px) {
+  .pc-gw-portal-backdrop {
+    align-items: center;
+    padding: 16px;
+  }
+  .pc-gw-portal-sheet {
+    border: 1px solid var(--app-separator);
+    border-radius: 22px;
+  }
+}
+
+.pc-openrouter-hero-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 45%, var(--app-separator));
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--app-accent) 8%, var(--app-surface));
+  color: var(--app-text);
+}
+
+.pc-openrouter-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pc-openrouter-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.pc-openrouter-hero-copy strong {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--app-text);
+}
+
+.pc-openrouter-hero-copy small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--app-secondary);
+}
+
+.yf-model-openrouter-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 48%, var(--app-separator));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
+  color: var(--app-text);
+}
+
+.yf-model-openrouter-banner p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--app-secondary);
+}
+
+.yf-model-openrouter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  width: 100%;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* Global mobile scrollbar hiding (removes thick browser/desktop scrollbars on Android) */
+@media (max-width: 900px) {
+  html,
+  body,
+  .yf-stg-scroll,
+  .yf-stg-root,
+  .pc-root,
+  .pc-model-list,
+  .pc-gw-portal-body,
+  .chat-screen,
+  .chat-messages-scroll,
+  .story-factory,
+  .story-images-grid,
+  .yf-dsheet-body,
+  .yf-ssheet-body {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  .yf-stg-scroll::-webkit-scrollbar,
+  .yf-stg-root::-webkit-scrollbar,
+  .pc-root::-webkit-scrollbar,
+  .pc-model-list::-webkit-scrollbar,
+  .pc-gw-portal-body::-webkit-scrollbar,
+  .chat-screen::-webkit-scrollbar,
+  .chat-messages-scroll::-webkit-scrollbar,
+  .story-factory::-webkit-scrollbar,
+  .story-images-grid::-webkit-scrollbar,
+  .yf-dsheet-body::-webkit-scrollbar,
+  .yf-ssheet-body::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
 }

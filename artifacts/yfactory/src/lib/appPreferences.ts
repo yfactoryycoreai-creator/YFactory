@@ -1,4 +1,5 @@
 export type AppTheme = 'dark' | 'light';
+export type AppThemeMode = 'system' | 'dark' | 'light';
 
 export type NotificationAvailability = 'supported' | 'denied' | 'unsupported';
 
@@ -82,35 +83,83 @@ export function normalizeAppSection(
 
 /* ==================== THEME ==================== */
 
-export function readAppTheme(): AppTheme {
+export function getSystemPreferredTheme(): AppTheme {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return 'dark';
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+export function resolveAppTheme(mode: AppThemeMode): AppTheme {
+  if (mode === 'dark' || mode === 'light') return mode;
+  return getSystemPreferredTheme();
+}
+
+export function readAppThemeMode(): AppThemeMode {
   if (typeof window === 'undefined') return 'dark';
   try {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark') return saved;
+    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
   } catch {
     // Fallback to dark theme.
   }
   return 'dark';
 }
 
-export function applyAppTheme(theme: AppTheme): void {
+export function readAppTheme(): AppTheme {
+  return resolveAppTheme(readAppThemeMode());
+}
+
+export function applyAppTheme(theme: AppTheme, mode?: AppThemeMode): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.dataset.theme = theme;
+  if (mode) {
+    root.dataset.themeMode = mode;
+  }
   root.style.colorScheme = theme;
   root.classList.toggle('dark', theme === 'dark');
   root.classList.toggle('light', theme === 'light');
 }
 
-export function writeAppTheme(theme: AppTheme): void {
-  applyAppTheme(theme);
-  if (typeof window === 'undefined') return;
+export function writeAppThemeMode(mode: AppThemeMode): AppTheme {
+  const safeMode: AppThemeMode =
+    mode === 'light' || mode === 'dark' || mode === 'system' ? mode : 'system';
+  const resolved = resolveAppTheme(safeMode);
+  applyAppTheme(resolved, safeMode);
+  if (typeof window === 'undefined') return resolved;
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    window.localStorage.setItem(THEME_STORAGE_KEY, safeMode);
   } catch {
     // Keep in-memory theme for this session.
   }
-  window.dispatchEvent(new CustomEvent<AppTheme>(THEME_CHANGE_EVENT, { detail: theme }));
+  window.dispatchEvent(new CustomEvent<AppTheme>(THEME_CHANGE_EVENT, { detail: resolved }));
+  return resolved;
+}
+
+export function writeAppTheme(theme: AppTheme): void {
+  writeAppThemeMode(theme);
+}
+
+export function subscribeSystemThemeChange(
+  onChange: (resolved: AppTheme) => void,
+): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => undefined;
+  }
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const handler = () => {
+    if (readAppThemeMode() !== 'system') return;
+    const resolved = mq.matches ? 'dark' : 'light';
+    applyAppTheme(resolved, 'system');
+    onChange(resolved);
+  };
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }
+  mq.addListener?.(handler);
+  return () => mq.removeListener?.(handler);
 }
 
 /* ==================== CHAT FONT SIZE ==================== */
@@ -408,7 +457,8 @@ export function writeFloatingHandlePosition(
 /* ==================== BOOT HYDRATION ==================== */
 
 export function hydrateAllAppPreferences(): void {
-  applyAppTheme(readAppTheme());
+  const mode = readAppThemeMode();
+  applyAppTheme(resolveAppTheme(mode), mode);
   applyChatFontSize(readChatFontSize());
 }
 

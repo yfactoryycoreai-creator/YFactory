@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { ChevronLeft, ChevronRight, Download, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronLeft, ChevronRight, Download, Share2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { StoryImageRecord } from '@/lib/stories';
 
@@ -8,6 +9,7 @@ type StoryImageLightboxProps = {
   initialIndex: number;
   onClose: () => void;
   onDownload: (image: StoryImageRecord) => void;
+  onShare?: (image: StoryImageRecord) => void;
   downloadingImageId: string | null;
 };
 
@@ -23,6 +25,7 @@ export default function StoryImageLightbox({
   initialIndex,
   onClose,
   onDownload,
+  onShare,
   downloadingImageId,
 }: StoryImageLightboxProps) {
   const { t } = useTranslation();
@@ -61,6 +64,7 @@ export default function StoryImageLightbox({
   };
 
   const moveImage = (delta: -1 | 1) => {
+    if (imagesLengthRef.current < 2) return;
     setIndex((current) =>
       (current + delta + imagesLengthRef.current) % imagesLengthRef.current,
     );
@@ -84,8 +88,10 @@ export default function StoryImageLightbox({
   useEffect(() => {
     const previousBodyOverflow = document.body.style.overflow;
     const previousDocumentOverflow = document.documentElement.style.overflow;
+    const previousBodyTouch = document.body.style.touchAction;
     document.body.style.overflow = 'hidden';
     document.documentElement.style.overflow = 'hidden';
+    document.body.style.touchAction = 'none';
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onCloseRef.current();
       else if (scaleRef.current <= 1.05 && event.key === 'ArrowLeft') moveImage(-1);
@@ -95,6 +101,7 @@ export default function StoryImageLightbox({
     return () => {
       document.body.style.overflow = previousBodyOverflow;
       document.documentElement.style.overflow = previousDocumentOverflow;
+      document.body.style.touchAction = previousBodyTouch;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
@@ -113,7 +120,11 @@ export default function StoryImageLightbox({
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore pointer capture errors
+    }
     if (pointersRef.current.size === 0) {
       pointerDownOnStageRef.current = event.target === event.currentTarget;
     }
@@ -212,43 +223,62 @@ export default function StoryImageLightbox({
     }
   };
 
-  if (!image) return null;
+  if (!image || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       className="story-lightbox-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={t('stories.imagePreview')}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+      data-testid="story-image-lightbox"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9999,
+        backgroundColor: '#000000',
+        display: 'flex',
+        flexDirection: 'column',
       }}
     >
-      <button
-        className="story-lightbox-close"
-        type="button"
-        aria-label={t('stories.closePreview')}
-        onClick={onClose}
-      >
-        <X size={21} />
-      </button>
-      <button
-        className="story-lightbox-nav story-lightbox-previous"
-        type="button"
-        aria-label={t('stories.previousImage')}
-        onClick={() => moveImage(-1)}
-        disabled={images.length < 2}
-      >
-        <ChevronLeft size={25} />
-      </button>
+      <div className="story-lightbox-topbar">
+        <span className="story-lightbox-counter" aria-live="polite" dir="ltr">
+          {index + 1} / {images.length}
+        </span>
+        <button
+          className="story-lightbox-close"
+          style={{ position: 'static', margin: 0 }}
+          type="button"
+          aria-label={t('stories.closePreview')}
+          onClick={onClose}
+          data-testid="button-lightbox-close"
+        >
+          <X size={21} />
+        </button>
+      </div>
+
       <div
         ref={stageRef}
-        className={`story-lightbox-stage${dragging ? ' is-dragging' : ''}`}
+        className={`story-lightbox-stage-flex${dragging ? ' is-dragging' : ''}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={(event) => finishPointer(event)}
         onPointerCancel={(event) => finishPointer(event, true)}
       >
+        <button
+          className="story-lightbox-nav story-lightbox-previous"
+          type="button"
+          aria-label={t('stories.previousImage')}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            moveImage(-1);
+          }}
+          disabled={images.length < 2}
+        >
+          <ChevronLeft size={25} />
+        </button>
+
         <img
           className="story-lightbox-image"
           src={image.url}
@@ -256,30 +286,56 @@ export default function StoryImageLightbox({
           draggable={false}
           style={{
             transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+            maxWidth: '100%',
+            maxHeight: '100%',
+            objectFit: 'contain',
           }}
         />
+
+        <button
+          className="story-lightbox-nav story-lightbox-next"
+          type="button"
+          aria-label={t('stories.nextImage')}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            moveImage(1);
+          }}
+          disabled={images.length < 2}
+        >
+          <ChevronRight size={25} />
+        </button>
       </div>
-      <button
-        className="story-lightbox-nav story-lightbox-next"
-        type="button"
-        aria-label={t('stories.nextImage')}
-        onClick={() => moveImage(1)}
-        disabled={images.length < 2}
-      >
-        <ChevronRight size={25} />
-      </button>
-      <div className="story-lightbox-toolbar">
-        <span aria-live="polite">{index + 1} / {images.length}</span>
+
+      <div className="story-lightbox-bottombar">
         <button
           type="button"
+          className="story-lightbox-action-btn"
           aria-label={t('stories.downloadPreview')}
           disabled={downloadingImageId === image.id}
           onClick={() => onDownload(image)}
         >
           <Download size={18} />
-          <span>{downloadingImageId === image.id ? t('settings.saving') : t('stories.downloadPreview')}</span>
+          <span>
+            {downloadingImageId === image.id
+              ? t('settings.saving')
+              : t('stories.downloadPreview')}
+          </span>
         </button>
+        {onShare && (
+          <button
+            type="button"
+            className="story-lightbox-action-btn"
+            aria-label={t('stories.shareScene', { index: index + 1 })}
+            disabled={downloadingImageId === image.id}
+            onClick={() => onShare(image)}
+          >
+            <Share2 size={18} />
+            <span>{t('stories.share', { defaultValue: 'Share' })}</span>
+          </button>
+        )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

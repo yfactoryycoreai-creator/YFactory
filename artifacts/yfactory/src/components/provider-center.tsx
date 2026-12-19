@@ -64,6 +64,7 @@ import {
 import { CustomGatewaysTab } from '@/components/providers/CustomGatewaysTab';
 import { AutoSwitchTab } from '@/components/providers/AutoSwitchTab';
 import { OpenRouterOAuthCard } from '@/components/providers/OpenRouterOAuthCard';
+import { isChatCapableProviderId } from '@/components/providers/QuickConnectGateway';
 import {
   isOpenRouterOAuthConnected,
   OPENROUTER_OAUTH_UPDATED_EVENT,
@@ -819,6 +820,17 @@ export default function ProviderCenter({
 
   const connectedCount = useMemo(
     () => providers.filter((p) => p.connectionStatus === 'connected').length,
+    [providers],
+  );
+
+  const connectedChatCount = useMemo(
+    () =>
+      providers.filter(
+        (p) =>
+          p.connectionStatus === 'connected' &&
+          isChatCapableProviderId(p.id) &&
+          (p.capabilities.includes('chat') || p.chatAdapterReady),
+      ).length,
     [providers],
   );
 
@@ -2330,17 +2342,28 @@ export default function ProviderCenter({
       </div>
 
       {sectionTab === 'custom' ? (
-        <>
+        <div key="custom">
           <CustomGatewaysTab locale={locale} />
           {renderVaultSheets()}
-        </>
+        </div>
       ) : sectionTab === 'routing' ? (
-        <>
+        <div key="routing">
           <AutoSwitchTab locale={locale} getIdToken={getIdToken} />
           {renderVaultSheets()}
-        </>
+        </div>
       ) : (
-        <>
+        <div key="official" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {!openRouterOAuthConnected && connectedChatCount === 0 && (
+            <div data-testid="provider-center-openrouter-hero">
+              <OpenRouterOAuthCard
+                locale={locale}
+                syncingModels={syncingAll}
+                onSyncModels={handleSyncAllModels}
+                onConnectedChange={(connected) => setOpenRouterOAuthConnected(connected)}
+              />
+            </div>
+          )}
+
           {syncAllNotice && (
             <div className="pc-v2-banner-ok" role="status">
               <CheckCircle2 size={15} />
@@ -2526,7 +2549,7 @@ export default function ProviderCenter({
             </div>
           )}
           {renderVaultSheets()}
-        </>
+        </div>
       )}
     </section>
   );

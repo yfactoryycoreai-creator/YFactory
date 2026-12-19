@@ -8185,12 +8185,34 @@ ${candidate}` : candidate));
           {byProvider.length === 0 ? (
             vaultStatus?.state === "locked" ||
             vaultKeys.some((k) => k.status === "locked") ? null : (
-              <div className="chat-model-sheet-empty">
+              <div className="yf-model-openrouter-banner" data-testid="model-picker-openrouter-banner">
                 <p>
-                  {setupKey
-                    ? t("chat:noChatModels")
-                    : t("chat:missing_key")}
+                  {isArChat
+                    ? "لا يوجد مزوّد شات متصل بعد. اربط حساب OpenRouter بنقرة واحدة لتشغيل GPT وClaude وGemini وDeepSeek وGrok وKimi فوراً."
+                    : isFrChat
+                      ? "Aucun fournisseur de chat connecté. Connectez OpenRouter en 1 clic pour activer GPT, Claude, Gemini, DeepSeek, Grok et Kimi."
+                      : "No chat AI provider connected yet. Connect OpenRouter in 1 tap to unlock GPT, Claude, Gemini, DeepSeek, Grok & Kimi."}
                 </p>
+                {onOpenQuickConnect && (
+                  <button
+                    type="button"
+                    className="yf-model-openrouter-btn"
+                    onClick={() => {
+                      setPickerOpen(false);
+                      onOpenQuickConnect();
+                    }}
+                    data-testid="button-model-picker-openrouter"
+                  >
+                    <Link2 size={16} aria-hidden="true" />
+                    <span>
+                      {isArChat
+                        ? "ربط OpenRouter (نقرة واحدة)"
+                        : isFrChat
+                          ? "Connecter OpenRouter (1 clic)"
+                          : "Connect with OpenRouter (1-Tap)"}
+                    </span>
+                  </button>
+                )}
               </div>
             )
           ) : (
