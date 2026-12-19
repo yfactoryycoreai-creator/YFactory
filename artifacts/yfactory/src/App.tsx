@@ -32,20 +32,6 @@ import { UserAvatar, resolveUserPhotoUrl } from '@/components/user-avatar';
 import { Toaster } from '@/components/ui/toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { toast } from '@/hooks/use-toast';
-import {
-  completeOpenRouterOAuth,
-  hasPendingOpenRouterOAuth,
-  OPENROUTER_OAUTH_UPDATED_EVENT,
-} from '@/lib/providers/openrouterOAuth';
-import {
-  QuickConnectGateway,
-  checkActiveProviderState,
-  isQuickConnectDismissed,
-  setQuickConnectDismissed,
-  type ActiveProviderCheckState,
-} from '@/components/providers/QuickConnectGateway';
-import { E2EE_VAULT_UPDATED_EVENT } from '@/lib/e2eeBrowserVault';
-import { CUSTOM_GATEWAYS_UPDATED_EVENT } from '@/lib/providers/customGateways';
 import { AuthProvider, useAuth } from '@/auth/AuthProvider';
 import LoginPage from '@/pages/login';
 import SettingsPage from '@/pages/settings';
@@ -201,10 +187,6 @@ function Home() {
   const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
   const [imageEditCameraOpen, setImageEditCameraOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
-  const [activeProviderState, setActiveProviderState] =
-    useState<ActiveProviderCheckState>('unknown');
-  const [quickConnectOpen, setQuickConnectOpen] = useState(false);
-  const autoPromptedQuickConnectRef = useRef(false);
   const [notifState, setNotifState] = useState<NotificationUiState>(getNotificationUiState);
   const storyCountsRef = useRef<Map<string, number> | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -417,45 +399,6 @@ function Home() {
       window.removeEventListener(DEFAULT_SECTION_CHANGE_EVENT, onDefaultSec);
     };
   }, [user?.uid, user?.displayName]);
-
-  // Auto-show QuickConnectGateway only when zero active providers exist and user has not skipped it.
-  useEffect(() => {
-    if (!user?.uid) {
-      autoPromptedQuickConnectRef.current = false;
-      setActiveProviderState('unknown');
-      return;
-    }
-
-    let cancelled = false;
-    const evaluate = async () => {
-      const nextState = await checkActiveProviderState();
-      if (cancelled) return;
-      setActiveProviderState(nextState);
-      if (
-        nextState === 'none' &&
-        !isQuickConnectDismissed() &&
-        !autoPromptedQuickConnectRef.current
-      ) {
-        autoPromptedQuickConnectRef.current = true;
-        setQuickConnectOpen(true);
-      }
-    };
-
-    void evaluate();
-
-    const onProviderChange = () => {
-      void evaluate();
-    };
-    window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onProviderChange);
-    window.addEventListener(CUSTOM_GATEWAYS_UPDATED_EVENT, onProviderChange);
-    window.addEventListener(OPENROUTER_OAUTH_UPDATED_EVENT, onProviderChange);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onProviderChange);
-      window.removeEventListener(CUSTOM_GATEWAYS_UPDATED_EVENT, onProviderChange);
-      window.removeEventListener(OPENROUTER_OAUTH_UPDATED_EVENT, onProviderChange);
-    };
-  }, [user?.uid]);
 
   const handleConfirmFirstLoginName = async () => {
     if (!user?.uid || namePromptSaving) return;
@@ -1271,8 +1214,6 @@ function Home() {
               setConnectorsInitialPreset(null);
               setConnectorsOpen(true);
             }}
-            hasNoActiveProvider={activeProviderState === 'none'}
-            onOpenQuickConnect={() => setQuickConnectOpen(true)}
             initialPromptSeed={chatPromptSeed}
             onConsumePromptSeed={() => setChatPromptSeed(null)}
           />
@@ -1492,21 +1433,6 @@ function Home() {
             </div>
           </section>
         </div>
-      )}
-      {quickConnectOpen && (
-        <QuickConnectGateway
-          locale={locale}
-          onSkip={() => setQuickConnectOpen(false)}
-          onOpenProviderCenter={() => {
-            setQuickConnectOpen(false);
-            setLocation('/settings?view=api-keys');
-          }}
-          onConnected={() => {
-            setQuickConnectOpen(false);
-            setActiveProviderState('active');
-            selectSection('chat');
-          }}
-        />
       )}
     </div>
   );
@@ -1779,61 +1705,6 @@ function VaultBootstrapHost() {
   );
 }
 
-function OpenRouterOAuthCallbackHost() {
-  const { i18n } = useTranslation();
-  const [, setLocation] = useLocation();
-  const handledRef = useRef(false);
-
-  useEffect(() => {
-    if (handledRef.current || typeof window === 'undefined') return;
-    const { pathname, search } = window.location;
-    const params = new URLSearchParams(search);
-    const code = params.get('code')?.trim() ?? '';
-    const isOAuthCallbackPath = pathname.includes('/oauth/openrouter');
-    const isCodeForPending = Boolean(code) && hasPendingOpenRouterOAuth();
-
-    if (!isOAuthCallbackPath && !isCodeForPending) return;
-    handledRef.current = true;
-
-    // Immediately strip ?code=... (and callback path) so refreshes never re-submit a used code.
-    try {
-      window.history.replaceState({}, '', '/');
-    } catch {
-      // Ignore history errors
-    }
-    setLocation('/');
-
-    if (!code) return;
-
-    const isAr = (i18n.resolvedLanguage ?? i18n.language).startsWith('ar');
-    void completeOpenRouterOAuth(code).then((res) => {
-      if (res.ok) {
-        setQuickConnectDismissed(false);
-        const count = res.syncedModelsCount;
-        toast({
-          title: isAr
-            ? 'تم ربط حساب OpenRouter · تمت مزامنة النماذج'
-            : 'OpenRouter account connected · Models synced',
-          description:
-            typeof count === 'number' && count > 0
-              ? isAr
-                ? `${count} نموذج جاهز للاستخدام في كل أدوات YFactory.`
-                : `${count} models ready across all YFactory tools.`
-              : undefined,
-        });
-      } else {
-        toast({
-          variant: 'destructive',
-          title: isAr ? 'تعذّر ربط حساب OpenRouter' : 'OpenRouter connection failed',
-          description: res.error,
-        });
-      }
-    });
-  }, [i18n, setLocation]);
-
-  return null;
-}
-
 function Router() {
   return (
     // Keep a shared shell (sidebar, navbar) outside the boundary so it
@@ -1871,7 +1742,6 @@ function App() {
             <AuthProvider>
               <Router />
               <VaultBootstrapHost />
-              <OpenRouterOAuthCallbackHost />
             </AuthProvider>
           </WouterRouter>
           <Toaster />
