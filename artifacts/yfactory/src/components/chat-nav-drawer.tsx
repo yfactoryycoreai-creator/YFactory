@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   ChevronDown,
+  Clapperboard,
   FolderKanban,
   LayoutGrid,
   MessageSquare,
@@ -27,7 +28,7 @@ import type { ChatUiStrings } from "@/lib/chatUiStrings";
 import { UserAvatar } from "@/components/user-avatar";
 import "./chat-nav-drawer.css";
 
-export type ChatNavView = "chat" | "projects" | "yapps" | "ynotes";
+export type ChatNavView = "chat" | "projects" | "yapps" | "ynotes" | "ymotion";
 
 export type ChatNavDrawerProps = {
   open: boolean;
@@ -37,6 +38,7 @@ export type ChatNavDrawerProps = {
   projectsCount: number;
   miniAppsCount?: number;
   notesCount?: number;
+  ymotionCount?: number;
   conversations: ChatConversationSummary[];
   loadingConvs: boolean;
   activeConvId: string | null;
@@ -50,6 +52,7 @@ export type ChatNavDrawerProps = {
   onSelectProjects: () => void;
   onSelectYApps?: () => void;
   onSelectYNotes?: () => void;
+  onSelectYMotion?: () => void;
   onSelectConversation: (convId: string) => void;
   onOpenConvMenu: (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => void;
   onNewConversation: () => void;
@@ -130,6 +133,7 @@ export default function ChatNavDrawer({
   projectsCount,
   miniAppsCount = 0,
   notesCount = 0,
+  ymotionCount = 0,
   conversations,
   loadingConvs,
   activeConvId,
@@ -143,6 +147,7 @@ export default function ChatNavDrawer({
   onSelectProjects,
   onSelectYApps,
   onSelectYNotes,
+  onSelectYMotion,
   onSelectConversation,
   onOpenConvMenu,
   onNewConversation,
@@ -537,6 +542,26 @@ export default function ChatNavDrawer({
               </span>
               <span className="yf-drawer-nav-badge" data-testid="drawer-ynotes-count">
                 {notesCount}
+              </span>
+            </button>
+          )}
+
+          {onSelectYMotion && (
+            <button
+              type="button"
+              className={`yf-drawer-nav-item ${activeView === "ymotion" ? "is-active" : ""}`}
+              onClick={() => {
+                onSelectYMotion();
+                requestClose();
+              }}
+              data-testid="drawer-nav-ymotion"
+            >
+              <Clapperboard size={18} aria-hidden="true" />
+              <span className="yf-drawer-nav-label">
+                {tr("استوديو الفيديو (YMotion)", "Studio vidéo (YMotion)", "Video Studio (YMotion)")}
+              </span>
+              <span className="yf-drawer-nav-badge" data-testid="drawer-ymotion-count">
+                {ymotionCount}
               </span>
             </button>
           )}
