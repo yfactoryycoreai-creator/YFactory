@@ -12,6 +12,9 @@ export const PROTECTED_IDB_DATABASES: ReadonlySet<string> = new Set([
   // Local-first memory, resumable checkpoints, async BYOK job tracking, style sheets & video projects (Dexie).
   // Must never be wiped during media/temp cache cleanup.
   "yfactory_memory_v1",
+  // Personal offline micro-apps & their scoped key-value data (Dexie).
+  // Must never be wiped during media/temp cache cleanup.
+  "yfactory_miniapps_v1",
   "firebaseLocalStorageDb",
   "firebase-heartbeat-database",
   "firebase-installations-database",

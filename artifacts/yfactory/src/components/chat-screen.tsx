@@ -21,6 +21,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Play,
   AudioLines,
   Bookmark,
   BookmarkCheck,
@@ -133,6 +134,19 @@ import {
   type YSearchComposerMode,
   type YSearchResult,
 } from "@/lib/ysearch";
+import {
+  buildMiniAppsSystemPrompt,
+  createMiniApp,
+  executeLocalMiniAppTool,
+  extractHtmlTitle,
+  getMiniApp,
+  isLocalMiniAppTool,
+  listMiniApps,
+  LOCAL_MINIAPP_TOOLS,
+  type MiniAppRecord,
+  type MiniAppToolEvent,
+} from "@/lib/miniapps";
+import { MiniAppRunnerModal, MiniAppsShelf } from "@/components/miniapps";
 import {
   buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
@@ -384,6 +398,7 @@ type ChatMessage = {
   thinkingDurationMs?: number;
   agentAction?: ChatAgentCardState;
   memoryEvents?: MemoryToolEvent[];
+  miniAppEvents?: MiniAppToolEvent[];
   toolExecutions?: ChatToolExecutionChip[];
   createdAt: number;
 };
@@ -992,6 +1007,21 @@ export default function ChatScreen({
   const [convProject, setConvProject] = useState<string | null>(null);
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [chatView, setChatView] = useState<ChatNavView>("chat");
+  const [activeMiniApp, setActiveMiniApp] = useState<MiniAppRecord | null>(null);
+  const [editingMiniApp, setEditingMiniApp] = useState<MiniAppRecord | null>(null);
+  const [miniAppsCount, setMiniAppsCount] = useState(0);
+  const [miniAppsRefreshSeq, setMiniAppsRefreshSeq] = useState(0);
+  const refreshMiniAppsCount = useCallback(async () => {
+    try {
+      const rows = await listMiniApps();
+      setMiniAppsCount(rows.length);
+    } catch {
+      // ignore if IndexedDB is unavailable
+    }
+  }, []);
+  useEffect(() => {
+    void refreshMiniAppsCount();
+  }, [refreshMiniAppsCount, miniAppsRefreshSeq]);
   const [activeProjectHubId, setActiveProjectHubId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>(() =>
     readLocalProjects(user?.uid),
@@ -3301,8 +3331,20 @@ ${candidate}` : candidate));
       const activeTools: UnifiedToolDefinition[] = [
         ...(autoLearnEnabled ? LOCAL_MEMORY_TOOLS : []),
         ...(ysearchMode !== "off" ? YSEARCH_TOOLS : []),
+        ...LOCAL_MINIAPP_TOOLS,
         ...mcpBundle.definitions,
       ];
+
+      {
+        const yappsDirective = buildMiniAppsSystemPrompt(editingMiniApp);
+        finalReqMsgs =
+          finalReqMsgs[0]?.role === "system"
+            ? [
+                { ...finalReqMsgs[0], content: `${finalReqMsgs[0].content}\n\n${yappsDirective}` },
+                ...finalReqMsgs.slice(1),
+              ]
+            : [{ role: "system", content: yappsDirective }, ...finalReqMsgs];
+      }
 
       if (autoLearnEnabled) {
         const memDirective = buildAutoMemorySystemPrompt(
@@ -3385,6 +3427,7 @@ ${candidate}` : candidate));
 
       const MAX_TOOL_ROUNDS = 5;
       const collectedMemoryEvents: MemoryToolEvent[] = [];
+      const collectedMiniAppEvents: MiniAppToolEvent[] = [];
       const collectedToolChips: ChatToolExecutionChip[] = [];
       let loopMessages: ChatMessageInput[] = finalReqMsgs;
       let round = 0;
@@ -3392,6 +3435,7 @@ ${candidate}` : candidate));
       const syncTurnMetaToUi = () => {
         if (!isStillActiveSession()) return;
         const memSnap = collectedMemoryEvents.slice();
+        const miniAppSnap = collectedMiniAppEvents.slice();
         const chipSnap = collectedToolChips.slice();
         setMessages((cur) =>
           cur.map((m) =>
@@ -3399,6 +3443,7 @@ ${candidate}` : candidate));
               ? {
                   ...m,
                   ...(memSnap.length > 0 ? { memoryEvents: memSnap } : {}),
+                  ...(miniAppSnap.length > 0 ? { miniAppEvents: miniAppSnap } : {}),
                   ...(chipSnap.length > 0 ? { toolExecutions: chipSnap } : {}),
                 }
               : m,
@@ -3558,6 +3603,25 @@ ${candidate}` : candidate));
             const { result, event } = await executeLocalMemoryTool(tc);
             if (event) {
               collectedMemoryEvents.push(event);
+              syncTurnMetaToUi();
+            }
+            toolResultMessages.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: result.outputText,
+            });
+            continue;
+          }
+
+          if (isLocalMiniAppTool(tc.name)) {
+            const { result, event } = await executeLocalMiniAppTool(tc);
+            if (event) {
+              collectedMiniAppEvents.push(event);
+              setMiniAppsRefreshSeq((n) => n + 1);
+              if (event.op === "updated" && editingMiniApp?.id === event.appId) {
+                setEditingMiniApp(null);
+              }
               syncTurnMetaToUi();
             }
             toolResultMessages.push({
@@ -3951,6 +4015,9 @@ ${candidate}` : candidate));
           ...(collectedMemoryEvents.length > 0
             ? { memoryEvents: collectedMemoryEvents }
             : {}),
+          ...(collectedMiniAppEvents.length > 0
+            ? { miniAppEvents: collectedMiniAppEvents }
+            : {}),
           ...(collectedToolChips.length > 0
             ? { toolExecutions: collectedToolChips }
             : {}),
@@ -4173,6 +4240,95 @@ ${candidate}` : candidate));
     setPendingChatMcp(null);
     showToast(locale.startsWith("ar") ? "تم رفض تنفيذ الأداة." : "MCP tool rejected.");
   };
+
+  const handleOpenMiniAppById = useCallback(
+    async (appId: string) => {
+      try {
+        const record = await getMiniApp(appId);
+        if (record) {
+          setActiveMiniApp(record);
+        } else {
+          showToast(
+            locale.toLowerCase().startsWith("ar")
+              ? "تعذّر العثور على هذا التطبيق."
+              : "Mini-app not found.",
+          );
+        }
+      } catch {
+        showToast(
+          locale.toLowerCase().startsWith("ar")
+            ? "تعذّر فتح التطبيق."
+            : "Could not open mini-app.",
+        );
+      }
+    },
+    [locale],
+  );
+
+  const handleEditMiniAppWithAi = useCallback(
+    (app: MiniAppRecord) => {
+      setActiveMiniApp(null);
+      setEditingMiniApp(app);
+      setChatView("chat");
+      setConvsOpen(false);
+      const isArLoc = locale.toLowerCase().startsWith("ar");
+      const isFrLoc = locale.toLowerCase().startsWith("fr");
+      const prefill = isArLoc
+        ? `عدّل تطبيقي المصغّر «${app.title}» (appId: ${app.id}) باستخدام update_mini_app مع الحفاظ على البيانات المحفوظة: `
+        : isFrLoc
+          ? `Modifie ma mini-app « ${app.title} » (appId: ${app.id}) avec update_mini_app en conservant les données : `
+          : `Update my mini-app "${app.title}" (appId: ${app.id}) using update_mini_app while keeping saved data: `;
+      setDraft(prefill);
+    },
+    [locale],
+  );
+
+  const handleStartMiniAppFromPrompt = useCallback((promptText: string) => {
+    setEditingMiniApp(null);
+    setChatView("chat");
+    setConvsOpen(false);
+    setDraft(promptText);
+  }, []);
+
+  const handleSaveCodeBlockAsMiniApp = useCallback(
+    async (htmlCode: string) => {
+      const isArLoc = locale.toLowerCase().startsWith("ar");
+      const isFrLoc = locale.toLowerCase().startsWith("fr");
+      try {
+        const title = extractHtmlTitle(
+          htmlCode,
+          isArLoc ? "تطبيق مصغّر" : isFrLoc ? "Mini-App" : "My Mini-App",
+        );
+        const saved = await createMiniApp({
+          title,
+          description: isArLoc
+            ? "تم الحفظ من المحادثة"
+            : isFrLoc
+              ? "Enregistré depuis le chat"
+              : "Saved from chat code block",
+          icon: "🧩",
+          category: "utility",
+          htmlCode,
+        });
+        setMiniAppsRefreshSeq((n) => n + 1);
+        setActiveMiniApp(saved);
+        showToast(
+          isArLoc
+            ? `تم حفظ «${saved.title}» في تطبيقاتي.`
+            : isFrLoc
+              ? `« ${saved.title} » enregistré dans YApps.`
+              : `Saved "${saved.title}" to My Mini-Apps.`,
+        );
+      } catch {
+        showToast(
+          isArLoc
+            ? "تعذّر حفظ التطبيق."
+            : "Could not save mini-app.",
+        );
+      }
+    },
+    [locale],
+  );
 
   const handleUndoMemoryEvent = async (messageId: string, event: MemoryToolEvent) => {
     if (event.undone) return;
@@ -5145,7 +5301,16 @@ ${candidate}` : candidate));
         onChange={(e) => onFileInputChange(e)}
       />
 
-      {chatView === "projects" ? (
+      {chatView === "yapps" ? (
+        <MiniAppsShelf
+          locale={locale}
+          refreshSignal={miniAppsRefreshSeq}
+          onBack={() => setChatView("chat")}
+          onLaunchApp={(app) => setActiveMiniApp(app)}
+          onEditAppWithAi={handleEditMiniAppWithAi}
+          onCreateWithPrompt={handleStartMiniAppFromPrompt}
+        />
+      ) : chatView === "projects" ? (
         <ProjectsWorkspace
           dir={isRtl ? "rtl" : "ltr"}
           locale={locale}
@@ -5900,6 +6065,7 @@ ${candidate}` : candidate));
                           (msg.generatedFiles && msg.generatedFiles.length > 0) ||
                           (msg.toolExecutions && msg.toolExecutions.length > 0) ||
                           (msg.memoryEvents && msg.memoryEvents.length > 0) ||
+                          (msg.miniAppEvents && msg.miniAppEvents.length > 0) ||
                           Boolean(msg.agentAction)) && (
                           <>
                             {msg.toolExecutions && msg.toolExecutions.length > 0 && (
@@ -6046,7 +6212,160 @@ ${candidate}` : candidate));
                                 allowCodeVideoJsonFallback={effectivePermissions.canCodeVideo}
                                 onSendCodeVideoToEdit={handleSendCodeVideoToEdit}
                                 onOpenVideoEditPlan={handleOpenVideoEditPlan}
+                                onSaveMiniApp={handleSaveCodeBlockAsMiniApp}
                               />
+                            )}
+                            {msg.miniAppEvents && msg.miniAppEvents.length > 0 && (
+                              <div
+                                data-testid="chat-miniapp-launch-cards"
+                                style={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 8,
+                                  marginTop: 10,
+                                  maxWidth: "100%",
+                                  minWidth: 0,
+                                }}
+                              >
+                                {msg.miniAppEvents.map((ev) => {
+                                  const lowerLoc = locale.toLowerCase();
+                                  const isArLoc = lowerLoc.startsWith("ar");
+                                  const isFrLoc = lowerLoc.startsWith("fr");
+                                  const trLocal = (ar: string, fr: string, en: string) =>
+                                    isArLoc ? ar : isFrLoc ? fr : en;
+                                  return (
+                                    <div
+                                      key={ev.id}
+                                      data-testid="miniapp-launch-card"
+                                      style={{
+                                        borderRadius: 14,
+                                        border: "1px solid rgba(234, 179, 46, 0.35)",
+                                        background: "rgba(234, 179, 46, 0.06)",
+                                        padding: "12px",
+                                        display: "flex",
+                                        flexDirection: "column",
+                                        gap: 10,
+                                        maxWidth: "100%",
+                                        minWidth: 0,
+                                      }}
+                                    >
+                                      <div
+                                        style={{
+                                          display: "flex",
+                                          alignItems: "center",
+                                          gap: 10,
+                                          minWidth: 0,
+                                        }}
+                                      >
+                                        <span
+                                          aria-hidden="true"
+                                          style={{
+                                            width: 40,
+                                            height: 40,
+                                            borderRadius: 10,
+                                            background: "rgba(255, 255, 255, 0.06)",
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            justifyContent: "center",
+                                            fontSize: 20,
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          {ev.icon || "🧩"}
+                                        </span>
+                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                          <div
+                                            dir="auto"
+                                            style={{
+                                              fontSize: 14,
+                                              fontWeight: 600,
+                                              whiteSpace: "nowrap",
+                                              overflow: "hidden",
+                                              textOverflow: "ellipsis",
+                                            }}
+                                          >
+                                            {ev.title}
+                                          </div>
+                                          <div
+                                            style={{
+                                              fontSize: 11.5,
+                                              opacity: 0.72,
+                                            }}
+                                          >
+                                            {ev.op === "updated"
+                                              ? trLocal(
+                                                  `تم التحديث · v${ev.version} · محفوظ في تطبيقاتي`,
+                                                  `Mis à jour · v${ev.version} · Enregistré`,
+                                                  `Updated · v${ev.version} · Saved to My Apps`,
+                                                )
+                                              : trLocal(
+                                                  "تم الحفظ في تطبيقاتي (أوفلاين)",
+                                                  "Enregistré dans Mes mini-apps",
+                                                  "Saved to My Apps (Offline)",
+                                                )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <div
+                                        style={{
+                                          display: "flex",
+                                          flexWrap: "wrap",
+                                          gap: 8,
+                                        }}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleOpenMiniAppById(ev.appId)}
+                                          data-testid="button-launch-miniapp-card"
+                                          style={{
+                                            flex: "1 1 130px",
+                                            minHeight: 40,
+                                            borderRadius: 10,
+                                            border: 0,
+                                            background: "#eab32e",
+                                            color: "#1B1B1A",
+                                            fontSize: 13,
+                                            fontWeight: 600,
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            justifyContent: "center",
+                                            gap: 6,
+                                            cursor: "pointer",
+                                            touchAction: "manipulation",
+                                          }}
+                                        >
+                                          <Play size={14} aria-hidden="true" />
+                                          <span>
+                                            {trLocal("تشغيل التطبيق", "Ouvrir l’app", "Open App")}
+                                          </span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            void getMiniApp(ev.appId).then((rec) => {
+                                              if (rec) handleEditMiniAppWithAi(rec);
+                                            });
+                                          }}
+                                          data-testid="button-edit-miniapp-card"
+                                          style={{
+                                            minHeight: 40,
+                                            paddingInline: 14,
+                                            borderRadius: 10,
+                                            border: "1px solid rgba(255, 255, 255, 0.16)",
+                                            background: "rgba(255, 255, 255, 0.04)",
+                                            color: "inherit",
+                                            fontSize: 13,
+                                            cursor: "pointer",
+                                            touchAction: "manipulation",
+                                          }}
+                                        >
+                                          {trLocal("تعديل", "Modifier", "Edit")}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             )}
                             {msg.memoryEvents && msg.memoryEvents.length > 0 && (
                               <div
@@ -8513,6 +8832,7 @@ ${candidate}` : candidate));
         locale={locale}
         activeView={chatView}
         projectsCount={projects.length}
+        miniAppsCount={miniAppsCount}
         conversations={convs}
         loadingConvs={convsBusy}
         activeConvId={activeConvId}
@@ -8530,6 +8850,12 @@ ${candidate}` : candidate));
           setConvsOpen(false);
           setActiveProjectHubId(null);
           setChatView("projects");
+        }}
+        onSelectYApps={() => {
+          setConvsOpen(false);
+          setActiveProjectHubId(null);
+          setChatView("yapps");
+          setMiniAppsRefreshSeq((n) => n + 1);
         }}
         onSelectConversation={(convId) => {
           setChatView("chat");
@@ -8577,6 +8903,18 @@ ${candidate}` : candidate));
         accountIdentifier={vaultAccountIdentifier}
         locale={locale}
         onClose={() => setSaveSheetKey(null)}
+      />
+
+      <MiniAppRunnerModal
+        app={activeMiniApp}
+        locale={locale}
+        onClose={() => setActiveMiniApp(null)}
+        onAppUpdated={(updated) => {
+          setActiveMiniApp(updated);
+          setMiniAppsRefreshSeq((n) => n + 1);
+        }}
+        onEditWithAi={handleEditMiniAppWithAi}
+        onToast={(msg) => showToast(msg)}
       />
     </section>
   );
