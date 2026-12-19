@@ -31,6 +31,11 @@ import {
 import { UserAvatar, resolveUserPhotoUrl } from '@/components/user-avatar';
 import { Toaster } from '@/components/ui/toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { toast } from '@/hooks/use-toast';
+import {
+  completeOpenRouterOAuth,
+  hasPendingOpenRouterOAuth,
+} from '@/lib/providers/openrouterOAuth';
 import { AuthProvider, useAuth } from '@/auth/AuthProvider';
 import LoginPage from '@/pages/login';
 import SettingsPage from '@/pages/settings';
@@ -1679,6 +1684,60 @@ function VaultBootstrapHost() {
   );
 }
 
+function OpenRouterOAuthCallbackHost() {
+  const { i18n } = useTranslation();
+  const [, setLocation] = useLocation();
+  const handledRef = useRef(false);
+
+  useEffect(() => {
+    if (handledRef.current || typeof window === 'undefined') return;
+    const { pathname, search } = window.location;
+    const params = new URLSearchParams(search);
+    const code = params.get('code')?.trim() ?? '';
+    const isOAuthCallbackPath = pathname.includes('/oauth/openrouter');
+    const isCodeForPending = Boolean(code) && hasPendingOpenRouterOAuth();
+
+    if (!isOAuthCallbackPath && !isCodeForPending) return;
+    handledRef.current = true;
+
+    // Immediately strip ?code=... (and callback path) so refreshes never re-submit a used code.
+    try {
+      window.history.replaceState({}, '', '/');
+    } catch {
+      // Ignore history errors
+    }
+    setLocation('/');
+
+    if (!code) return;
+
+    const isAr = (i18n.resolvedLanguage ?? i18n.language).startsWith('ar');
+    void completeOpenRouterOAuth(code).then((res) => {
+      if (res.ok) {
+        const count = res.syncedModelsCount;
+        toast({
+          title: isAr
+            ? 'تم ربط حساب OpenRouter · تمت مزامنة النماذج'
+            : 'OpenRouter account connected · Models synced',
+          description:
+            typeof count === 'number' && count > 0
+              ? isAr
+                ? `${count} نموذج جاهز للاستخدام في كل أدوات YFactory.`
+                : `${count} models ready across all YFactory tools.`
+              : undefined,
+        });
+      } else {
+        toast({
+          variant: 'destructive',
+          title: isAr ? 'تعذّر ربط حساب OpenRouter' : 'OpenRouter connection failed',
+          description: res.error,
+        });
+      }
+    });
+  }, [i18n, setLocation]);
+
+  return null;
+}
+
 function Router() {
   return (
     // Keep a shared shell (sidebar, navbar) outside the boundary so it
@@ -1719,6 +1778,7 @@ function App() {
           <AuthProvider>
             <Router />
             <VaultBootstrapHost />
+            <OpenRouterOAuthCallbackHost />
           </AuthProvider>
         </WouterRouter>
         <Toaster />

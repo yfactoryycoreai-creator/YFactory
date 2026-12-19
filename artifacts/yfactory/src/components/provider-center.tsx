@@ -64,6 +64,11 @@ import {
 } from '@/lib/providers/modelDiscovery';
 import { CustomGatewaysTab } from '@/components/providers/CustomGatewaysTab';
 import { AutoSwitchTab } from '@/components/providers/AutoSwitchTab';
+import { OpenRouterOAuthCard } from '@/components/providers/OpenRouterOAuthCard';
+import {
+  isOpenRouterOAuthConnected,
+  OPENROUTER_OAUTH_UPDATED_EVENT,
+} from '@/lib/providers/openrouterOAuth';
 import {
   ProviderConnectionTester,
   ProviderDiagnosticsBar,
@@ -592,6 +597,9 @@ export default function ProviderCenter({
   }, [loadCatalog, userId]);
 
   const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
+  const [openRouterOAuthConnected, setOpenRouterOAuthConnected] = useState<boolean>(() =>
+    isOpenRouterOAuthConnected(),
+  );
   const [unlockSheetOpen, setUnlockSheetOpen] = useState(false);
   const [saveSheetKey, setSaveSheetKey] = useState<string | null>(null);
   const accountIdentifier = auth?.currentUser?.email || userId || 'yfactory-account';
@@ -615,13 +623,27 @@ export default function ProviderCenter({
     const onDiscoveryChange = () => {
       setDiscoveryTick((t) => t + 1);
     };
+    const onOpenRouterOAuthChange = () => {
+      setOpenRouterOAuthConnected(isOpenRouterOAuthConnected());
+      setDiscoveryTick((t) => t + 1);
+      void refreshVaultStatus();
+      void loadCatalog();
+      if (detail?.provider.id === 'openrouter' && getIdToken) {
+        void getIdToken()
+          .then((token) => fetchProviderDetails(token, 'openrouter'))
+          .then((next) => setDetail(next))
+          .catch(() => undefined);
+      }
+    };
     window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
     window.addEventListener(MODELS_DISCOVERY_UPDATED_EVENT, onDiscoveryChange);
+    window.addEventListener(OPENROUTER_OAUTH_UPDATED_EVENT, onOpenRouterOAuthChange);
     return () => {
       window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
       window.removeEventListener(MODELS_DISCOVERY_UPDATED_EVENT, onDiscoveryChange);
+      window.removeEventListener(OPENROUTER_OAUTH_UPDATED_EVENT, onOpenRouterOAuthChange);
     };
-  }, [refreshVaultStatus, loadCatalog]);
+  }, [refreshVaultStatus, loadCatalog, detail?.provider.id, getIdToken]);
 
   const handleSyncAllModels = useCallback(async () => {
     setSyncingAll(true);
@@ -1323,11 +1345,26 @@ export default function ProviderCenter({
               </div>
             )}
 
+            {p.id === 'openrouter' && (
+              <OpenRouterOAuthCard
+                locale={locale}
+                syncingModels={liveLoading}
+                onSyncModels={() => loadLiveModels('openrouter')}
+                onConnectedChange={(connected) => setOpenRouterOAuthConnected(connected)}
+              />
+            )}
+
             {/* API Keys Management */}
             <div className="pc-panel">
               <div className="pc-panel-head">
                 <div>
-                  <h2>{ui.keysSection}</h2>
+                  <h2>
+                    {p.id === 'openrouter' && openRouterOAuthConnected
+                      ? isAr
+                        ? 'أو أدخل مفتاح API يدوياً'
+                        : 'Or enter API key manually'
+                      : ui.keysSection}
+                  </h2>
                   <small>{ui.keyLimitHint(detail.keys.length, p.maxKeys)}</small>
                 </div>
                 {p.role !== 'no_public_api' &&
@@ -2441,6 +2478,11 @@ export default function ProviderCenter({
                       {discoveredCount > 0 && (
                         <span className="pc-cap-badge is-gold">
                           {isAr ? `${discoveredCount} متزامن` : `${discoveredCount} synced`}
+                        </span>
+                      )}
+                      {provider.id === 'openrouter' && openRouterOAuthConnected && (
+                        <span className="pc-cap-badge is-free">
+                          {isAr ? 'حساب OAuth' : 'OAuth'}
                         </span>
                       )}
                       {isProviderCorsBlocked(provider.id) && (
