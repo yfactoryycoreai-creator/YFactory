@@ -401,7 +401,6 @@ type ChatScreenProps = {
   onOpenProviderCenter?: (providerId?: string) => void;
   onOpenConnectors?: () => void;
   hasNoActiveProvider?: boolean;
-  onOpenQuickConnect?: () => void;
   initialPromptSeed?: { id: string; text: string } | null;
   onConsumePromptSeed?: () => void;
 };
@@ -995,7 +994,6 @@ export default function ChatScreen({
   onOpenProviderCenter,
   onOpenConnectors,
   hasNoActiveProvider = false,
-  onOpenQuickConnect,
   initialPromptSeed,
   onConsumePromptSeed,
 }: ChatScreenProps) {
@@ -6093,23 +6091,6 @@ ${candidate}` : candidate));
                       </span>
                       <span className="hidden text-zinc-500 sm:inline" aria-hidden="true">·</span>
                       <div className="flex flex-wrap items-center justify-center gap-2">
-                        {onOpenQuickConnect && (
-                          <button
-                            type="button"
-                            onClick={onOpenQuickConnect}
-                            data-testid="button-chat-banner-openrouter"
-                            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#d9941e] px-3 text-xs font-semibold text-[#111110] transition hover:bg-[#e5a22b]"
-                            style={{ touchAction: "manipulation" }}
-                          >
-                            <span>
-                              {isArChat
-                                ? "ربط OpenRouter (نقرة واحدة)"
-                                : isFrChat
-                                  ? "Connecter OpenRouter"
-                                  : "Connect with OpenRouter (1-Tap)"}
-                            </span>
-                          </button>
-                        )}
                         {onOpenProviderCenter && (
                           <button
                             type="button"
@@ -6120,10 +6101,10 @@ ${candidate}` : candidate));
                           >
                             <span>
                               {isArChat
-                                ? "مركز المزوّدين"
+                                ? "إدارة مفاتيح API والنماذج"
                                 : isFrChat
-                                  ? "Fournisseurs"
-                                  : "Provider Center"}
+                                  ? "Gérer les clés API et modèles"
+                                  : "Manage API Keys & Models"}
                             </span>
                           </button>
                         )}
@@ -8185,31 +8166,31 @@ ${candidate}` : candidate));
           {byProvider.length === 0 ? (
             vaultStatus?.state === "locked" ||
             vaultKeys.some((k) => k.status === "locked") ? null : (
-              <div className="yf-model-openrouter-banner" data-testid="model-picker-openrouter-banner">
+              <div className="yf-model-openrouter-banner" data-testid="model-picker-empty-notice">
                 <p>
                   {isArChat
-                    ? "لا يوجد مزوّد شات متصل بعد. اربط حساب OpenRouter بنقرة واحدة لتشغيل GPT وClaude وGemini وDeepSeek وGrok وKimi فوراً."
+                    ? "لا يوجد مزوّد شات متصل بعد. أضف مفتاح API من مركز المزوّدين لتفعيل النماذج."
                     : isFrChat
-                      ? "Aucun fournisseur de chat connecté. Connectez OpenRouter en 1 clic pour activer GPT, Claude, Gemini, DeepSeek, Grok et Kimi."
-                      : "No chat AI provider connected yet. Connect OpenRouter in 1 tap to unlock GPT, Claude, Gemini, DeepSeek, Grok & Kimi."}
+                      ? "Aucun fournisseur de chat connecté. Ajoutez une clé API dans le Centre de fournisseurs pour activer les modèles."
+                      : "No chat AI provider connected yet. Add an API key in Provider Center to enable models."}
                 </p>
-                {onOpenQuickConnect && (
+                {onOpenProviderCenter && (
                   <button
                     type="button"
                     className="yf-model-openrouter-btn"
                     onClick={() => {
                       setPickerOpen(false);
-                      onOpenQuickConnect();
+                      onOpenProviderCenter();
                     }}
-                    data-testid="button-model-picker-openrouter"
+                    data-testid="button-model-picker-provider-center"
                   >
                     <Link2 size={16} aria-hidden="true" />
                     <span>
                       {isArChat
-                        ? "ربط OpenRouter (نقرة واحدة)"
+                        ? "إدارة مفاتيح API والنماذج"
                         : isFrChat
-                          ? "Connecter OpenRouter (1 clic)"
-                          : "Connect with OpenRouter (1-Tap)"}
+                          ? "Gérer les clés API et modèles"
+                          : "Manage API Keys & Models"}
                     </span>
                   </button>
                 )}
