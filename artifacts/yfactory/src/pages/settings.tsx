@@ -44,6 +44,7 @@ import { UserAvatar } from '@/components/user-avatar';
 import ProviderCenter from '@/components/provider-center';
 import { SkillsSettingsPanel } from '@/components/skills-hub-modal';
 import { LocalMemoryPanel } from '@/components/LocalMemoryPanel';
+import { YSearchSettingsPanel } from '@/components/YSearchSettingsPanel';
 import {
   SaveRecoveryKeySheet,
   UnlockVaultSheet,
@@ -1318,6 +1319,7 @@ export default function SettingsPage({
                 </div>
               </div>
             </section>
+            <YSearchSettingsPanel locale={locale} />
           </div>
         )}
 
