@@ -14,6 +14,38 @@ import {
   type UnifiedToolCall,
   type UnifiedToolDefinition,
 } from "./ai/toolProtocol.ts";
+import {
+  decodeGatewayVaultSecret,
+  getCustomGatewayByProviderId,
+  isCustomGatewayProviderId,
+} from "./providers/customGateways.ts";
+
+async function loadNativeCapacitorHttp(): Promise<{
+  request: (opts: {
+    url: string;
+    method: string;
+    headers?: Record<string, string>;
+    data?: unknown;
+    connectTimeout?: number;
+    readTimeout?: number;
+    responseType?: "text" | "json";
+  }) => Promise<{ status: number; data: unknown; headers?: Record<string, string> }>;
+} | null> {
+  try {
+    const cap = await import("@capacitor/core");
+    if (
+      cap?.Capacitor &&
+      typeof cap.Capacitor.isNativePlatform === "function" &&
+      cap.Capacitor.isNativePlatform() &&
+      cap.CapacitorHttp
+    ) {
+      return cap.CapacitorHttp;
+    }
+  } catch {
+    // Web or Node environment without native Capacitor bridge
+  }
+  return null;
+}
 
 export type DirectWireFormat = "openai" | "gemini" | "anthropic";
 
@@ -874,6 +906,43 @@ export function resolveDirectProviderRoute(params: {
   const route = DIRECT_PROVIDER_ROUTES[normalized];
   const cleanModel = stripProviderPrefix(params.model.trim());
 
+  if (isCustomGatewayProviderId(normalized)) {
+    const gw = getCustomGatewayByProviderId(normalized);
+    const wireFormat: DirectWireFormat = gw?.protocol ?? "openai";
+    const resolvedBase = cleanBaseUrl(
+      gw?.baseUrl || params.keys.find((k) => Boolean(k.customBaseUrl?.trim()))?.customBaseUrl || "",
+    );
+    if (!resolvedBase) {
+      throw new DirectTransportError(
+        normalized,
+        "missing_key",
+        `Custom gateway "${params.providerId}" is missing a valid Base URL.`,
+      );
+    }
+    if (params.keys.length === 0) {
+      throw new DirectTransportError(
+        normalized,
+        "missing_key",
+        `No active API key configured for custom gateway "${gw?.name ?? params.providerId}".`,
+      );
+    }
+    const chatPath =
+      wireFormat === "anthropic"
+        ? "/messages"
+        : wireFormat === "gemini"
+          ? ""
+          : "/chat/completions";
+    return {
+      effectiveProviderId: normalized,
+      wireFormat,
+      baseUrl: resolvedBase,
+      chatPath,
+      effectiveModel: cleanModel,
+      keysToUse: params.keys,
+      usedFallback: "user_relay",
+    };
+  }
+
   const relayKeys = params.keys.filter((k) => Boolean(k.customBaseUrl?.trim()));
   if (relayKeys.length > 0) {
     const rawRelayBase = relayKeys[0]!.customBaseUrl!;
@@ -946,14 +1015,13 @@ export function resolveDirectProviderRoute(params: {
   };
 }
 
-async function classifyHttpError(
+function classifyRawHttpError(
   providerId: string,
   modelId: string,
-  response: Response,
+  status: number,
+  bodyText: string,
   elapsedMs: number,
-): Promise<DirectTransportError> {
-  const status = response.status;
-  const bodyText = await response.clone().text().catch(() => "");
+): DirectTransportError {
   const upstreamMessage = sanitizeDiagnosticSnippet(bodyText, 220);
   const diagnostics: DirectTransportDiagnostics = {
     providerId,
@@ -975,13 +1043,13 @@ async function classifyHttpError(
       diagnostics,
     );
   }
-  if (status === 429) {
+  if (status === 429 || status === 402) {
     return new DirectTransportError(
       providerId,
       "rate_limited",
       upstreamMessage
-        ? `Rate limit reached on ${providerId} (HTTP 429): ${upstreamMessage}`
-        : `Rate limit reached on ${providerId} (HTTP 429).`,
+        ? `Rate limit or quota reached on ${providerId} (HTTP ${status}): ${upstreamMessage}`
+        : `Rate limit or quota reached on ${providerId} (HTTP ${status}).`,
       status,
       diagnostics,
     );
@@ -1023,36 +1091,58 @@ async function classifyHttpError(
   );
 }
 
+async function classifyHttpError(
+  providerId: string,
+  modelId: string,
+  response: Response,
+  elapsedMs: number,
+): Promise<DirectTransportError> {
+  const status = response.status;
+  const bodyText = await response.clone().text().catch(() => "");
+  return classifyRawHttpError(providerId, modelId, status, bodyText, elapsedMs);
+}
+
 function buildHeaders(
   providerId: string,
   wireFormat: DirectWireFormat,
   apiKey: string,
   stream: boolean,
+  customHeaders?: Record<string, string>,
 ): Record<string, string> {
+  let headers: Record<string, string>;
   if (wireFormat === "gemini") {
-    return {
+    headers = {
       "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
+      ...(apiKey ? { "x-goog-api-key": apiKey } : {}),
       ...(stream ? { Accept: "text/event-stream" } : {}),
     };
-  }
-  if (wireFormat === "anthropic") {
-    return {
+  } else if (wireFormat === "anthropic") {
+    headers = {
       "Content-Type": "application/json",
-      "x-api-key": apiKey,
+      ...(apiKey ? { "x-api-key": apiKey } : {}),
       "anthropic-version": "2023-06-01",
       "anthropic-dangerous-direct-browser-access": "true",
       ...(stream ? { Accept: "text/event-stream" } : {}),
     };
+  } else {
+    headers = {
+      "Content-Type": "application/json",
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...(stream ? { Accept: "text/event-stream" } : {}),
+    };
+    if (providerId === "openrouter" && typeof window !== "undefined") {
+      headers["HTTP-Referer"] = window.location.origin;
+      headers["X-Title"] = "YFactory AI";
+    }
   }
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
-    ...(stream ? { Accept: "text/event-stream" } : {}),
-  };
-  if (providerId === "openrouter" && typeof window !== "undefined") {
-    headers["HTTP-Referer"] = window.location.origin;
-    headers["X-Title"] = "YFactory AI";
+  if (customHeaders) {
+    for (const [k, v] of Object.entries(customHeaders)) {
+      const cleanKey = k.trim();
+      const cleanVal = String(v ?? "").trim();
+      if (cleanKey && cleanVal) {
+        headers[cleanKey] = cleanVal;
+      }
+    }
   }
   return headers;
 }
@@ -1144,11 +1234,13 @@ async function executeSingleAttempt(params: {
   try {
     let url: string;
     let bodyObj: Record<string, unknown>;
-    let effectiveApiKey = params.apiKey;
+    const unpackedSecret = decodeGatewayVaultSecret(params.apiKey);
+    let effectiveApiKey = unpackedSecret.apiKey;
+    const customHeaders = unpackedSecret.customHeaders;
     let cloudflareRetryUrl: string | null = null;
 
     if (params.providerId === "cloudflare") {
-      const cfCred = parseCloudflareCredential(params.apiKey);
+      const cfCred = parseCloudflareCredential(effectiveApiKey);
       if (!cfCred) {
         throw new DirectTransportError(
           "cloudflare",
@@ -1216,8 +1308,133 @@ async function executeSingleAttempt(params: {
       params.wireFormat,
       effectiveApiKey,
       params.stream,
+      customHeaders,
     );
     const requestBody = JSON.stringify(bodyObj);
+
+    const parseJsonChatResult = (json: Record<string, unknown>) => {
+      let text = "";
+      let toolCalls: UnifiedToolCall[] = [];
+      if (params.wireFormat === "gemini") {
+        text = extractGeminiText(json);
+        toolCalls = extractGeminiToolCalls(json);
+      } else if (params.wireFormat === "anthropic") {
+        const blocks = Array.isArray(json.content)
+          ? (json.content as Array<{ text?: unknown }>)
+          : [];
+        text = blocks
+          .map((b) => (typeof b?.text === "string" ? b.text : ""))
+          .join("");
+        toolCalls = extractAnthropicToolCallsFromJson(json);
+      } else {
+        text = extractOpenAiChunkText(json);
+        toolCalls = extractOpenAiToolCallsFromJson(json);
+        if (!text && params.providerId === "cloudflare") {
+          const cfResult = json.result as { response?: unknown } | undefined;
+          if (typeof cfResult?.response === "string") {
+            text = cfResult.response;
+          }
+        }
+      }
+      return { text, toolCalls };
+    };
+
+    const runNativeCapacitorPost = async (): Promise<{ text: string; toolCalls: UnifiedToolCall[] } | null> => {
+      const capHttp = await loadNativeCapacitorHttp();
+      if (!capHttp) return null;
+      if (params.signal?.aborted) throw new DirectStreamAbortedError();
+
+      const nativeBodyObj: Record<string, unknown> =
+        params.wireFormat === "gemini" ? { ...bodyObj } : { ...bodyObj, stream: false };
+      const nativeUrl =
+        params.wireFormat === "gemini"
+          ? `${params.baseUrl}/models/${encodeURIComponent(params.model)}:generateContent`
+          : url;
+      const nativeHeaders = buildHeaders(
+        params.providerId,
+        params.wireFormat,
+        effectiveApiKey,
+        false,
+        customHeaders,
+      );
+      const timeoutMs = Math.min(params.firstByteTimeoutMs ?? FIRST_BYTE_TIMEOUT_MS, 90_000);
+      const nativeRes = await capHttp.request({
+        url: nativeUrl,
+        method: "POST",
+        headers: nativeHeaders,
+        data: JSON.stringify(nativeBodyObj),
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        responseType: "text",
+      });
+      if (params.signal?.aborted) throw new DirectStreamAbortedError();
+      const status = typeof nativeRes.status === "number" ? nativeRes.status : 0;
+      const rawText =
+        typeof nativeRes.data === "string"
+          ? nativeRes.data
+          : nativeRes.data !== undefined && nativeRes.data !== null
+            ? JSON.stringify(nativeRes.data)
+            : "";
+      if (status < 200 || status >= 300) {
+        throw classifyRawHttpError(
+          params.providerId,
+          params.model,
+          status || 502,
+          rawText,
+          Date.now() - attemptStartedAt,
+        );
+      }
+      let json: Record<string, unknown> | null = null;
+      try {
+        json = (typeof nativeRes.data === "object" && nativeRes.data !== null
+          ? nativeRes.data
+          : JSON.parse(rawText)) as Record<string, unknown>;
+      } catch {
+        json = null;
+      }
+      if (!json) {
+        throw new DirectTransportError(
+          params.providerId,
+          "timeout",
+          "Empty provider response.",
+          null,
+          {
+            providerId: params.providerId,
+            modelId: params.model,
+            httpStatus: status,
+            errorKind: "empty_response",
+            elapsedMs: Math.max(1, Date.now() - attemptStartedAt),
+            upstreamMessage: "Provider returned an empty or non-JSON body.",
+          },
+        );
+      }
+      const parsed = parseJsonChatResult(json);
+      if (!parsed.text.trim() && parsed.toolCalls.length === 0) {
+        throw new DirectTransportError(
+          params.providerId,
+          "timeout",
+          "Provider returned empty text.",
+          null,
+          {
+            providerId: params.providerId,
+            modelId: params.model,
+            httpStatus: status,
+            errorKind: "empty_response",
+            elapsedMs: Math.max(1, Date.now() - attemptStartedAt),
+            upstreamMessage: "Provider completed with zero text tokens.",
+          },
+        );
+      }
+      if (parsed.text) params.onDelta?.(parsed.text);
+      return parsed;
+    };
+
+    // On native Android APK, route custom third-party gateways directly through CapacitorHttp
+    // so hosts lacking browser CORS headers work seamlessly.
+    if (isCustomGatewayProviderId(params.providerId)) {
+      const nativeResult = await runNativeCapacitorPost();
+      if (nativeResult) return nativeResult;
+    }
 
     let response: Response;
     try {
@@ -1241,6 +1458,10 @@ async function executeSingleAttempt(params: {
         (err instanceof DOMException && err.name === "AbortError" && params.signal?.aborted)
       ) {
         throw new DirectStreamAbortedError();
+      }
+      if (!didTimeout()) {
+        const nativeFallback = await runNativeCapacitorPost();
+        if (nativeFallback) return nativeFallback;
       }
       const elapsedMs = Math.max(1, Date.now() - attemptStartedAt);
       if (didTimeout()) {
@@ -1588,6 +1809,7 @@ export async function runDirectChatWithFailover(params: {
           {
             isThirdPartyEndpoint:
               hasCustomBaseUrl ||
+              isCustomGatewayProviderId(resolved.effectiveProviderId) ||
               resolved.effectiveProviderId === "custom" ||
               resolved.effectiveProviderId === "cloudflare",
           },

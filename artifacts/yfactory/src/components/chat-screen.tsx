@@ -265,6 +265,8 @@ import {
   getBrowserVaultStatus,
   type VaultStatusSnapshot,
 } from "@/lib/e2eeBrowserVault";
+import { CUSTOM_GATEWAYS_UPDATED_EVENT } from "@/lib/providers/customGateways";
+import { MODELS_DISCOVERY_UPDATED_EVENT } from "@/lib/providers/modelDiscovery";
 import { auth } from "@/lib/firebase";
 import {
   SaveRecoveryKeySheet,
@@ -1013,6 +1015,7 @@ export default function ChatScreen({
   const [vaultKeys, setVaultKeys] = useState<BrowserVaultKeyMetadata[]>([]);
   const [readinessTick, setReadinessTick] = useState(0);
   const [selModelKey, setSelModelKey] = useState("");
+  const [modelPickerSearch, setModelPickerSearch] = useState("");
   const [setupKey, setSetupKey] = useState<
     Pick<VaultKey, "provider" | "id"> | null
   >(null);
@@ -1502,8 +1505,12 @@ export default function ChatScreen({
       void refreshVaultReadiness();
     };
     window.addEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+    window.addEventListener(CUSTOM_GATEWAYS_UPDATED_EVENT, onVaultChange);
+    window.addEventListener(MODELS_DISCOVERY_UPDATED_EVENT, onVaultChange);
     return () => {
       window.removeEventListener(E2EE_VAULT_UPDATED_EVENT, onVaultChange);
+      window.removeEventListener(CUSTOM_GATEWAYS_UPDATED_EVENT, onVaultChange);
+      window.removeEventListener(MODELS_DISCOVERY_UPDATED_EVENT, onVaultChange);
     };
   }, [refreshVaultReadiness]);
 
@@ -1672,11 +1679,18 @@ export default function ChatScreen({
   }, [selModelReadiness.readiness, selModelReadiness.retryAfterSec]);
 
   const byProvider = useMemo(() => {
+    const q = modelPickerSearch.trim().toLowerCase();
     const providerMap = new Map<
       string,
       Map<string, { entry: ChatModelOption; keyCount: number }>
     >();
     for (const entry of models) {
+      if (q) {
+        const matchModel = entry.modelName.toLowerCase().includes(q);
+        const matchProvider = entry.providerName.toLowerCase().includes(q);
+        const matchId = entry.provider.toLowerCase().includes(q);
+        if (!matchModel && !matchProvider && !matchId) continue;
+      }
       let modelMap = providerMap.get(entry.provider);
       if (!modelMap) {
         modelMap = new Map();
@@ -1702,7 +1716,7 @@ export default function ChatScreen({
     return [...providerMap.entries()].map(
       ([prov, modelMap]) => [prov, [...modelMap.values()]] as const,
     );
-  }, [models, selModelKey]);
+  }, [models, modelPickerSearch, selModelKey]);
 
   const persistMsgs = useCallback(
     async (
@@ -3404,9 +3418,36 @@ ${candidate}` : candidate));
             messages: loopMessages,
             ...(activeTools.length > 0 ? { tools: activeTools } : {}),
             allowCooldownFallback: opts?.allowCooldownFallback,
+            routingContext: {
+              hasImages: loopMessages.some(
+                (m) => m.role === "user" && Boolean(m.images && m.images.length > 0),
+              ),
+              isDeepSearch: ysearchMode === "deep",
+            },
           },
           {
             signal: ctrl.signal,
+            onAutoSwitch: (ev) => {
+              if (ctrl.signal.aborted || !isStillActiveSession()) return;
+              const notice =
+                ev.kind === "task_routing"
+                  ? tr(
+                      `⚡ توجيه تلقائي إلى ${ev.switchedTo.modelId} (${ev.reason})`,
+                      `⚡ Routage auto vers ${ev.switchedTo.modelId} (${ev.reason})`,
+                      `⚡ Auto-routed to ${ev.switchedTo.modelId} (${ev.reason})`,
+                    )
+                  : tr(
+                      `⚡ تبديل تلقائي إلى ${ev.switchedTo.modelId} (${ev.reason})`,
+                      `⚡ Bascule auto vers ${ev.switchedTo.modelId} (${ev.reason})`,
+                      `⚡ Auto-switched to ${ev.switchedTo.modelId} (${ev.reason})`,
+                    );
+              showToast(notice);
+              commitLiveSteps({
+                type: "update",
+                id: "stream",
+                detail: `${ev.switchedTo.modelId} · ${ev.reason}`,
+              });
+            },
             onRetry: ({ attempt, maxRetries, status }) => {
               if (ctrl.signal.aborted || !isStillActiveSession()) return;
               const retryLabel = tr(
@@ -7334,6 +7375,43 @@ ${candidate}` : candidate));
         }
       >
         <div className="chat-model-sheet-body">
+          {models.length > 0 && (
+            <div style={{ marginBottom: 10 }}>
+              <input
+                type="search"
+                value={modelPickerSearch}
+                onChange={(e) => setModelPickerSearch(e.currentTarget.value)}
+                placeholder={
+                  isArChat
+                    ? "ابحث عن نموذج أو مزود..."
+                    : isFrChat
+                      ? "Rechercher un modèle ou fournisseur…"
+                      : "Filter models or providers…"
+                }
+                aria-label={
+                  isArChat
+                    ? "بحث في النماذج"
+                    : isFrChat
+                      ? "Filtrer les modèles"
+                      : "Filter models"
+                }
+                dir="auto"
+                data-testid="input-chat-model-search"
+                style={{
+                  width: "100%",
+                  minHeight: 40,
+                  padding: "0 12px",
+                  borderRadius: 10,
+                  border: "1px solid var(--app-separator)",
+                  background: "var(--app-surface)",
+                  color: "var(--app-text)",
+                  fontSize: 15,
+                  outline: "none",
+                  boxSizing: "border-box",
+                }}
+              />
+            </div>
+          )}
           {(vaultStatus?.state === "locked" ||
             vaultKeys.some((k) => k.status === "locked")) && (
             <VaultLockedBanner

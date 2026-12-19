@@ -45,6 +45,26 @@ import {
   type UnifiedToolCall,
   type UnifiedToolDefinition,
 } from "@/lib/ai/toolProtocol";
+import {
+  getCustomGatewayByProviderId,
+  isCustomGatewayProviderId,
+} from "@/lib/providers/customGateways";
+import {
+  getCachedDiscoveredModels,
+  listManualModelIds,
+} from "@/lib/providers/modelDiscovery";
+import {
+  detectRoutingTask,
+  isFailoverRecoverableError,
+  isModelOnCooldown,
+  loadAutoSwitchConfig,
+  MAX_FAILOVER_HOPS,
+  pickNextFailoverCandidate,
+  recordModelCooldown,
+  type AutoSwitchEvent,
+} from "@/lib/providers/autoSwitch";
+
+export type { AutoSwitchEvent };
 
 export type ChatModelOption = {
   provider: string;
@@ -251,10 +271,27 @@ export function buildChatModelOptionsFromVault(
 
   for (const key of keys) {
     if (!key.enabled || key.status === "failing" || key.status === "locked") continue;
+    const isCustom = isCustomGatewayProviderId(key.provider);
+    const customGw = isCustom ? getCustomGatewayByProviderId(key.provider) : null;
+    if (customGw && !customGw.enabled) continue;
+
     const providerName =
-      key.providerName ?? findCatalogProvider(key.provider)?.name ?? key.provider;
-    for (const modelName of key.models) {
-      const dedupeKey = `${key.provider}::${key.id}::${modelName}`;
+      customGw?.name ??
+      key.providerName ??
+      findCatalogProvider(key.provider)?.name ??
+      (isCustom ? key.label : key.provider);
+
+    const candidateModels: string[] = [
+      ...key.models,
+      ...(customGw?.customModelIds ?? []),
+      ...getCachedDiscoveredModels(key.provider).map((m) => m.id),
+      ...listManualModelIds(key.provider),
+    ];
+
+    for (const rawModel of candidateModels) {
+      const modelName = rawModel.trim();
+      if (!modelName) continue;
+      const dedupeKey = `${key.provider.trim().toLowerCase()}::${modelName.toLowerCase()}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
       options.push({
@@ -377,113 +414,246 @@ async function resolveKeysForChat(
   };
 }
 
+type ChatRoutingInput = {
+  provider: string;
+  keyId: string;
+  modelName: string;
+  messages: ChatMessageInput[];
+  tools?: ReadonlyArray<UnifiedToolDefinition>;
+  allowCooldownFallback?: boolean;
+  routingContext?: {
+    hasImages?: boolean;
+    isDeepSearch?: boolean;
+  };
+};
+
+async function runChatWithAutoSwitch(
+  input: ChatRoutingInput,
+  options: {
+    stream: boolean;
+    signal?: AbortSignal;
+    onDelta?: (chunk: string) => void;
+    onRetry?: (info: DirectRetryInfo) => void;
+    onAutoSwitch?: (event: AutoSwitchEvent) => void;
+  },
+): Promise<{
+  reply: string;
+  toolCalls: UnifiedToolCall[];
+  toolsUnsupported: boolean;
+  effectiveProvider: string;
+  effectiveModel: string;
+}> {
+  const config = loadAutoSwitchConfig();
+  let activeProvider = input.provider.trim().toLowerCase();
+  let activeKeyId = input.keyId;
+  let activeModel = input.modelName.trim();
+
+  const makeTargetKey = (p: string, m: string) => `${p.trim().toLowerCase()}::${m.trim().toLowerCase()}`;
+
+  // Pre-send task-based routing (strictly disabled in manual_lock mode)
+  if (config.mode === "smart_routing") {
+    const task = detectRoutingTask({
+      messages: options.stream
+        ? input.messages.map((m) => ({
+            role: m.role,
+            content: m.content,
+            images: m.images ?? (input.routingContext?.hasImages && m.role === "user" ? [true] : undefined),
+          }))
+        : input.messages,
+      isDeepSearch: input.routingContext?.isDeepSearch,
+      hasTools: Boolean(input.tools && input.tools.length > 0),
+    });
+    const routedTarget = config.taskRouting[task] ?? config.taskRouting.general ?? null;
+    if (
+      routedTarget &&
+      makeTargetKey(routedTarget.providerId, routedTarget.modelId) !== makeTargetKey(activeProvider, activeModel) &&
+      !isModelOnCooldown(routedTarget.providerId, routedTarget.modelId)
+    ) {
+      const canRoute = await resolveKeysForChat(
+        routedTarget.providerId,
+        "",
+        routedTarget.modelId,
+        { allowCooldownFallback: false },
+      )
+        .then((res) => res.keys.length > 0 || res.openRouterKeys.length > 0)
+        .catch(() => false);
+      if (canRoute) {
+        const prev = { providerId: activeProvider, modelId: activeModel };
+        activeProvider = routedTarget.providerId.trim().toLowerCase();
+        activeKeyId = "";
+        activeModel = routedTarget.modelId.trim();
+        options.onAutoSwitch?.({
+          switchedFrom: prev,
+          switchedTo: { providerId: activeProvider, modelId: activeModel },
+          reason: task,
+          kind: "task_routing",
+        });
+      }
+    }
+  }
+
+  const triedKeys = new Set<string>();
+  const maxAttempts = config.mode === "manual_lock" ? 1 : 1 + MAX_FAILOVER_HOPS;
+  let lastError: unknown = null;
+
+  for (let hop = 0; hop < maxAttempts; hop += 1) {
+    if (options.signal?.aborted) throw new ChatStreamAbortedError();
+    triedKeys.add(makeTargetKey(activeProvider, activeModel));
+    let emittedAnyDelta = false;
+
+    try {
+      const { resolvedProvider, keys, openRouterKeys } = await resolveKeysForChat(
+        activeProvider,
+        activeKeyId,
+        activeModel,
+        { allowCooldownFallback: input.allowCooldownFallback },
+      );
+      const result = await runDirectChatWithFailover({
+        providerId: resolvedProvider,
+        model: activeModel,
+        messages: input.messages,
+        tools: input.tools,
+        keys,
+        openRouterKeys,
+        stream: options.stream,
+        signal: options.signal,
+        onDelta: (chunk) => {
+          if (chunk) emittedAnyDelta = true;
+          options.onDelta?.(chunk);
+        },
+        onRetry: options.onRetry,
+        onKeySuccess: (keyId) => {
+          void clearBrowserKeyFailure(keyId);
+        },
+        onKeyFailure: (keyId, status) => {
+          void recordBrowserKeyFailure(keyId, status);
+        },
+      });
+      return {
+        reply: result.reply,
+        toolCalls: result.toolCalls,
+        toolsUnsupported: Boolean(result.toolsUnsupported),
+        effectiveProvider: resolvedProvider,
+        effectiveModel: activeModel,
+      };
+    } catch (rawErr) {
+      const err = mapDirectError(rawErr);
+      if (err instanceof ChatStreamAbortedError) throw err;
+      lastError = err;
+
+      if (config.mode === "manual_lock" || emittedAnyDelta || hop + 1 >= maxAttempts) {
+        throw err;
+      }
+
+      const recovery = isFailoverRecoverableError(rawErr);
+      if (!recovery.recoverable) {
+        const mappedRecovery = isFailoverRecoverableError(err);
+        if (!mappedRecovery.recoverable) throw err;
+        recordModelCooldown(activeProvider, activeModel, mappedRecovery.reason, config.cooldownMinutes);
+      } else {
+        recordModelCooldown(activeProvider, activeModel, recovery.reason, config.cooldownMinutes);
+      }
+
+      const reason = recovery.recoverable
+        ? recovery.reason
+        : isFailoverRecoverableError(err).reason;
+
+      // Pick the next healthy entry in failoverChain that has usable keys in the vault
+      let nextCandidate = pickNextFailoverCandidate(config, triedKeys);
+      let foundUsable = false;
+      while (nextCandidate) {
+        const candKey = makeTargetKey(nextCandidate.providerId, nextCandidate.modelId);
+        const usable = await resolveKeysForChat(
+          nextCandidate.providerId,
+          "",
+          nextCandidate.modelId,
+          { allowCooldownFallback: false },
+        )
+          .then((res) => res.keys.length > 0 || res.openRouterKeys.length > 0)
+          .catch(() => false);
+        if (usable) {
+          const prev = { providerId: activeProvider, modelId: activeModel };
+          activeProvider = nextCandidate.providerId.trim().toLowerCase();
+          activeKeyId = "";
+          activeModel = nextCandidate.modelId.trim();
+          options.onAutoSwitch?.({
+            switchedFrom: prev,
+            switchedTo: { providerId: activeProvider, modelId: activeModel },
+            reason,
+            kind: "failover",
+          });
+          foundUsable = true;
+          break;
+        }
+        triedKeys.add(candKey);
+        nextCandidate = pickNextFailoverCandidate(config, triedKeys);
+      }
+
+      if (!foundUsable) {
+        throw err;
+      }
+    }
+  }
+
+  throw mapDirectError(lastError);
+}
+
 export async function sendChatCompletion(
   _idToken: string,
-  input: {
-    provider: string;
-    keyId: string;
-    modelName: string;
-    messages: ChatMessageInput[];
-    allowCooldownFallback?: boolean;
+  input: ChatRoutingInput,
+  options?: {
+    onAutoSwitch?: (event: AutoSwitchEvent) => void;
   },
 ): Promise<string> {
-  try {
-    const { resolvedProvider, keys, openRouterKeys } = await resolveKeysForChat(
-      input.provider,
-      input.keyId,
-      input.modelName,
-      { allowCooldownFallback: input.allowCooldownFallback },
-    );
-    const result = await runDirectChatWithFailover({
-      providerId: resolvedProvider,
-      model: input.modelName,
-      messages: input.messages,
-      keys,
-      openRouterKeys,
-      stream: false,
-      onKeySuccess: (keyId) => {
-        void clearBrowserKeyFailure(keyId);
-      },
-      onKeyFailure: (keyId, status) => {
-        void recordBrowserKeyFailure(keyId, status);
-      },
-    });
-    return result.reply;
-  } catch (err) {
-    throw mapDirectError(err);
-  }
+  const result = await runChatWithAutoSwitch(input, {
+    stream: false,
+    onAutoSwitch: options?.onAutoSwitch,
+  });
+  return result.reply;
 }
 
 export type StreamChatDetailedResult = {
   reply: string;
   toolCalls: UnifiedToolCall[];
   toolsUnsupported: boolean;
+  effectiveProvider?: string;
+  effectiveModel?: string;
 };
 
 export async function streamChatCompletionDetailed(
   _idToken: string,
-  input: {
-    provider: string;
-    keyId: string;
-    modelName: string;
-    messages: ChatMessageInput[];
-    tools?: ReadonlyArray<UnifiedToolDefinition>;
-    allowCooldownFallback?: boolean;
-  },
+  input: ChatRoutingInput,
   options: {
     signal?: AbortSignal;
     onDelta: (chunk: string) => void;
     onRetry?: (info: DirectRetryInfo) => void;
+    onAutoSwitch?: (event: AutoSwitchEvent) => void;
   },
 ): Promise<StreamChatDetailedResult> {
-  try {
-    const { resolvedProvider, keys, openRouterKeys } = await resolveKeysForChat(
-      input.provider,
-      input.keyId,
-      input.modelName,
-      { allowCooldownFallback: input.allowCooldownFallback },
-    );
-    const result = await runDirectChatWithFailover({
-      providerId: resolvedProvider,
-      model: input.modelName,
-      messages: input.messages,
-      tools: input.tools,
-      keys,
-      openRouterKeys,
-      stream: true,
-      signal: options.signal,
-      onDelta: options.onDelta,
-      onRetry: options.onRetry,
-      onKeySuccess: (keyId) => {
-        void clearBrowserKeyFailure(keyId);
-      },
-      onKeyFailure: (keyId, status) => {
-        void recordBrowserKeyFailure(keyId, status);
-      },
-    });
-    return {
-      reply: result.reply,
-      toolCalls: result.toolCalls,
-      toolsUnsupported: Boolean(result.toolsUnsupported),
-    };
-  } catch (err) {
-    throw mapDirectError(err);
-  }
+  const result = await runChatWithAutoSwitch(input, {
+    stream: true,
+    signal: options.signal,
+    onDelta: options.onDelta,
+    onRetry: options.onRetry,
+    onAutoSwitch: options.onAutoSwitch,
+  });
+  return {
+    reply: result.reply,
+    toolCalls: result.toolCalls,
+    toolsUnsupported: result.toolsUnsupported,
+    effectiveProvider: result.effectiveProvider,
+    effectiveModel: result.effectiveModel,
+  };
 }
 
 export async function streamChatCompletion(
   _idToken: string,
-  input: {
-    provider: string;
-    keyId: string;
-    modelName: string;
-    messages: ChatMessageInput[];
-    allowCooldownFallback?: boolean;
-  },
+  input: ChatRoutingInput,
   options: {
     signal?: AbortSignal;
     onDelta: (chunk: string) => void;
     onRetry?: (info: DirectRetryInfo) => void;
+    onAutoSwitch?: (event: AutoSwitchEvent) => void;
   },
 ): Promise<string> {
   const result = await streamChatCompletionDetailed(_idToken, input, options);
