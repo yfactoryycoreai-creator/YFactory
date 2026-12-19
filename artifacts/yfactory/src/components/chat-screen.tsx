@@ -377,6 +377,8 @@ type ChatScreenProps = {
   onOpenStudentsPage?: () => void;
   onOpenProviderCenter?: (providerId?: string) => void;
   onOpenConnectors?: () => void;
+  hasNoActiveProvider?: boolean;
+  onOpenQuickConnect?: () => void;
 };
 
 type ChatToolExecutionChip = {
@@ -962,6 +964,8 @@ export default function ChatScreen({
   onOpenStudentsPage,
   onOpenProviderCenter,
   onOpenConnectors,
+  hasNoActiveProvider = false,
+  onOpenQuickConnect,
 }: ChatScreenProps) {
   const { user } = useAuth();
   const { t, i18n } = useTranslation();
@@ -5800,6 +5804,60 @@ ${candidate}` : candidate));
                       </span>
                     </button>
                   </div>
+                  {hasNoActiveProvider && (
+                    <div
+                      data-testid="chat-disconnected-provider-banner"
+                      className="mx-auto mt-5 flex w-full max-w-md flex-wrap items-center justify-center gap-2 rounded-2xl border border-[#d9941e]/30 bg-[#1b1b1a]/90 px-3.5 py-2.5 text-xs text-zinc-200"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-zinc-100">
+                        <Link2 size={14} className="shrink-0 text-[#d9941e]" aria-hidden="true" />
+                        <span>
+                          {isArChat
+                            ? "لا يوجد مزوّد ذكاء اصطناعي متصل"
+                            : isFrChat
+                              ? "Aucun fournisseur IA connecté"
+                              : "No AI provider connected"}
+                        </span>
+                      </span>
+                      <span className="hidden text-zinc-500 sm:inline" aria-hidden="true">·</span>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {onOpenQuickConnect && (
+                          <button
+                            type="button"
+                            onClick={onOpenQuickConnect}
+                            data-testid="button-chat-banner-openrouter"
+                            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#d9941e] px-3 text-xs font-semibold text-[#111110] transition hover:bg-[#e5a22b]"
+                            style={{ touchAction: "manipulation" }}
+                          >
+                            <span>
+                              {isArChat
+                                ? "ربط OpenRouter (نقرة واحدة)"
+                                : isFrChat
+                                  ? "Connecter OpenRouter"
+                                  : "Connect with OpenRouter (1-Tap)"}
+                            </span>
+                          </button>
+                        )}
+                        {onOpenProviderCenter && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProviderCenter()}
+                            data-testid="button-chat-banner-provider-center"
+                            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-xs font-medium text-zinc-100 transition hover:bg-white/10"
+                            style={{ touchAction: "manipulation" }}
+                          >
+                            <span>
+                              {isArChat
+                                ? "مركز المزوّدين"
+                                : isFrChat
+                                  ? "Fournisseurs"
+                                  : "Provider Center"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
