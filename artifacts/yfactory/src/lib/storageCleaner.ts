@@ -15,6 +15,9 @@ export const PROTECTED_IDB_DATABASES: ReadonlySet<string> = new Set([
   // Personal offline micro-apps & their scoped key-value data (Dexie).
   // Must never be wiped during media/temp cache cleanup.
   "yfactory_miniapps_v1",
+  // Offline voice notes, transcripts, summaries & action items (Dexie).
+  // Must never be wiped during media/temp cache cleanup.
+  "yfactory_notes_v1",
   "firebaseLocalStorageDb",
   "firebase-heartbeat-database",
   "firebase-installations-database",

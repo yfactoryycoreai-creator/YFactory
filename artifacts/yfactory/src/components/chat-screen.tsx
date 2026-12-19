@@ -60,6 +60,7 @@ import {
   ListChecks,
   LoaderCircle,
   MessageSquare,
+  LayoutGrid,
   Mic,
   MicOff,
   MoreVertical,
@@ -147,6 +148,12 @@ import {
   type MiniAppToolEvent,
 } from "@/lib/miniapps";
 import { MiniAppRunnerModal, MiniAppsShelf } from "@/components/miniapps";
+import {
+  formatNoteContextForChat,
+  listVoiceNotes,
+  type VoiceNoteRecord,
+} from "@/lib/notes";
+import { VoiceNotesStudio } from "@/components/notes";
 import {
   buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
@@ -1022,6 +1029,19 @@ export default function ChatScreen({
   useEffect(() => {
     void refreshMiniAppsCount();
   }, [refreshMiniAppsCount, miniAppsRefreshSeq]);
+  const [notesCount, setNotesCount] = useState(0);
+  const [notesRefreshSeq, setNotesRefreshSeq] = useState(0);
+  const refreshNotesCount = useCallback(async () => {
+    try {
+      const rows = await listVoiceNotes();
+      setNotesCount(rows.length);
+    } catch {
+      // ignore if IndexedDB is unavailable
+    }
+  }, []);
+  useEffect(() => {
+    void refreshNotesCount();
+  }, [refreshNotesCount, notesRefreshSeq]);
   const [activeProjectHubId, setActiveProjectHubId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>(() =>
     readLocalProjects(user?.uid),
@@ -1668,6 +1688,8 @@ export default function ChatScreen({
     setActiveProjectHubId(null);
     setChatView("chat");
   });
+  useModalHistory(chatView === "yapps", () => setChatView("chat"));
+  useModalHistory(chatView === "ynotes", () => setChatView("chat"));
   useModalHistory(
     chatView === "projects" && activeProjectHubId !== null,
     () => setActiveProjectHubId(null),
@@ -4290,6 +4312,22 @@ ${candidate}` : candidate));
     setDraft(promptText);
   }, []);
 
+  const handleAskAiWithNote = useCallback(
+    (note: VoiceNoteRecord) => {
+      setChatView("chat");
+      setConvsOpen(false);
+      const isArLoc = locale.toLowerCase().startsWith("ar");
+      const isFrLoc = locale.toLowerCase().startsWith("fr");
+      const lead = isArLoc
+        ? "استخدم سياق الملاحظة الصوتية التالية للإجابة عن سؤالي:\n\n"
+        : isFrLoc
+          ? "Utilise le contexte de cette note vocale pour répondre :\n\n"
+          : "Use the following voice note context to help me:\n\n";
+      setDraft(`${lead}${formatNoteContextForChat(note)}\n\n`);
+    },
+    [locale],
+  );
+
   const handleSaveCodeBlockAsMiniApp = useCallback(
     async (htmlCode: string) => {
       const isArLoc = locale.toLowerCase().startsWith("ar");
@@ -5310,6 +5348,26 @@ ${candidate}` : candidate));
           onEditAppWithAi={handleEditMiniAppWithAi}
           onCreateWithPrompt={handleStartMiniAppFromPrompt}
         />
+      ) : chatView === "ynotes" ? (
+        <VoiceNotesStudio
+          locale={locale}
+          refreshSignal={notesRefreshSeq}
+          activeModelHint={
+            selModel
+              ? {
+                  providerId: selModel.provider,
+                  modelName: selModel.modelName,
+                  keyId: selModel.id,
+                }
+              : undefined
+          }
+          onBack={() => setChatView("chat")}
+          onAskAiWithNote={handleAskAiWithNote}
+          onOpenProviderCenter={
+            onOpenProviderCenter ? () => onOpenProviderCenter() : undefined
+          }
+          onNotesChanged={(count) => setNotesCount(count)}
+        />
       ) : chatView === "projects" ? (
         <ProjectsWorkspace
           dir={isRtl ? "rtl" : "ltr"}
@@ -5703,6 +5761,45 @@ ${candidate}` : candidate));
                     />
                   </div>
                   <h2 className="chat-hello">{t("chat:hello")}</h2>
+                  <div
+                    className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
+                    data-testid="chat-studio-quick-links"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConvsOpen(false);
+                        setActiveProjectHubId(null);
+                        setChatView("yapps");
+                        setMiniAppsRefreshSeq((n) => n + 1);
+                      }}
+                      data-testid="quick-open-yapps"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 transition hover:bg-white/10"
+                      style={{ touchAction: "manipulation" }}
+                    >
+                      <LayoutGrid size={16} className="text-amber-400" aria-hidden="true" />
+                      <span>
+                        {isArChat ? "تطبيقاتي (YApps)" : isFrChat ? "YApps" : "YApps"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConvsOpen(false);
+                        setActiveProjectHubId(null);
+                        setChatView("ynotes");
+                        setNotesRefreshSeq((n) => n + 1);
+                      }}
+                      data-testid="quick-open-ynotes"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 transition hover:bg-white/10"
+                      style={{ touchAction: "manipulation" }}
+                    >
+                      <Mic size={16} className="text-amber-400" aria-hidden="true" />
+                      <span>
+                        {isArChat ? "الملاحظات (YNotes)" : isFrChat ? "YNotes" : "YNotes"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -7994,6 +8091,46 @@ ${candidate}` : candidate));
               <button
                 type="button"
                 role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  setConvsOpen(false);
+                  setActiveProjectHubId(null);
+                  setChatView("yapps");
+                  setMiniAppsRefreshSeq((n) => n + 1);
+                }}
+              >
+                <LayoutGrid size={16} aria-hidden="true" />
+                <span>
+                  {isArChat
+                    ? "تطبيقاتي (YApps)"
+                    : isFrChat
+                      ? "Mes mini-apps (YApps)"
+                      : "My Mini-Apps (YApps)"}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  setConvsOpen(false);
+                  setActiveProjectHubId(null);
+                  setChatView("ynotes");
+                  setNotesRefreshSeq((n) => n + 1);
+                }}
+              >
+                <Mic size={16} aria-hidden="true" />
+                <span>
+                  {isArChat
+                    ? "الملاحظات الصوتية (YNotes)"
+                    : isFrChat
+                      ? "Notes vocales (YNotes)"
+                      : "Voice & Notes (YNotes)"}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 onClick={() => void addHomeScreen()}
               >
                 <Smartphone size={16} aria-hidden="true" />
@@ -8833,6 +8970,7 @@ ${candidate}` : candidate));
         activeView={chatView}
         projectsCount={projects.length}
         miniAppsCount={miniAppsCount}
+        notesCount={notesCount}
         conversations={convs}
         loadingConvs={convsBusy}
         activeConvId={activeConvId}
@@ -8856,6 +8994,12 @@ ${candidate}` : candidate));
           setActiveProjectHubId(null);
           setChatView("yapps");
           setMiniAppsRefreshSeq((n) => n + 1);
+        }}
+        onSelectYNotes={() => {
+          setConvsOpen(false);
+          setActiveProjectHubId(null);
+          setChatView("ynotes");
+          setNotesRefreshSeq((n) => n + 1);
         }}
         onSelectConversation={(convId) => {
           setChatView("chat");
