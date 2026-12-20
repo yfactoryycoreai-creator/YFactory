@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   ArrowLeft,
@@ -14,8 +15,11 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  X,
 } from "lucide-react";
 import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
+import { useBackEntry } from "@/hooks/use-back-entry";
+import { BACK_PRIORITY } from "@/lib/platform/backStack";
 import { isRtlLanguage } from "@/lib/languages";
 import {
   callMcpServerToolApi,
@@ -31,14 +35,21 @@ import {
   type StoredMcpServer,
 } from "@/lib/mcpStore";
 import {
+  AGENT_MCP_ROLES,
   getLocalizedPresetCopy,
   getMcpPresetByCatalogId,
   getMcpPresetById,
   MCP_CONNECTOR_PRESETS,
+  type AgentMcpRole,
   type McpConnectorPreset,
   type McpConnectorPresetId,
   type McpTransportHint,
 } from "@/lib/mcp/mcpPresets";
+import {
+  getAgentMcpRoleLabel,
+  isAiAgentMcpServer,
+  resolveEffectiveAgentRole,
+} from "@/lib/mcp/agentMcpBridge";
 import {
   categorizeGoogleFlowTools,
   hasRichMcpMedia,
@@ -205,6 +216,8 @@ export function ConnectorsHubContent({
   const [formHeaderVal, setFormHeaderVal] = useState("");
   const [formTransport, setFormTransport] = useState<McpTransportHint>("auto");
   const [formAskBeforeRun, setFormAskBeforeRun] = useState(false);
+  const [formAgentRole, setFormAgentRole] = useState<AgentMcpRole | undefined>(undefined);
+  const [formCustomRoleNote, setFormCustomRoleNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [testingTool, setTestingTool] = useState<string | null>(null);
   const [testOutput, setTestOutput] = useState("");
@@ -213,6 +226,30 @@ export function ConnectorsHubContent({
   );
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  const isSetupSheetOpen = view.kind === "detail" || view.kind === "custom";
+
+  const closeSetupSheet = () => {
+    setError("");
+    setNotice("");
+    setTestOutput("");
+    setTestMediaOutput(null);
+    setView({ kind: "home" });
+  };
+
+  useBackEntry(isSetupSheetOpen, closeSetupSheet, {
+    priority: BACK_PRIORITY.sheet + 10,
+    kind: "sheet",
+  });
+
+  const aiAgentPresets = useMemo(
+    () => MCP_CONNECTOR_PRESETS.filter((p) => p.category === "ai_agent"),
+    [],
+  );
+  const toolMediaPresets = useMemo(
+    () => MCP_CONNECTOR_PRESETS.filter((p) => p.category !== "ai_agent"),
+    [],
+  );
 
   const openDetailForPreset = (preset: McpConnectorPreset) => {
     const existing = state.servers.find(
@@ -226,8 +263,15 @@ export function ConnectorsHubContent({
     setFormHeaderVal(existing?.customHeaderValue ?? "");
     setFormTransport(existing?.transportMode ?? preset.transportHint);
     setFormAskBeforeRun(
-      existing ? existing.autoApproveTools !== true && (existing.requiresApprovalByDefault ?? preset.requiresApprovalByDefault) : preset.requiresApprovalByDefault,
+      existing
+        ? existing.autoApproveTools !== true &&
+            (existing.requiresApprovalByDefault ?? preset.requiresApprovalByDefault)
+        : preset.requiresApprovalByDefault,
     );
+    setFormAgentRole(
+      existing?.agentRole ?? preset.defaultRole,
+    );
+    setFormCustomRoleNote(existing?.customRoleNote ?? "");
     setError("");
     setNotice("");
     setTestOutput("");
@@ -260,6 +304,8 @@ export function ConnectorsHubContent({
     setFormAskBeforeRun(
       existing ? existing.autoApproveTools !== true && Boolean(existing.requiresApprovalByDefault) : false,
     );
+    setFormAgentRole(existing?.agentRole);
+    setFormCustomRoleNote(existing?.customRoleNote ?? "");
     setError("");
     setNotice("");
     setTestOutput("");
@@ -283,6 +329,8 @@ export function ConnectorsHubContent({
       srv.autoApproveTools !== true &&
         Boolean(srv.requiresApprovalByDefault ?? preset?.requiresApprovalByDefault),
     );
+    setFormAgentRole(srv.agentRole ?? preset?.defaultRole);
+    setFormCustomRoleNote(srv.customRoleNote ?? "");
     setError("");
     setNotice("");
     setTestOutput("");
@@ -298,6 +346,8 @@ export function ConnectorsHubContent({
     setFormHeaderVal("");
     setFormTransport("auto");
     setFormAskBeforeRun(false);
+    setFormAgentRole(undefined);
+    setFormCustomRoleNote("");
     setError("");
     setNotice("");
     setTestOutput("");
@@ -422,6 +472,8 @@ export function ConnectorsHubContent({
         id,
         catalogId: catItem?.id ?? preset?.catalogId ?? activeServer?.catalogId,
         presetId: preset?.id ?? activeServer?.presetId,
+        agentRole: formAgentRole ?? preset?.defaultRole ?? activeServer?.agentRole,
+        customRoleNote: formCustomRoleNote.trim().slice(0, 120) || undefined,
         transportMode: formTransport,
         requiresApprovalByDefault:
           preset?.requiresApprovalByDefault ?? activeServer?.requiresApprovalByDefault ?? formAskBeforeRun,
@@ -594,71 +646,142 @@ export function ConnectorsHubContent({
             <section
               aria-label={
                 isAr
-                  ? "قوالب الموصّلات السريعة"
+                  ? "وكلاء الذكاء الاصطناعي (Remote MCP)"
                   : isFr
-                    ? "Modèles rapides de connecteurs"
-                    : "Quick Connector Presets"
+                    ? "Agents IA (Remote MCP)"
+                    : "AI Agents (Remote MCP)"
               }
               style={{
                 display: "flex",
                 flexDirection: "column",
                 gap: 8,
-                marginBottom: 4,
+                marginBottom: 6,
+                width: "100%",
+                minWidth: 0,
               }}
-              data-testid="mcp-quick-presets-strip"
+              data-testid="mcp-ai-agents-strip"
             >
-              <strong style={{ fontSize: 12.5, color: "#a1a1aa", paddingInline: 2 }}>
-                {isAr
-                  ? "إعداد سريع بنقرة واحدة (Remote MCP)"
-                  : isFr
-                    ? "Configuration rapide MCP distant"
-                    : "Quick Connector Presets"}
-              </strong>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
-                  gap: 8,
-                }}
-              >
-                {MCP_CONNECTOR_PRESETS.map((preset) => {
+              <div className="ych-section-header">
+                <strong className="ych-section-title">
+                  {isAr
+                    ? "وكلاء الذكاء الاصطناعي (Remote MCP)"
+                    : isFr
+                      ? "Agents IA (Remote MCP)"
+                      : "AI Agents (Remote MCP)"}
+                </strong>
+                <span className="ych-status-chip">
+                  {aiAgentPresets.length}
+                </span>
+              </div>
+              <div className="ych-preset-grid">
+                {aiAgentPresets.map((preset) => {
                   const localized = getLocalizedPresetCopy(preset, locale);
                   const linked = state.servers.find(
                     (s) => s.presetId === preset.id || s.catalogId === preset.catalogId,
                   );
+                  const toolCount = linked
+                    ? Math.max(0, linked.tools.length - linked.disabledTools.length)
+                    : 0;
+                  const roleToShow = linked
+                    ? resolveEffectiveAgentRole(linked)
+                    : preset.defaultRole;
                   return (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => openDetailForPreset(preset)}
                       data-testid={`mcp-preset-${preset.id}`}
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "flex-start",
-                        gap: 6,
-                        padding: "10px 11px",
-                        minHeight: 74,
-                        borderRadius: 12,
-                        border: preset.featured
-                          ? "1px solid rgba(96, 165, 250, 0.38)"
-                          : "1px solid rgba(255, 255, 255, 0.1)",
-                        background: preset.featured ? "#1a2029" : "#1B1B1A",
-                        color: "#f4f4f5",
-                        textAlign: "start",
-                        cursor: "pointer",
-                        minWidth: 0,
-                      }}
+                      className={`ych-preset-card${linked?.connected ? " is-connected" : ""}`}
                     >
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          width: "100%",
-                          minWidth: 0,
-                        }}
-                      >
+                      <div className="ych-preset-top">
+                        <span
+                          className="ych-app-icon"
+                          style={{
+                            background: preset.iconBg,
+                            color: preset.iconColor,
+                            width: 30,
+                            height: 30,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            flexShrink: 0,
+                            borderRadius: 9,
+                            display: "inline-grid",
+                            placeItems: "center",
+                          }}
+                        >
+                          {preset.iconText}
+                        </span>
+                        <span className="ych-preset-name">{localized.name}</span>
+                      </div>
+                      <div className="ych-preset-meta">
+                        <span
+                          className={`ych-status-chip${linked?.connected ? " is-connected" : ""}`}
+                        >
+                          {linked?.connected
+                            ? isAr
+                              ? `متصل · ${toolCount}`
+                              : isFr
+                                ? `Connecté · ${toolCount}`
+                                : `Connected · ${toolCount}`
+                            : ui.connectAction}
+                        </span>
+                        {roleToShow && (
+                          <span className="ych-role-chip">
+                            {getAgentMcpRoleLabel(roleToShow, locale)}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section
+              aria-label={
+                isAr
+                  ? "الأدوات والوسائط (Remote MCP)"
+                  : isFr
+                    ? "Outils & Médias (Remote MCP)"
+                    : "Tools & Media (Remote MCP)"
+              }
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                marginBottom: 4,
+                width: "100%",
+                minWidth: 0,
+              }}
+              data-testid="mcp-quick-presets-strip"
+            >
+              <div className="ych-section-header">
+                <strong className="ych-section-title">
+                  {isAr
+                    ? "الأدوات والوسائط (Remote MCP)"
+                    : isFr
+                      ? "Outils & Médias (Remote MCP)"
+                      : "Tools & Media (Remote MCP)"}
+                </strong>
+              </div>
+              <div className="ych-preset-grid">
+                {toolMediaPresets.map((preset) => {
+                  const localized = getLocalizedPresetCopy(preset, locale);
+                  const linked = state.servers.find(
+                    (s) => s.presetId === preset.id || s.catalogId === preset.catalogId,
+                  );
+                  const toolCount = linked
+                    ? Math.max(0, linked.tools.length - linked.disabledTools.length)
+                    : 0;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => openDetailForPreset(preset)}
+                      data-testid={`mcp-preset-${preset.id}`}
+                      className={`ych-preset-card${preset.featured ? " is-featured" : ""}${linked?.connected ? " is-connected" : ""}`}
+                    >
+                      <div className="ych-preset-top">
                         <span
                           className="ych-app-icon"
                           style={{
@@ -667,63 +790,35 @@ export function ConnectorsHubContent({
                             width: 30,
                             height: 30,
                             fontSize: 11,
+                            fontWeight: 700,
                             flexShrink: 0,
+                            borderRadius: 9,
+                            display: "inline-grid",
+                            placeItems: "center",
                           }}
                         >
                           {preset.iconText}
                         </span>
-                        <span
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: 650,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            flex: 1,
-                            minWidth: 0,
-                          }}
-                        >
-                          {localized.name}
-                        </span>
+                        <span className="ych-preset-name">{localized.name}</span>
                       </div>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          width: "100%",
-                          gap: 6,
-                        }}
-                      >
+                      <div className="ych-preset-meta">
                         <span
-                          style={{
-                            fontSize: 10.5,
-                            padding: "2px 7px",
-                            borderRadius: 999,
-                            border: preset.experimental
-                              ? "1px solid rgba(234, 179, 46, 0.4)"
-                              : "1px solid rgba(255, 255, 255, 0.14)",
-                            color: preset.experimental ? "#fde68a" : "#d4d4d8",
-                            background: preset.experimental
-                              ? "rgba(234, 179, 46, 0.1)"
-                              : "rgba(255, 255, 255, 0.04)",
-                            whiteSpace: "nowrap",
-                          }}
+                          className={`ych-status-chip${
+                            preset.experimental
+                              ? " is-experimental"
+                              : linked?.connected
+                                ? " is-connected"
+                                : ""
+                          }`}
                         >
-                          {localized.badge}
+                          {linked?.connected
+                            ? isAr
+                              ? `متصل · ${toolCount}`
+                              : isFr
+                                ? `Connecté · ${toolCount}`
+                                : `Connected · ${toolCount}`
+                            : localized.badge}
                         </span>
-                        {linked?.connected && (
-                          <span
-                            style={{
-                              fontSize: 11,
-                              color: "#86efac",
-                              fontWeight: 600,
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {Math.max(0, linked.tools.length - linked.disabledTools.length)}
-                          </span>
-                        )}
                       </div>
                     </button>
                   );
@@ -924,400 +1019,540 @@ export function ConnectorsHubContent({
           </>
         )}
 
-        {(view.kind === "detail" || view.kind === "custom") && (
-          <>
-            {view.kind === "detail" && view.preset && (
-              <div
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 12,
-                  border: view.preset.experimental
-                    ? "1px solid rgba(234, 179, 46, 0.35)"
-                    : "1px solid rgba(255, 255, 255, 0.12)",
-                  background: view.preset.experimental
-                    ? "rgba(234, 179, 46, 0.08)"
-                    : "#1B1B1A",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 4,
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                }}
-                data-testid="mcp-preset-banner"
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <strong style={{ fontSize: 13 }}>
-                    {getLocalizedPresetCopy(view.preset, locale).name}
-                  </strong>
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      padding: "2px 8px",
-                      borderRadius: 999,
-                      border: view.preset.experimental
-                        ? "1px solid rgba(234, 179, 46, 0.45)"
-                        : "1px solid rgba(255, 255, 255, 0.16)",
-                      color: view.preset.experimental ? "#fde68a" : "#d4d4d8",
-                    }}
-                  >
-                    {getLocalizedPresetCopy(view.preset, locale).badge}
-                  </span>
-                </div>
-                <span style={{ color: "#d4d4d8" }}>
-                  {getLocalizedPresetCopy(view.preset, locale).note ??
-                    getLocalizedPresetCopy(view.preset, locale).description}
-                </span>
-              </div>
-            )}
+      </div>
 
-            <div className="ych-note">
-              <ShieldCheck size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
-              {ui.privacyNote}
-            </div>
-
-            <div className="ych-form-card">
-              <div className="ych-field">
-                <label htmlFor="mcp-name">{ui.nameLbl}</label>
-                <input
-                  id="mcp-name"
-                  className="ych-input"
-                  dir="auto"
-                  placeholder={ui.namePh}
-                  value={formName}
-                  onChange={(e) => setFormName(e.currentTarget.value)}
-                />
-              </div>
-
-              <div className="ych-field">
-                <label htmlFor="mcp-url">{ui.mcpUrlLbl}</label>
-                <input
-                  id="mcp-url"
-                  className="ych-input"
-                  type="url"
-                  dir="ltr"
-                  placeholder={
-                    view.kind === "detail" && view.preset
-                      ? view.preset.placeholderUrl
-                      : ui.mcpUrlPh
-                  }
-                  value={formUrl}
-                  onChange={(e) => setFormUrl(e.currentTarget.value)}
-                  data-testid="input-mcp-url"
-                />
-              </div>
-
-              <div className="ych-field">
-                <label htmlFor="mcp-transport">
-                  {isAr ? "بروتوكول النقل (Transport)" : isFr ? "Transport" : "Transport"}
-                </label>
-                <select
-                  id="mcp-transport"
-                  className="ych-input"
-                  dir="ltr"
-                  style={{ minHeight: 40 }}
-                  value={formTransport}
-                  onChange={(e) => setFormTransport(e.currentTarget.value as McpTransportHint)}
-                  data-testid="select-mcp-transport"
-                >
-                  <option value="auto">Auto (Streamable HTTP → SSE)</option>
-                  <option value="streamable-http">Streamable HTTP</option>
-                  <option value="sse">SSE</option>
-                </select>
-              </div>
-
-              <div className="ych-field">
-                <label htmlFor="mcp-token">{ui.tokenLbl}</label>
-                <input
-                  id="mcp-token"
-                  className="ych-input"
-                  type="password"
-                  dir="ltr"
-                  placeholder={
-                    activeServer?.hasVaultSecret
-                      ? isAr
-                        ? `محفوظ مشفّراً في الخزنة (${activeServer.secretMaskedValue ?? "•••"})`
-                        : `Saved encrypted in Vault (${activeServer.secretMaskedValue ?? "•••"})`
-                      : view.kind === "detail" && view.preset
-                        ? getLocalizedPresetCopy(view.preset, locale).authHint
-                        : view.kind === "detail" && view.catalogItem
-                          ? isAr
-                            ? view.catalogItem.tokenHintAr
-                            : view.catalogItem.tokenHintEn
-                          : ui.tokenPh
-                  }
-                  value={formToken}
-                  onChange={(e) => setFormToken(e.currentTarget.value)}
-                  data-testid="input-mcp-token"
-                />
-              </div>
-
-              <div className="ych-row">
-                <div className="ych-field" style={{ flex: 1, minWidth: 130 }}>
-                  <label htmlFor="mcp-hname">{ui.headerNameLbl}</label>
-                  <input
-                    id="mcp-hname"
-                    className="ych-input"
-                    dir="ltr"
-                    placeholder={
-                      view.kind === "detail" && view.preset?.headerPlaceholder
-                        ? view.preset.headerPlaceholder
-                        : "X-API-Key"
-                    }
-                    value={formHeaderName}
-                    onChange={(e) => setFormHeaderName(e.currentTarget.value)}
-                  />
-                </div>
-                <div className="ych-field" style={{ flex: 1, minWidth: 130 }}>
-                  <label htmlFor="mcp-hval">{ui.headerValLbl}</label>
-                  <input
-                    id="mcp-hval"
-                    className="ych-input"
-                    type="password"
-                    dir="ltr"
-                    placeholder="..."
-                    value={formHeaderVal}
-                    onChange={(e) => setFormHeaderVal(e.currentTarget.value)}
-                  />
-                </div>
-              </div>
-
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  padding: "6px 2px",
-                  minHeight: 40,
-                }}
-              >
-                <span style={{ fontSize: 12.5, color: "#d4d4d8" }}>
-                  {isAr
-                    ? "السؤال قبل تشغيل أدوات التوليد"
-                    : isFr
-                      ? "Demander avant d'exécuter les outils de génération"
-                      : "Ask before running generation tools"}
-                </span>
+      {isSetupSheetOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="ych-setup-backdrop"
+            dir={isRtl ? "rtl" : "ltr"}
+            role="dialog"
+            aria-modal="true"
+            aria-label={headerTitle}
+            data-testid="mcp-setup-sheet"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closeSetupSheet();
+            }}
+          >
+            <div className="ych-setup-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="ych-setup-header">
+                <h3>{headerTitle}</h3>
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={formAskBeforeRun}
-                  className={`ych-switch${formAskBeforeRun ? " is-on" : ""}`}
-                  onClick={() => {
-                    const next = !formAskBeforeRun;
-                    setFormAskBeforeRun(next);
-                    if (activeServer) {
-                      toggleServerAutoApprove(activeServer.id);
-                    }
-                  }}
-                  data-testid="switch-mcp-ask-before-run"
+                  className="ych-btn"
+                  style={{ minHeight: 40, minWidth: 40, padding: 0 }}
+                  onClick={closeSetupSheet}
+                  aria-label={isAr ? "إغلاق" : isFr ? "Fermer" : "Close"}
+                  data-testid="button-mcp-setup-close"
                 >
-                  <span className="ych-switch-knob" />
+                  <X size={18} />
                 </button>
               </div>
 
-              <div className="ych-row">
-                <button
-                  type="button"
-                  className="ych-btn is-primary"
-                  style={{ flex: 1 }}
-                  disabled={busy || !formUrl.trim()}
-                  onClick={() => void handleConnectDiscover()}
-                  data-testid="button-mcp-connect"
-                >
-                  {busy ? (
-                    <LoaderCircle className="loading-spinner" size={15} />
-                  ) : activeServer?.connected ? (
-                    <RefreshCw size={15} />
-                  ) : (
-                    <Plus size={15} />
-                  )}
-                  <span>
-                    {busy
-                      ? ui.connecting
-                      : activeServer?.connected
-                        ? ui.refreshTools
-                        : ui.connectDiscover}
-                  </span>
-                </button>
-
-                {view.kind === "detail" && view.catalogItem?.docsUrl && (
-                  <a
-                    className="ych-btn"
-                    href={view.catalogItem.docsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <span>{ui.getToken}</span>
-                    <ExternalLink size={13} />
-                  </a>
-                )}
-              </div>
-            </div>
-
-            {activeServer && (
-              <>
-                <div className="ych-toggle-card">
-                  <div className="ych-toggle-copy">
-                    <strong>{ui.enabledLbl}</strong>
-                    {activeServer.serverName && (
-                      <p dir="ltr">
-                        {activeServer.serverName} · MCP {activeServer.protocolVersion || "2025"}
-                      </p>
-                    )}
+              <div className="ych-setup-body">
+                {error && (
+                  <div className="ych-setup-alert" role="alert">
+                    <AlertCircle size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
+                    {error}
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={activeServer.enabled}
-                    className={`ych-switch${activeServer.enabled ? " is-on" : ""}`}
-                    onClick={() => toggleServerEnabled(activeServer.id)}
+                )}
+                {notice && (
+                  <div className="ych-setup-ok" role="status">
+                    <CheckCircle2 size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
+                    {notice}
+                  </div>
+                )}
+
+                {view.kind === "detail" && view.preset && (
+                  <div
+                    className={`ych-setup-banner${view.preset.experimental ? " is-experimental" : ""}`}
+                    data-testid="mcp-preset-banner"
                   >
-                    <span className="ych-switch-knob" />
-                  </button>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <strong style={{ fontSize: 13.5 }}>
+                        {getLocalizedPresetCopy(view.preset, locale).name}
+                      </strong>
+                      <span
+                        className={`ych-status-chip${view.preset.experimental ? " is-experimental" : ""}`}
+                      >
+                        {getLocalizedPresetCopy(view.preset, locale).badge}
+                      </span>
+                    </div>
+                    <span style={{ color: "var(--app-secondary, #a1a1aa)" }}>
+                      {getLocalizedPresetCopy(view.preset, locale).note ??
+                        getLocalizedPresetCopy(view.preset, locale).description}
+                    </span>
+                  </div>
+                )}
+
+                <div className="ych-setup-note">
+                  <ShieldCheck size={14} style={{ verticalAlign: "middle", marginInlineEnd: 6 }} />
+                  {ui.privacyNote}
                 </div>
 
-                {activeServer.tools.length > 0 && (() => {
-                  const caps = categorizeGoogleFlowTools(activeServer.tools);
-                  const chipLabels: Array<{ key: keyof typeof caps.counts; label: string }> = [
-                    { key: "video", label: isAr ? "فيديو" : isFr ? "Vidéo" : "Video" },
-                    { key: "image", label: isAr ? "صور" : isFr ? "Image" : "Image" },
-                    { key: "scene", label: isAr ? "مشاهد" : isFr ? "Scène" : "Scene" },
-                    { key: "character", label: isAr ? "شخصيات" : isFr ? "Personnage" : "Character" },
-                    { key: "other", label: isAr ? "أخرى" : isFr ? "Autre" : "Other" },
-                  ];
+                {(() => {
+                  const isAgentSetup =
+                    (view.kind === "detail" && view.preset?.category === "ai_agent") ||
+                    isAiAgentMcpServer(activeServer) ||
+                    Boolean(formAgentRole);
                   return (
-                    <div
-                      style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
-                      data-testid="mcp-capability-chips"
-                    >
-                      {chipLabels
-                        .filter((c) => caps.counts[c.key] > 0)
-                        .map((c) => (
-                          <span
-                            key={c.key}
-                            style={{
-                              fontSize: 11.5,
-                              padding: "4px 9px",
-                              borderRadius: 999,
-                              border: "1px solid rgba(255, 255, 255, 0.14)",
-                              background: "#1B1B1A",
-                              color: "#e4e4e7",
-                            }}
-                          >
-                            {c.label}: {caps.counts[c.key]}
+                    <div className="ych-setup-form">
+                      <div className="ych-setup-field">
+                        <label htmlFor="mcp-name">{ui.nameLbl}</label>
+                        <input
+                          id="mcp-name"
+                          className="ych-input"
+                          dir="auto"
+                          placeholder={ui.namePh}
+                          value={formName}
+                          onChange={(e) => setFormName(e.currentTarget.value)}
+                        />
+                      </div>
+
+                      <div className="ych-setup-field">
+                        <label htmlFor="mcp-url">{ui.mcpUrlLbl}</label>
+                        <input
+                          id="mcp-url"
+                          className="ych-input"
+                          type="url"
+                          dir="ltr"
+                          placeholder={
+                            view.kind === "detail" && view.preset
+                              ? view.preset.placeholderUrl
+                              : ui.mcpUrlPh
+                          }
+                          value={formUrl}
+                          onChange={(e) => setFormUrl(e.currentTarget.value)}
+                          data-testid="input-mcp-url"
+                        />
+                      </div>
+
+                      <div className="ych-setup-field">
+                        <label htmlFor="mcp-transport">
+                          {isAr ? "بروتوكول النقل (Transport)" : isFr ? "Transport" : "Transport"}
+                        </label>
+                        <select
+                          id="mcp-transport"
+                          className="ych-input"
+                          dir="ltr"
+                          value={formTransport}
+                          onChange={(e) => setFormTransport(e.currentTarget.value as McpTransportHint)}
+                          data-testid="select-mcp-transport"
+                        >
+                          <option value="auto">Auto (Streamable HTTP → SSE)</option>
+                          <option value="streamable-http">Streamable HTTP</option>
+                          <option value="sse">SSE</option>
+                        </select>
+                      </div>
+
+                      <div className="ych-setup-field">
+                        <label htmlFor="mcp-token">{ui.tokenLbl}</label>
+                        <input
+                          id="mcp-token"
+                          className="ych-input"
+                          type="password"
+                          dir="ltr"
+                          placeholder={
+                            activeServer?.hasVaultSecret
+                              ? isAr
+                                ? `محفوظ مشفّراً في الخزنة (${activeServer.secretMaskedValue ?? "•••"})`
+                                : `Saved encrypted in Vault (${activeServer.secretMaskedValue ?? "•••"})`
+                              : view.kind === "detail" && view.preset
+                                ? getLocalizedPresetCopy(view.preset, locale).authHint
+                                : view.kind === "detail" && view.catalogItem
+                                  ? isAr
+                                    ? view.catalogItem.tokenHintAr
+                                    : view.catalogItem.tokenHintEn
+                                  : ui.tokenPh
+                          }
+                          value={formToken}
+                          onChange={(e) => setFormToken(e.currentTarget.value)}
+                          data-testid="input-mcp-token"
+                        />
+                      </div>
+
+                      <div className="ych-row">
+                        <div className="ych-setup-field" style={{ flex: 1, minWidth: 130 }}>
+                          <label htmlFor="mcp-hname">{ui.headerNameLbl}</label>
+                          <input
+                            id="mcp-hname"
+                            className="ych-input"
+                            dir="ltr"
+                            placeholder={
+                              view.kind === "detail" && view.preset?.headerPlaceholder
+                                ? view.preset.headerPlaceholder
+                                : "X-API-Key"
+                            }
+                            value={formHeaderName}
+                            onChange={(e) => setFormHeaderName(e.currentTarget.value)}
+                          />
+                        </div>
+                        <div className="ych-setup-field" style={{ flex: 1, minWidth: 130 }}>
+                          <label htmlFor="mcp-hval">{ui.headerValLbl}</label>
+                          <input
+                            id="mcp-hval"
+                            className="ych-input"
+                            type="password"
+                            dir="ltr"
+                            placeholder="..."
+                            value={formHeaderVal}
+                            onChange={(e) => setFormHeaderVal(e.currentTarget.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="ych-setup-field">
+                        <label>
+                          {isAr
+                            ? "دور الوكيل (لتقسيم المهام بين الوكلاء)"
+                            : isFr
+                              ? "Rôle de l'agent (délégation de tâches)"
+                              : "Agent Role (for task splitting)"}
+                        </label>
+                        <div className="ych-role-grid" data-testid="mcp-agent-role-selector">
+                          {AGENT_MCP_ROLES.map((role) => {
+                            const selected = formAgentRole === role.id;
+                            const label = isAr
+                              ? role.labelAr
+                              : isFr
+                                ? role.labelFr
+                                : role.labelEn;
+                            return (
+                              <button
+                                key={role.id}
+                                type="button"
+                                className={`ych-role-btn${selected ? " is-active" : ""}`}
+                                onClick={() => setFormAgentRole(selected && !isAgentSetup ? undefined : role.id)}
+                                data-testid={`mcp-role-${role.id}`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <input
+                          id="mcp-role-note"
+                          className="ych-input"
+                          dir="auto"
+                          maxLength={120}
+                          placeholder={
+                            isAr
+                              ? "تخصّص اختياري من سطر واحد (مثلاً: مراجعة كود React وTypeScript)"
+                              : isFr
+                                ? "Spécialité optionnelle (ex. relecture TypeScript et UX)"
+                                : "Optional 1-line specialty (e.g. TypeScript & UX review)"
+                          }
+                          value={formCustomRoleNote}
+                          onChange={(e) => setFormCustomRoleNote(e.currentTarget.value)}
+                          data-testid="input-mcp-role-note"
+                        />
+                      </div>
+
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          padding: "6px 2px",
+                          minHeight: 40,
+                        }}
+                      >
+                        <span style={{ fontSize: 12.5, color: "var(--app-text, #f2f2f4)" }}>
+                          {isAgentSetup
+                            ? isAr
+                              ? "السؤال قبل استدعاء هذا الوكيل"
+                              : isFr
+                                ? "Demander avant d'appeler cet agent"
+                                : "Ask before calling this agent"
+                            : isAr
+                              ? "السؤال قبل تشغيل أدوات التوليد"
+                              : isFr
+                                ? "Demander avant d'exécuter les outils de génération"
+                                : "Ask before running generation tools"}
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={formAskBeforeRun}
+                          className={`ych-switch${formAskBeforeRun ? " is-on" : ""}`}
+                          onClick={() => {
+                            const next = !formAskBeforeRun;
+                            setFormAskBeforeRun(next);
+                            if (activeServer) {
+                              toggleServerAutoApprove(activeServer.id);
+                            }
+                          }}
+                          data-testid="switch-mcp-ask-before-run"
+                        >
+                          <span className="ych-switch-knob" />
+                        </button>
+                      </div>
+
+                      <div className="ych-row">
+                        <button
+                          type="button"
+                          className="ych-btn is-primary"
+                          style={{ flex: 1, minHeight: 44 }}
+                          disabled={busy || !formUrl.trim()}
+                          onClick={() => void handleConnectDiscover()}
+                          data-testid="button-mcp-connect"
+                        >
+                          {busy ? (
+                            <LoaderCircle className="loading-spinner" size={15} />
+                          ) : activeServer?.connected ? (
+                            <RefreshCw size={15} />
+                          ) : (
+                            <Plus size={15} />
+                          )}
+                          <span>
+                            {busy
+                              ? ui.connecting
+                              : activeServer?.connected
+                                ? ui.refreshTools
+                                : isAr
+                                  ? "اختبار واكتشاف الأدوات"
+                                  : isFr
+                                    ? "Tester & découvrir"
+                                    : "Test & Discover Tools"}
                           </span>
-                        ))}
+                        </button>
+
+                        {view.kind === "detail" && view.catalogItem?.docsUrl && (
+                          <a
+                            className="ych-btn"
+                            style={{ minHeight: 44 }}
+                            href={view.catalogItem.docsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <span>{ui.getToken}</span>
+                            <ExternalLink size={13} />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   );
                 })()}
 
-                {activeServer.tools.length > 0 && (
-                  <div className="ych-group">
-                    <div
-                      className="ych-row-item"
-                      style={{ cursor: "default", paddingBlock: 10 }}
-                    >
-                      <strong style={{ fontSize: 13, color: "#d4d4d8" }}>
-                        {ui.toolsTitle(activeServer.tools.length)}
-                      </strong>
+                {activeServer && (
+                  <>
+                    <div className="ych-setup-form">
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <strong style={{ fontSize: 13 }}>{ui.enabledLbl}</strong>
+                          {activeServer.serverName && (
+                            <p
+                              dir="ltr"
+                              style={{
+                                margin: "2px 0 0",
+                                fontSize: 11.5,
+                                color: "var(--app-secondary, #a1a1aa)",
+                              }}
+                            >
+                              {activeServer.serverName} · MCP {activeServer.protocolVersion || "2025"}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={activeServer.enabled}
+                          className={`ych-switch${activeServer.enabled ? " is-on" : ""}`}
+                          onClick={() => toggleServerEnabled(activeServer.id)}
+                        >
+                          <span className="ych-switch-knob" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="ych-btn"
+                        style={{ minHeight: 42 }}
+                        onClick={() => {
+                          upsertServer({
+                            ...activeServer,
+                            name: formName.trim() || activeServer.name,
+                            agentRole: formAgentRole,
+                            customRoleNote: formCustomRoleNote.trim().slice(0, 120) || undefined,
+                            transportMode: formTransport,
+                            autoApproveTools: !formAskBeforeRun,
+                            enabled: true,
+                          });
+                          setNotice(
+                            isAr
+                              ? "تم حفظ الإعدادات وتفعيل الوكيل."
+                              : isFr
+                                ? "Configuration enregistrée et activée."
+                                : "Saved & enabled.",
+                          );
+                        }}
+                        data-testid="button-mcp-save-enable"
+                      >
+                        <CheckCircle2 size={14} />
+                        <span>
+                          {isAr ? "حفظ وتفعيل" : isFr ? "Enregistrer et activer" : "Save & Enable"}
+                        </span>
+                      </button>
                     </div>
-                    {activeServer.tools.map((tool) => {
-                      const isOn = !activeServer.disabledTools.includes(tool.name);
+
+                    {activeServer.tools.length > 0 && (() => {
+                      const caps = categorizeGoogleFlowTools(activeServer.tools);
+                      const chipLabels: Array<{ key: keyof typeof caps.counts; label: string }> = [
+                        { key: "video", label: isAr ? "فيديو" : isFr ? "Vidéo" : "Video" },
+                        { key: "image", label: isAr ? "صور" : isFr ? "Image" : "Image" },
+                        { key: "scene", label: isAr ? "مشاهد" : isFr ? "Scène" : "Scene" },
+                        { key: "character", label: isAr ? "شخصيات" : isFr ? "Personnage" : "Character" },
+                        { key: "other", label: isAr ? "أخرى" : isFr ? "Autre" : "Other" },
+                      ];
                       return (
                         <div
-                          key={tool.name}
-                          className="ych-row-item"
-                          style={{ cursor: "default" }}
+                          style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
+                          data-testid="mcp-capability-chips"
                         >
-                          <div className="ych-row-main">
-                            <span className="ych-row-title" dir="ltr">
-                              {tool.name}
-                            </span>
-                            {tool.description && (
-                              <span className="ych-row-desc" dir="auto">
-                                {tool.description}
+                          {chipLabels
+                            .filter((c) => caps.counts[c.key] > 0)
+                            .map((c) => (
+                              <span key={c.key} className="ych-setup-tool-chip">
+                                {c.label}: {caps.counts[c.key]}
                               </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            className="ych-btn"
-                            style={{ minHeight: 40, padding: "0 11px", fontSize: 12 }}
-                            disabled={testingTool !== null}
-                            onClick={() => void handleTestTool(activeServer, tool.name)}
-                          >
-                            {testingTool === tool.name ? (
-                              <LoaderCircle className="loading-spinner" size={12} />
-                            ) : (
-                              <Play size={11} />
-                            )}
-                            <span>{ui.testTool}</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={isOn}
-                            className={`ych-switch${isOn ? " is-on" : ""}`}
-                            onClick={() => toggleToolEnabled(activeServer.id, tool.name)}
-                          >
-                            <span className="ych-switch-knob" />
-                          </button>
+                            ))}
                         </div>
                       );
-                    })}
-                  </div>
-                )}
+                    })()}
 
-                {testMediaOutput && hasRichMcpMedia(testMediaOutput) && (
-                  <div
-                    style={{
-                      borderRadius: 12,
-                      border: "1px solid rgba(255, 255, 255, 0.1)",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <McpMediaPreview output={testMediaOutput} locale={locale} />
-                  </div>
-                )}
+                    {activeServer.tools.length > 0 && (
+                      <div className="ych-setup-form">
+                        <strong style={{ fontSize: 13, color: "var(--app-text, #f2f2f4)" }}>
+                          {ui.toolsTitle(activeServer.tools.length)}
+                        </strong>
+                        {activeServer.tools.map((tool) => {
+                          const isOn = !activeServer.disabledTools.includes(tool.name);
+                          return (
+                            <div
+                              key={tool.name}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                                paddingBlock: 6,
+                                borderTop: "1px solid var(--app-separator, rgba(255,255,255,0.08))",
+                              }}
+                            >
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div
+                                  dir="ltr"
+                                  style={{
+                                    fontSize: 12.5,
+                                    fontWeight: 600,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {tool.name}
+                                </div>
+                                {tool.description && (
+                                  <div
+                                    dir="auto"
+                                    style={{
+                                      fontSize: 11.5,
+                                      color: "var(--app-secondary, #a1a1aa)",
+                                    }}
+                                  >
+                                    {tool.description}
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                className="ych-btn"
+                                style={{ minHeight: 38, padding: "0 10px", fontSize: 12 }}
+                                disabled={testingTool !== null}
+                                onClick={() => void handleTestTool(activeServer, tool.name)}
+                              >
+                                {testingTool === tool.name ? (
+                                  <LoaderCircle className="loading-spinner" size={12} />
+                                ) : (
+                                  <Play size={11} />
+                                )}
+                                <span>{ui.testTool}</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isOn}
+                                className={`ych-switch${isOn ? " is-on" : ""}`}
+                                onClick={() => toggleToolEnabled(activeServer.id, tool.name)}
+                              >
+                                <span className="ych-switch-knob" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
-                {testOutput && (
-                  <pre
-                    style={{
-                      margin: 0,
-                      padding: 12,
-                      borderRadius: 12,
-                      background: "#0b0c10",
-                      color: "#a7f3d0",
-                      fontSize: 11.5,
-                      overflow: "auto",
-                      maxHeight: 200,
-                      whiteSpace: "pre-wrap",
-                    }}
-                    dir="ltr"
-                  >
-                    {testOutput}
-                  </pre>
-                )}
+                    {testMediaOutput && hasRichMcpMedia(testMediaOutput) && (
+                      <div
+                        style={{
+                          borderRadius: 12,
+                          border: "1px solid var(--app-separator, rgba(255, 255, 255, 0.1))",
+                          overflow: "hidden",
+                        }}
+                      >
+                        <McpMediaPreview output={testMediaOutput} locale={locale} />
+                      </div>
+                    )}
 
-                <button
-                  type="button"
-                  className="ych-btn is-danger"
-                  style={{ minHeight: 42 }}
-                  onClick={() => {
-                    void deleteMcpServerSecretsFromVault(activeServer.id);
-                    removeServer(activeServer.id);
-                    setView({ kind: "home" });
-                  }}
-                >
-                  <Trash2 size={14} />
-                  <span>{ui.disconnect}</span>
-                </button>
-              </>
-            )}
-          </>
+                    {testOutput && (
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: 12,
+                          borderRadius: 12,
+                          background: "#0b0c10",
+                          color: "#a7f3d0",
+                          fontSize: 11.5,
+                          overflow: "auto",
+                          maxHeight: 200,
+                          whiteSpace: "pre-wrap",
+                        }}
+                        dir="ltr"
+                      >
+                        {testOutput}
+                      </pre>
+                    )}
+
+                    <button
+                      type="button"
+                      className="ych-btn is-danger"
+                      style={{ minHeight: 44 }}
+                      onClick={() => {
+                        void deleteMcpServerSecretsFromVault(activeServer.id);
+                        removeServer(activeServer.id);
+                        closeSetupSheet();
+                      }}
+                      data-testid="button-mcp-disconnect"
+                    >
+                      <Trash2 size={14} />
+                      <span>{ui.disconnect}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body,
         )}
-      </div>
     </div>
   );
 }
