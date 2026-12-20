@@ -1,5 +1,35 @@
-import { extractDomain, sanitizeExternalUrl, ysearchHttpRequest } from "./httpClient";
-import { readWebPage, type YSearchPageContent } from "./pageReader";
+/**
+ * YSearch Deep Research Engine v2 Orchestrator.
+ *
+ * Connects:
+ *   1. `queryPlanner.ts`     — deterministic <5ms query fan-out & entity extraction
+ *   2. `sourceDiscovery.ts`  — parallel multi-engine discovery + authority ranking
+ *   3. `deepReader.ts`       — parallel top 5–6 deep reads + Arabic/English BM25 ranker
+ *   4. Round-2 gap-check     — automatic rescue search for under-covered entities (8s cap)
+ */
+
+import {
+  deepReadPages,
+  selectDeepReadTargets,
+  type DeepReadPageResult,
+} from "./deepReader";
+import { ysearchHttpRequest } from "./httpClient";
+import type { YSearchPageContent } from "./pageReader";
+import {
+  buildRescueQueries,
+  planQueriesWithOptionalLlm,
+  type QueryLanguage,
+} from "./queryPlanner";
+import {
+  detectMissingEntities,
+  discoverSources,
+  normalizeCanonicalUrl,
+  rankAndDiversifyCandidates,
+  type ByokPostHandler,
+  type DiscoveryCandidate,
+  type DiscoveryDiagnostic,
+  type DiscoverySourceId,
+} from "./sourceDiscovery";
 import {
   getActiveYSearchByokKeys,
   loadYSearchPreferences,
@@ -7,7 +37,7 @@ import {
   type YSearchFreeSourceId,
 } from "./ysearchConfig";
 
-export type YSearchSourceId = YSearchFreeSourceId | YSearchByokSourceId;
+export type YSearchSourceId = DiscoverySourceId | YSearchFreeSourceId | YSearchByokSourceId;
 export type YSearchMode = "auto" | "web" | "deep" | "academic" | "code";
 
 export type YSearchResult = {
@@ -20,13 +50,7 @@ export type YSearchResult = {
   score?: number;
 };
 
-export type YSearchSourceDiagnostic = {
-  source: YSearchSourceId;
-  ok: boolean;
-  count: number;
-  latencyMs: number;
-  error?: string;
-};
+export type YSearchSourceDiagnostic = DiscoveryDiagnostic;
 
 export type YSearchResponse = {
   query: string;
@@ -35,6 +59,10 @@ export type YSearchResponse = {
   pages: YSearchPageContent[];
   diagnostics: YSearchSourceDiagnostic[];
   totalLatencyMs: number;
+  language?: QueryLanguage;
+  entities?: string[];
+  plannedQueries?: string[];
+  round2Triggered?: boolean;
 };
 
 export type RunMultiSourceSearchOptions = {
@@ -43,554 +71,81 @@ export type RunMultiSourceSearchOptions = {
   enabledFreeSources?: ReadonlyArray<YSearchFreeSourceId>;
   signal?: AbortSignal;
   onStatus?: (message: string) => void;
+  llmPlanner?: (query: string, entities: string[]) => Promise<string[]>;
 };
 
-const ARABIC_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
-const ACADEMIC_QUERY_RE =
-  /\b(paper|study|research|arxiv|journal|theorem|dataset|benchmark|llm|transformer|diffusion|survey|citation|clinical|pubmed|doi|بحث|دراسة|ورقة علمية|خوارزمية)\b/i;
-const CODE_QUERY_RE =
-  /\b(github|repo|repository|library|sdk|npm|pip|cargo|api|framework|typescript|javascript|python|rust|react|capacitor|android|kotlin|error|exception|bug|code|كود|برمجة|مكتبة|مستودع)\b/i;
-
-function decodeDuckDuckGoUrl(rawHref: string): string | null {
-  const trimmed = rawHref.trim();
-  if (!trimmed) return null;
-  try {
-    const absolute = trimmed.startsWith("//")
-      ? `https:${trimmed}`
-      : trimmed.startsWith("/")
-        ? `https://html.duckduckgo.com${trimmed}`
-        : trimmed;
-    const parsed = new URL(absolute);
-    const uddg = parsed.searchParams.get("uddg");
-    if (uddg) {
-      return sanitizeExternalUrl(decodeURIComponent(uddg));
-    }
-    if (parsed.hostname.includes("duckduckgo.com")) {
-      return null;
-    }
-    return sanitizeExternalUrl(parsed.toString());
-  } catch {
-    return null;
-  }
-}
+const ROUND_2_TIMEOUT_MS = 8_000;
 
 export function normalizeUrlForDedup(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    u.hash = "";
-    const trackingParams = [
-      "utm_source",
-      "utm_medium",
-      "utm_campaign",
-      "utm_term",
-      "utm_content",
-      "fbclid",
-      "gclid",
-      "ref",
-    ];
-    for (const p of trackingParams) {
-      u.searchParams.delete(p);
-    }
-    const host = u.hostname.replace(/^www\./i, "").toLowerCase();
-    const path = u.pathname.replace(/\/+$/, "") || "";
-    const search = u.searchParams.toString();
-    return `${host}${path}${search ? `?${search}` : ""}`;
-  } catch {
-    return rawUrl.trim().toLowerCase();
-  }
+  return normalizeCanonicalUrl(rawUrl);
 }
 
-function cleanSnippet(text: string, maxLen = 360): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (normalized.length <= maxLen) return normalized;
-  return `${normalized.slice(0, maxLen).trimEnd()}…`;
-}
-
-/* ==================== FREE BUILT-IN SOURCES ==================== */
-
-async function searchDuckDuckGo(
-  query: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+const byokPostAdapter: ByokPostHandler = async (url, headers, body, timeoutMs, signal) => {
   const res = await ysearchHttpRequest(url, {
-    method: "GET",
-    headers: {
-      Accept: "text/html,application/xhtml+xml",
-      "Accept-Language": ARABIC_SCRIPT_RE.test(query) ? "ar,en;q=0.8" : "en-US,en;q=0.9",
-    },
-    timeoutMs: 10_000,
-    signal,
-  });
-  if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`);
-
-  const doc = new DOMParser().parseFromString(res.text, "text/html");
-  const blocks = doc.querySelectorAll(".result, .results_links");
-  const out: YSearchResult[] = [];
-
-  blocks.forEach((block) => {
-    if (out.length >= maxResults) return;
-    const linkEl = block.querySelector("a.result__a, h2.result__title a");
-    if (!linkEl) return;
-    const rawHref = linkEl.getAttribute("href") ?? "";
-    const cleanUrl = decodeDuckDuckGoUrl(rawHref);
-    if (!cleanUrl) return;
-    const title = (linkEl.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (!title) return;
-    const snippetEl = block.querySelector(".result__snippet, .result__extras + .result__snippet");
-    const snippet = cleanSnippet(snippetEl?.textContent ?? "");
-
-    out.push({
-      title,
-      url: cleanUrl,
-      domain: extractDomain(cleanUrl),
-      snippet,
-      source: "duckduckgo",
-      score: 1.0 - out.length * 0.04,
-    });
-  });
-
-  return out;
-}
-
-async function searchWikipedia(
-  query: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const lang = ARABIC_SCRIPT_RE.test(query) ? "ar" : "en";
-  const baseHost = `https://${lang}.wikipedia.org`;
-  const limit = Math.max(1, Math.min(5, maxResults));
-  const openSearchUrl = `${baseHost}/w/api.php?action=opensearch&search=${encodeURIComponent(
-    query,
-  )}&limit=${limit}&namespace=0&format=json&origin=*`;
-
-  const res = await ysearchHttpRequest(openSearchUrl, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    timeoutMs: 9_000,
-    signal,
-  });
-  if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
-
-  const data = JSON.parse(res.text) as [string, string[], string[], string[]];
-  const titles = Array.isArray(data[1]) ? data[1] : [];
-  const descriptions = Array.isArray(data[2]) ? data[2] : [];
-  const urls = Array.isArray(data[3]) ? data[3] : [];
-
-  const results: YSearchResult[] = [];
-  for (let i = 0; i < titles.length && results.length < limit; i += 1) {
-    const title = String(titles[i] ?? "").trim();
-    const rawUrl = String(urls[i] ?? "").trim();
-    const safeUrl = sanitizeExternalUrl(rawUrl);
-    if (!title || !safeUrl) continue;
-    results.push({
-      title,
-      url: safeUrl,
-      domain: `${lang}.wikipedia.org`,
-      snippet: cleanSnippet(String(descriptions[i] ?? "")),
-      source: "wikipedia",
-      score: 0.92 - i * 0.05,
-    });
-  }
-
-  // Enrich the top hit with REST summary extract for richer context.
-  const topTitle = titles[0]?.trim();
-  if (topTitle && results[0] && results[0].snippet.length < 180) {
-    try {
-      const summaryUrl = `${baseHost}/api/rest_v1/page/summary/${encodeURIComponent(
-        topTitle.replace(/ /g, "_"),
-      )}`;
-      const sumRes = await ysearchHttpRequest(summaryUrl, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        timeoutMs: 6_000,
-        signal,
-      });
-      if (sumRes.ok) {
-        const sumJson = JSON.parse(sumRes.text) as { extract?: string };
-        if (typeof sumJson.extract === "string" && sumJson.extract.trim()) {
-          results[0].snippet = cleanSnippet(sumJson.extract, 420);
-        }
-      }
-    } catch {
-      // OpenSearch result is already valid.
-    }
-  }
-
-  return results;
-}
-
-async function searchGitHub(
-  query: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const limit = Math.max(1, Math.min(6, maxResults));
-  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(
-    query,
-  )}&sort=stars&order=desc&per_page=${limit}`;
-  const res = await ysearchHttpRequest(url, {
-    method: "GET",
-    headers: { Accept: "application/vnd.github+json" },
-    timeoutMs: 10_000,
-    signal,
-  });
-  if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`);
-
-  const json = JSON.parse(res.text) as {
-    items?: Array<{
-      full_name?: string;
-      html_url?: string;
-      description?: string | null;
-      stargazers_count?: number;
-      language?: string | null;
-      updated_at?: string;
-    }>;
-  };
-  const items = Array.isArray(json.items) ? json.items : [];
-  const out: YSearchResult[] = [];
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i]!;
-    const safeUrl = sanitizeExternalUrl(String(item.html_url ?? ""));
-    if (!safeUrl || !item.full_name) continue;
-    const metaParts: string[] = [];
-    if (item.language) metaParts.push(item.language);
-    if (typeof item.stargazers_count === "number") {
-      metaParts.push(`★ ${item.stargazers_count.toLocaleString()}`);
-    }
-    const desc = item.description ? String(item.description).trim() : "";
-    const snippet = cleanSnippet(
-      [metaParts.join(" · "), desc].filter(Boolean).join(" — "),
-    );
-    out.push({
-      title: item.full_name,
-      url: safeUrl,
-      domain: "github.com",
-      snippet,
-      source: "github",
-      publishedAt: item.updated_at,
-      score: 0.88 - i * 0.04,
-    });
-  }
-  return out;
-}
-
-async function searchArxiv(
-  query: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const limit = Math.max(1, Math.min(6, maxResults));
-  const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(
-    query,
-  )}&start=0&max_results=${limit}&sortBy=relevance&sortOrder=descending`;
-  const res = await ysearchHttpRequest(url, {
-    method: "GET",
-    headers: { Accept: "application/atom+xml,application/xml,text/xml" },
-    timeoutMs: 11_000,
-    signal,
-  });
-  if (!res.ok) throw new Error(`arXiv HTTP ${res.status}`);
-
-  const doc = new DOMParser().parseFromString(res.text, "application/xml");
-  const entries = doc.querySelectorAll("entry");
-  const out: YSearchResult[] = [];
-
-  entries.forEach((entry) => {
-    if (out.length >= limit) return;
-    const idRaw = entry.querySelector("id")?.textContent?.trim() ?? "";
-    const safeUrl = sanitizeExternalUrl(idRaw.replace(/^http:\/\//i, "https://"));
-    const title = (entry.querySelector("title")?.textContent ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!title || !safeUrl) return;
-    const summary = cleanSnippet(entry.querySelector("summary")?.textContent ?? "", 360);
-    const published = entry.querySelector("published")?.textContent?.trim();
-
-    out.push({
-      title,
-      url: safeUrl,
-      domain: "arxiv.org",
-      snippet: summary,
-      source: "arxiv",
-      publishedAt: published,
-      score: 0.86 - out.length * 0.04,
-    });
-  });
-
-  return out;
-}
-
-/* ==================== OPTIONAL BYOK PRO SOURCES ==================== */
-
-async function searchTavily(
-  query: string,
-  apiKey: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const res = await ysearchHttpRequest("https://api.tavily.com/search", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      api_key: apiKey,
-      query,
-      max_results: Math.max(1, Math.min(10, maxResults)),
-      search_depth: "basic",
-      include_answer: false,
-    }),
-    timeoutMs: 12_000,
+    headers,
+    body,
+    timeoutMs,
     signal,
   });
-  if (!res.ok) throw new Error(`Tavily HTTP ${res.status}`);
-  const json = JSON.parse(res.text) as {
-    results?: Array<{
-      title?: string;
-      url?: string;
-      content?: string;
-      score?: number;
-      published_date?: string;
-    }>;
+  return { ok: res.ok, status: res.status, text: res.text };
+};
+
+function toPageContent(p: DeepReadPageResult): YSearchPageContent {
+  return {
+    url: p.url,
+    domain: p.domain,
+    title: p.title,
+    byline: null,
+    excerpt: p.passages[0]?.text.slice(0, 260) ?? "",
+    markdown: p.evidenceText,
+    charCount: p.evidenceText.length,
+    fetchedAt: p.fetchedAt,
   };
-  return (json.results ?? [])
-    .map((r, i) => {
-      const safeUrl = sanitizeExternalUrl(String(r.url ?? ""));
-      if (!safeUrl || !r.title) return null;
-      return {
-        title: String(r.title).trim(),
-        url: safeUrl,
-        domain: extractDomain(safeUrl),
-        snippet: cleanSnippet(String(r.content ?? "")),
-        source: "tavily" as const,
-        publishedAt: r.published_date,
-        score: typeof r.score === "number" ? 1.2 + r.score * 0.3 : 1.3 - i * 0.03,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null) as YSearchResult[];
 }
 
-async function searchBrave(
-  query: string,
-  apiKey: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const count = Math.max(1, Math.min(10, maxResults));
-  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(
-    query,
-  )}&count=${count}`;
-  const res = await ysearchHttpRequest(url, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      "X-Subscription-Token": apiKey,
-    },
-    timeoutMs: 11_000,
-    signal,
-  });
-  if (!res.ok) throw new Error(`Brave HTTP ${res.status}`);
-  const json = JSON.parse(res.text) as {
-    web?: {
-      results?: Array<{
-        title?: string;
-        url?: string;
-        description?: string;
-        age?: string;
-      }>;
-    };
+function toYSearchResult(c: DiscoveryCandidate): YSearchResult {
+  return {
+    title: c.title,
+    url: c.url,
+    domain: c.domain,
+    snippet: c.snippet,
+    source: c.source,
+    ...(c.publishedAt ? { publishedAt: c.publishedAt } : {}),
+    ...(typeof c.score === "number" ? { score: c.score } : {}),
   };
-  return (json.web?.results ?? [])
-    .map((r, i) => {
-      const safeUrl = sanitizeExternalUrl(String(r.url ?? ""));
-      if (!safeUrl || !r.title) return null;
-      return {
-        title: String(r.title).trim(),
-        url: safeUrl,
-        domain: extractDomain(safeUrl),
-        snippet: cleanSnippet(String(r.description ?? "")),
-        source: "brave" as const,
-        publishedAt: r.age,
-        score: 1.25 - i * 0.03,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null) as YSearchResult[];
 }
 
-async function searchSerper(
-  query: string,
-  apiKey: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const res = await ysearchHttpRequest("https://google.serper.dev/search", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "X-API-KEY": apiKey,
-    },
-    body: JSON.stringify({
-      q: query,
-      num: Math.max(1, Math.min(10, maxResults)),
-    }),
-    timeoutMs: 11_000,
-    signal,
-  });
-  if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
-  const json = JSON.parse(res.text) as {
-    organic?: Array<{
-      title?: string;
-      link?: string;
-      snippet?: string;
-      date?: string;
-    }>;
-  };
-  return (json.organic ?? [])
-    .map((r, i) => {
-      const safeUrl = sanitizeExternalUrl(String(r.link ?? ""));
-      if (!safeUrl || !r.title) return null;
-      return {
-        title: String(r.title).trim(),
-        url: safeUrl,
-        domain: extractDomain(safeUrl),
-        snippet: cleanSnippet(String(r.snippet ?? "")),
-        source: "serper" as const,
-        publishedAt: r.date,
-        score: 1.28 - i * 0.03,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null) as YSearchResult[];
-}
-
-async function searchExa(
-  query: string,
-  apiKey: string,
-  maxResults: number,
-  signal?: AbortSignal,
-): Promise<YSearchResult[]> {
-  const res = await ysearchHttpRequest("https://api.exa.ai/search", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "x-api-key": apiKey,
-    },
-    body: JSON.stringify({
-      query,
-      numResults: Math.max(1, Math.min(10, maxResults)),
-      contents: { text: { maxCharacters: 400 } },
-    }),
-    timeoutMs: 12_000,
-    signal,
-  });
-  if (!res.ok) throw new Error(`Exa HTTP ${res.status}`);
-  const json = JSON.parse(res.text) as {
-    results?: Array<{
-      title?: string;
-      url?: string;
-      text?: string;
-      publishedDate?: string;
-      score?: number;
-    }>;
-  };
-  return (json.results ?? [])
-    .map((r, i) => {
-      const safeUrl = sanitizeExternalUrl(String(r.url ?? ""));
-      if (!safeUrl || !r.title) return null;
-      return {
-        title: String(r.title).trim(),
-        url: safeUrl,
-        domain: extractDomain(safeUrl),
-        snippet: cleanSnippet(String(r.text ?? "")),
-        source: "exa" as const,
-        publishedAt: r.publishedDate,
-        score: typeof r.score === "number" ? 1.22 + r.score * 0.2 : 1.24 - i * 0.03,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null) as YSearchResult[];
-}
-
-/* ==================== ORCHESTRATOR ==================== */
-
-function chooseFreeSources(
-  query: string,
-  mode: YSearchMode,
-  enabled: ReadonlySet<YSearchFreeSourceId>,
-): YSearchFreeSourceId[] {
-  const selected: YSearchFreeSourceId[] = [];
-  const pushIfEnabled = (id: YSearchFreeSourceId) => {
-    if (enabled.has(id) && !selected.includes(id)) selected.push(id);
-  };
-
-  if (mode === "academic") {
-    pushIfEnabled("arxiv");
-    pushIfEnabled("wikipedia");
-    pushIfEnabled("duckduckgo");
-    return selected;
-  }
-  if (mode === "code") {
-    pushIfEnabled("github");
-    pushIfEnabled("duckduckgo");
-    pushIfEnabled("wikipedia");
-    return selected;
-  }
-
-  // auto, web, deep
-  pushIfEnabled("duckduckgo");
-  pushIfEnabled("wikipedia");
-  if (mode === "deep" || CODE_QUERY_RE.test(query)) {
-    pushIfEnabled("github");
-  }
-  if (mode === "deep" || ACADEMIC_QUERY_RE.test(query)) {
-    pushIfEnabled("arxiv");
-  }
-  return selected;
-}
-
-function deduplicateAndRank(results: YSearchResult[], maxResults: number): YSearchResult[] {
-  const byKey = new Map<string, YSearchResult>();
-
-  for (const item of results) {
-    const key = normalizeUrlForDedup(item.url);
-    const existing = byKey.get(key);
-    if (!existing) {
-      byKey.set(key, { ...item });
-      continue;
-    }
-    const existingScore = existing.score ?? 0.5;
-    const itemScore = item.score ?? 0.5;
-    // Prefer higher-priority source and longer informative snippet.
-    if (itemScore > existingScore) {
-      const mergedSnippet =
-        item.snippet.length >= existing.snippet.length ? item.snippet : existing.snippet;
-      byKey.set(key, {
-        ...item,
-        snippet: mergedSnippet,
-        score: itemScore + 0.08, // boost cross-source corroborated results
-      });
+function createLinkedAbortController(
+  parent: AbortSignal | undefined,
+  timeoutMs: number,
+): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  if (parent) {
+    if (parent.aborted) {
+      controller.abort();
     } else {
-      const mergedSnippet =
-        existing.snippet.length >= item.snippet.length ? existing.snippet : item.snippet;
-      byKey.set(key, {
-        ...existing,
-        snippet: mergedSnippet,
-        score: existingScore + 0.08,
-      });
+      parent.addEventListener("abort", onParentAbort, { once: true });
     }
   }
-
-  return Array.from(byKey.values())
-    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
-    .slice(0, maxResults);
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timer);
+      parent?.removeEventListener("abort", onParentAbort);
+    },
+  };
 }
 
 /**
- * Runs multi-source client-side web search concurrently using `Promise.allSettled`.
- * Prioritizes configured BYOK sources (Tavily, Brave, Serper, Exa) alongside
- * zero-key built-in sources (DuckDuckGo, Wikipedia AR/EN, GitHub, arXiv).
- * In `deep` mode, automatically fetches and cleans the top 3 unique pages in parallel.
+ * Runs YSearch Deep Research Engine v2:
+ *   - `quick` / `web`: fast 1-query multi-source search (up to 6 results)
+ *   - `auto` / `academic` / `code`: balanced 1–2 query search (up to 8 results)
+ *   - `deep`: 4–6 planned sub-queries, 12–18 authority-ranked diverse sources,
+ *     parallel top 5–6 deep page reads with local Arabic/English BM25 passage scoring,
+ *     plus automatic Round-2 gap-check rescue search (capped at 8s) for missing entities.
  */
 export async function runMultiSourceSearch(
   rawQuery: string,
@@ -598,7 +153,9 @@ export async function runMultiSourceSearch(
 ): Promise<YSearchResponse> {
   const query = rawQuery.trim();
   const mode: YSearchMode = options.mode ?? "auto";
-  const maxResults = Math.max(1, Math.min(12, options.maxResults ?? 6));
+  const isDeep = mode === "deep";
+  const defaultMax = isDeep ? 18 : 6;
+  const maxResults = Math.max(1, Math.min(18, options.maxResults ?? defaultMax));
   const startedAt = Date.now();
 
   if (!query) {
@@ -613,135 +170,170 @@ export async function runMultiSourceSearch(
   }
 
   const prefs = loadYSearchPreferences();
-  const enabledFreeSet = new Set<YSearchFreeSourceId>(
-    options.enabledFreeSources ?? prefs.enabledFreeSources,
-  );
+  const enabledFreeSources = options.enabledFreeSources ?? prefs.enabledFreeSources;
   const byokKeys = await getActiveYSearchByokKeys();
 
-  const tasks: Array<{
-    source: YSearchSourceId;
-    run: () => Promise<YSearchResult[]>;
-  }> = [];
-
-  // Prioritize BYOK Pro sources when configured in the E2EE vault
-  if (byokKeys.tavily) {
-    const key = byokKeys.tavily;
-    tasks.push({
-      source: "tavily",
-      run: () => searchTavily(query, key, maxResults, options.signal),
-    });
-  }
-  if (byokKeys.brave) {
-    const key = byokKeys.brave;
-    tasks.push({
-      source: "brave",
-      run: () => searchBrave(query, key, maxResults, options.signal),
-    });
-  }
-  if (byokKeys.serper) {
-    const key = byokKeys.serper;
-    tasks.push({
-      source: "serper",
-      run: () => searchSerper(query, key, maxResults, options.signal),
-    });
-  }
-  if (byokKeys.exa) {
-    const key = byokKeys.exa;
-    tasks.push({
-      source: "exa",
-      run: () => searchExa(query, key, maxResults, options.signal),
-    });
-  }
-
-  const freeSources = chooseFreeSources(query, mode, enabledFreeSet);
-  for (const src of freeSources) {
-    if (src === "duckduckgo") {
-      tasks.push({
-        source: "duckduckgo",
-        run: () => searchDuckDuckGo(query, maxResults, options.signal),
-      });
-    } else if (src === "wikipedia") {
-      tasks.push({
-        source: "wikipedia",
-        run: () => searchWikipedia(query, Math.min(4, maxResults), options.signal),
-      });
-    } else if (src === "github") {
-      tasks.push({
-        source: "github",
-        run: () => searchGitHub(query, Math.min(4, maxResults), options.signal),
-      });
-    } else if (src === "arxiv") {
-      tasks.push({
-        source: "arxiv",
-        run: () => searchArxiv(query, Math.min(4, maxResults), options.signal),
-      });
-    }
-  }
-
-  options.onStatus?.(`Searching ${tasks.length} web source${tasks.length === 1 ? "" : "s"}…`);
-
-  const settled = await Promise.allSettled(
-    tasks.map(async (task) => {
-      const t0 = Date.now();
-      try {
-        const items = await task.run();
-        return {
-          diag: {
-            source: task.source,
-            ok: true,
-            count: items.length,
-            latencyMs: Date.now() - t0,
-          } satisfies YSearchSourceDiagnostic,
-          items,
-        };
-      } catch (err) {
-        return {
-          diag: {
-            source: task.source,
-            ok: false,
-            count: 0,
-            latencyMs: Date.now() - t0,
-            error: err instanceof Error ? err.message : "Source request failed",
-          } satisfies YSearchSourceDiagnostic,
-          items: [] as YSearchResult[],
-        };
-      }
-    }),
+  // Stage 1: Smart query fan-out & entity extraction
+  const planTier = isDeep ? "deep" : mode === "web" ? "quick" : "balanced";
+  const plan = await planQueriesWithOptionalLlm(query, planTier, options.llmPlanner, 4_000);
+  const subQueries = plan.subQueries.length > 0 ? plan.subQueries : [query];
+  options.onStatus?.(
+    `Planning ${subQueries.length} search quer${subQueries.length === 1 ? "y" : "ies"}...`,
   );
 
-  const diagnostics: YSearchSourceDiagnostic[] = [];
-  const allItems: YSearchResult[] = [];
-  for (const entry of settled) {
-    if (entry.status === "fulfilled") {
-      diagnostics.push(entry.value.diag);
-      allItems.push(...entry.value.items);
+  if (options.signal?.aborted) {
+    return {
+      query,
+      mode,
+      results: [],
+      pages: [],
+      diagnostics: [],
+      totalLatencyMs: Date.now() - startedAt,
+      language: plan.language,
+      entities: plan.entities,
+      plannedQueries: subQueries,
+      round2Triggered: false,
+    };
+  }
+
+  // Stage 2: Parallel multi-engine discovery (concurrency = 4)
+  const discoveryMode =
+    isDeep ? "deep" : mode === "academic" ? "academic" : mode === "code" ? "code" : mode === "web" ? "quick" : "balanced";
+
+  const round1 = await discoverSources({
+    queries: subQueries,
+    entities: plan.entities,
+    intent: plan.intent,
+    mode: discoveryMode,
+    maxResults,
+    enabledFreeSources,
+    byokKeys,
+    byokPost: byokPostAdapter,
+    concurrency: 4,
+    signal: options.signal,
+  });
+
+  let combinedCandidates: DiscoveryCandidate[] = [...round1.results];
+  const diagnostics: YSearchSourceDiagnostic[] = [...round1.diagnostics];
+  const deepPages: DeepReadPageResult[] = [];
+  let round2Triggered = false;
+
+  options.onStatus?.(
+    `Searching ${combinedCandidates.length} source${combinedCandidates.length === 1 ? "" : "s"} across web & official docs...`,
+  );
+
+  // Stage 3: Deep Research — parallel top 5–6 page reads + local BM25 passage extraction
+  if (isDeep && combinedCandidates.length > 0 && !options.signal?.aborted) {
+    const readCount = Math.min(6, combinedCandidates.length);
+    const topTargets = selectDeepReadTargets(combinedCandidates, plan.entities, readCount);
+
+    if (topTargets.length > 0) {
+      options.onStatus?.(
+        `Deep-reading ${topTargets.length} official page${topTargets.length === 1 ? "" : "s"}...`,
+      );
+      const readResults = await deepReadPages(topTargets, query, {
+        entities: plan.entities,
+        maxPassagesPerPage: 3,
+        totalBudgetChars: 16_000,
+        timeoutMs: 9_000,
+        concurrency: 4,
+        signal: options.signal,
+      });
+      deepPages.push(...readResults);
+    }
+
+    // Stage 4: Automatic Round-2 gap-check & rescue search for under-covered entities
+    if (!options.signal?.aborted && plan.entities.length > 0) {
+      const readUrlSet = new Set(deepPages.map((p) => p.url));
+      const missingEntities = detectMissingEntities(plan.entities, combinedCandidates, readUrlSet, 2);
+
+      if (missingEntities.length > 0) {
+        const rescueQueries = buildRescueQueries(missingEntities, plan.intent);
+        if (rescueQueries.length > 0) {
+          round2Triggered = true;
+          options.onStatus?.("Verifying missing details (Round 2)...");
+          const { controller: r2Ctrl, cleanup: r2Cleanup } = createLinkedAbortController(
+            options.signal,
+            ROUND_2_TIMEOUT_MS,
+          );
+          try {
+            const r2Discovery = await discoverSources({
+              queries: rescueQueries,
+              entities: missingEntities,
+              intent: plan.intent,
+              mode: "deep",
+              maxResults: 6,
+              enabledFreeSources,
+              byokKeys,
+              byokPost: byokPostAdapter,
+              concurrency: 4,
+              signal: r2Ctrl.signal,
+            });
+            diagnostics.push(...r2Discovery.diagnostics);
+            combinedCandidates.push(...r2Discovery.results);
+
+            // Deep-read the #1 official page for each rescued entity (within remaining budget)
+            if (!r2Ctrl.signal.aborted && r2Discovery.results.length > 0) {
+              const alreadyRead = new Set(deepPages.map((p) => normalizeCanonicalUrl(p.url)));
+              const r2Targets = selectDeepReadTargets(
+                r2Discovery.results.filter((c) => !alreadyRead.has(normalizeCanonicalUrl(c.url))),
+                missingEntities,
+                Math.min(2, missingEntities.length),
+              );
+              if (r2Targets.length > 0) {
+                const r2Pages = await deepReadPages(r2Targets, query, {
+                  entities: missingEntities,
+                  maxPassagesPerPage: 2,
+                  totalBudgetChars: 4_500,
+                  timeoutMs: 5_000,
+                  concurrency: 2,
+                  signal: r2Ctrl.signal,
+                });
+                deepPages.push(...r2Pages);
+              }
+            }
+          } catch {
+            // Round 2 is strictly best-effort; never fail the search turn
+          } finally {
+            r2Cleanup();
+          }
+        }
+      }
     }
   }
 
-  const results = deduplicateAndRank(allItems, maxResults);
-  const pages: YSearchPageContent[] = [];
+  // Final merge, canonical dedup, authority re-rank, and entity-balanced diversity cap (1..N)
+  const finalCandidates = rankAndDiversifyCandidates(combinedCandidates, {
+    entities: plan.entities,
+    maxResults,
+    maxPerDomain: 2,
+  });
+  const finalResults = finalCandidates.map(toYSearchResult);
 
-  if (mode === "deep" && results.length > 0 && !options.signal?.aborted) {
-    const topTargets = results.slice(0, 3);
-    options.onStatus?.(`Reading ${topTargets.length} page${topTargets.length === 1 ? "" : "s"}…`);
-    const pageSettled = await Promise.allSettled(
-      topTargets.map((item) =>
-        readWebPage(item.url, { maxChars: 2500, timeoutMs: 10_000, signal: options.signal }),
-      ),
-    );
-    for (const p of pageSettled) {
-      if (p.status === "fulfilled" && p.value.markdown) {
-        pages.push(p.value);
-      }
-    }
+  // Align deep-read pages cleanly with final result URLs (deduped)
+  const seenPageKeys = new Set<string>();
+  const finalPages: YSearchPageContent[] = [];
+  for (const dp of deepPages) {
+    const key = normalizeCanonicalUrl(dp.url);
+    if (seenPageKeys.has(key)) continue;
+    seenPageKeys.add(key);
+    finalPages.push(toPageContent(dp));
+  }
+
+  if (isDeep && finalResults.length > 0 && !options.signal?.aborted) {
+    options.onStatus?.(`Writing cited report from ${finalResults.length} sources...`);
   }
 
   return {
     query,
     mode,
-    results,
-    pages,
+    results: finalResults,
+    pages: finalPages,
     diagnostics,
     totalLatencyMs: Date.now() - startedAt,
+    language: plan.language,
+    entities: plan.entities,
+    plannedQueries: subQueries,
+    round2Triggered,
   };
 }

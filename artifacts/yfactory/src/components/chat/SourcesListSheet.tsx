@@ -67,7 +67,7 @@ function SourceRow({
       <SourceFavicon faviconUrl={source.faviconUrl} domain={source.domain} size={24} />
       <span className="yf-src-list-text">
         <strong dir="auto">{source.title}</strong>
-        <small dir="ltr">{source.domain}</small>
+        <small dir="ltr">[{source.index}] · {source.domain}</small>
       </span>
       <ChevronRight size={16} className="yf-src-list-chevron rtl:rotate-180" aria-hidden="true" />
     </button>

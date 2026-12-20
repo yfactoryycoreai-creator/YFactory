@@ -105,8 +105,9 @@ export async function readWebPage(
   const maxChars = Math.max(400, Math.min(20_000, options.maxChars ?? 6000));
   const res = await ysearchHttpRequest(url, {
     method: "GET",
-    timeoutMs: options.timeoutMs ?? 12_000,
+    timeoutMs: options.timeoutMs ?? 9_000,
     signal: options.signal,
+    allowJinaFallback: true,
   });
 
   if (!res.ok) {
