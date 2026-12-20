@@ -1129,21 +1129,39 @@ export function ConnectorsHubContent({
                       </div>
 
                       <div className="ych-setup-field">
-                        <label htmlFor="mcp-transport">
+                        <label id="mcp-transport-label">
                           {isAr ? "بروتوكول النقل (Transport)" : isFr ? "Transport" : "Transport"}
                         </label>
-                        <select
-                          id="mcp-transport"
-                          className="ych-input"
-                          dir="ltr"
-                          value={formTransport}
-                          onChange={(e) => setFormTransport(e.currentTarget.value as McpTransportHint)}
+                        <div
+                          role="radiogroup"
+                          aria-labelledby="mcp-transport-label"
                           data-testid="select-mcp-transport"
+                          className="ych-transport-pills"
+                          dir="ltr"
                         >
-                          <option value="auto">Auto (Streamable HTTP → SSE)</option>
-                          <option value="streamable-http">Streamable HTTP</option>
-                          <option value="sse">SSE</option>
-                        </select>
+                          {(
+                            [
+                              { value: "auto", label: "Auto" },
+                              { value: "streamable-http", label: "HTTP" },
+                              { value: "sse", label: "SSE" },
+                            ] as const
+                          ).map((opt) => {
+                            const active = formTransport === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => setFormTransport(opt.value)}
+                                className={`ych-transport-pill${active ? " is-active" : ""}`}
+                                data-testid={`mcp-transport-${opt.value}`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
                       <div className="ych-setup-field">
@@ -1290,48 +1308,20 @@ export function ConnectorsHubContent({
                         </button>
                       </div>
 
-                      <div className="ych-row">
-                        <button
-                          type="button"
-                          className="ych-btn is-primary"
-                          style={{ flex: 1, minHeight: 44 }}
-                          disabled={busy || !formUrl.trim()}
-                          onClick={() => void handleConnectDiscover()}
-                          data-testid="button-mcp-connect"
-                        >
-                          {busy ? (
-                            <LoaderCircle className="loading-spinner" size={15} />
-                          ) : activeServer?.connected ? (
-                            <RefreshCw size={15} />
-                          ) : (
-                            <Plus size={15} />
-                          )}
-                          <span>
-                            {busy
-                              ? ui.connecting
-                              : activeServer?.connected
-                                ? ui.refreshTools
-                                : isAr
-                                  ? "اختبار واكتشاف الأدوات"
-                                  : isFr
-                                    ? "Tester & découvrir"
-                                    : "Test & Discover Tools"}
-                          </span>
-                        </button>
-
                         {view.kind === "detail" && view.catalogItem?.docsUrl && (
-                          <a
-                            className="ych-btn"
-                            style={{ minHeight: 44 }}
-                            href={view.catalogItem.docsUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            <span>{ui.getToken}</span>
-                            <ExternalLink size={13} />
-                          </a>
+                          <div className="ych-row">
+                            <a
+                              className="ych-btn"
+                              style={{ minHeight: 44 }}
+                              href={view.catalogItem.docsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <span>{ui.getToken}</span>
+                              <ExternalLink size={13} />
+                            </a>
+                          </div>
                         )}
-                      </div>
                     </div>
                   );
                 })()}
@@ -1372,35 +1362,6 @@ export function ConnectorsHubContent({
                           <span className="ych-switch-knob" />
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        className="ych-btn"
-                        style={{ minHeight: 42 }}
-                        onClick={() => {
-                          upsertServer({
-                            ...activeServer,
-                            name: formName.trim() || activeServer.name,
-                            agentRole: formAgentRole,
-                            customRoleNote: formCustomRoleNote.trim().slice(0, 120) || undefined,
-                            transportMode: formTransport,
-                            autoApproveTools: !formAskBeforeRun,
-                            enabled: true,
-                          });
-                          setNotice(
-                            isAr
-                              ? "تم حفظ الإعدادات وتفعيل الوكيل."
-                              : isFr
-                                ? "Configuration enregistrée et activée."
-                                : "Saved & enabled.",
-                          );
-                        }}
-                        data-testid="button-mcp-save-enable"
-                      >
-                        <CheckCircle2 size={14} />
-                        <span>
-                          {isAr ? "حفظ وتفعيل" : isFr ? "Enregistrer et activer" : "Save & Enable"}
-                        </span>
-                      </button>
                     </div>
 
                     {activeServer.tools.length > 0 && (() => {
@@ -1547,6 +1508,67 @@ export function ConnectorsHubContent({
                       <span>{ui.disconnect}</span>
                     </button>
                   </>
+                )}
+              </div>
+
+              <div className="ych-setup-footer">
+                <button
+                  type="button"
+                  className="ych-btn is-primary"
+                  style={{ flex: 1, minHeight: 44 }}
+                  disabled={busy || !formUrl.trim()}
+                  onClick={() => void handleConnectDiscover()}
+                  data-testid="button-mcp-connect"
+                >
+                  {busy ? (
+                    <LoaderCircle className="loading-spinner" size={15} />
+                  ) : activeServer?.connected ? (
+                    <RefreshCw size={15} />
+                  ) : (
+                    <Plus size={15} />
+                  )}
+                  <span>
+                    {busy
+                      ? ui.connecting
+                      : activeServer?.connected
+                        ? ui.refreshTools
+                        : isAr
+                          ? "اختبار واكتشاف الأدوات"
+                          : isFr
+                            ? "Tester & découvrir"
+                            : "Test & Discover Tools"}
+                  </span>
+                </button>
+                {activeServer && (
+                  <button
+                    type="button"
+                    className="ych-btn"
+                    style={{ minHeight: 44 }}
+                    onClick={() => {
+                      upsertServer({
+                        ...activeServer,
+                        name: formName.trim() || activeServer.name,
+                        agentRole: formAgentRole,
+                        customRoleNote: formCustomRoleNote.trim().slice(0, 120) || undefined,
+                        transportMode: formTransport,
+                        autoApproveTools: !formAskBeforeRun,
+                        enabled: true,
+                      });
+                      setNotice(
+                        isAr
+                          ? "تم حفظ الإعدادات وتفعيل الوكيل."
+                          : isFr
+                            ? "Configuration enregistrée et activée."
+                            : "Saved & enabled.",
+                      );
+                    }}
+                    data-testid="button-mcp-save-enable"
+                  >
+                    <CheckCircle2 size={14} />
+                    <span>
+                      {isAr ? "حفظ" : isFr ? "Enregistrer" : "Save"}
+                    </span>
+                  </button>
                 )}
               </div>
             </div>

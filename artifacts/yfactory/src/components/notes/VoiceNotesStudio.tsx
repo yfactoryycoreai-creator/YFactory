@@ -6,6 +6,7 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
+import { MobileSelect } from "@/components/ui/MobileSelect";
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -1035,20 +1036,22 @@ export default function VoiceNotesStudio({
                 </div>
 
                 {providers.length > 0 ? (
-                  <select
+                  <MobileSelect
                     aria-label={tr("مزوّد التفريغ", "Fournisseur", "Transcription provider")}
+                    title={tr("مزوّد التفريغ", "Fournisseur", "Transcription provider")}
                     value={selectedProviderId}
-                    onChange={(e) => setSelectedProviderId(e.target.value)}
+                    onChange={(val) => setSelectedProviderId(val)}
                     dir="ltr"
                     data-testid="ynotes-provider-select"
-                    className="min-h-9 max-w-full rounded-lg border border-white/10 bg-black/40 px-2.5 text-xs text-zinc-200 outline-none focus:border-amber-500"
-                  >
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label} ({p.maskedValue})
-                      </option>
-                    ))}
-                  </select>
+                    compact
+                    className="w-auto max-w-full"
+                    options={providers.map((p) => ({
+                      value: p.id,
+                      label: p.label,
+                      description: p.maskedValue,
+                      dir: "ltr",
+                    }))}
+                  />
                 ) : (
                   <button
                     type="button"
