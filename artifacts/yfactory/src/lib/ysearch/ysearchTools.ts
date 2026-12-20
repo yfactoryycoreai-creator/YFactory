@@ -5,6 +5,7 @@ import type {
 } from "../ai/toolProtocol.ts";
 import { readWebPage } from "./pageReader";
 import {
+  normalizeUrlForDedup,
   runMultiSourceSearch,
   type YSearchMode,
   type YSearchResponse,
@@ -20,7 +21,7 @@ export const YSEARCH_TOOLS: ReadonlyArray<UnifiedToolDefinition> = [
   {
     name: YSEARCH_WEB_TOOL_NAME,
     description:
-      "Search the live web across multiple sources (DuckDuckGo, Wikipedia AR/EN, GitHub, arXiv, and configured BYOK search APIs). Returns compact numbered results with title, URL, domain, source badge, and snippet.",
+      "Search the live web across multiple sources (DuckDuckGo HTML/Lite, Wikipedia AR/EN, GitHub, HackerNews, arXiv, and configured BYOK search APIs). Returns compact numbered results with title, URL, domain, source badge, and snippet.",
     parameters: {
       type: "object",
       properties: {
@@ -35,7 +36,7 @@ export const YSEARCH_TOOLS: ReadonlyArray<UnifiedToolDefinition> = [
         },
         maxResults: {
           type: "integer",
-          description: "Maximum number of results to return (1-10, default 6).",
+          description: "Maximum number of results to return (1-12, default 6).",
         },
       },
       required: ["query"],
@@ -45,7 +46,7 @@ export const YSEARCH_TOOLS: ReadonlyArray<UnifiedToolDefinition> = [
   {
     name: YSEARCH_READ_PAGE_TOOL_NAME,
     description:
-      "Fetch a specific public http/https web page directly from the device, strip ads and boilerplate with Readability, and return clean Markdown text.",
+      "Fetch a specific public http/https web page directly from the device, strip ads and boilerplate, and return clean structured Markdown text.",
     parameters: {
       type: "object",
       properties: {
@@ -65,17 +66,17 @@ export const YSEARCH_TOOLS: ReadonlyArray<UnifiedToolDefinition> = [
   {
     name: YSEARCH_DEEP_RESEARCH_TOOL_NAME,
     description:
-      "Perform deep multi-source web research in one step: searches multiple sources AND automatically fetches + cleans the top 3 authoritative pages into concise Markdown with numbered citations.",
+      "Run YSearch Deep Research Engine v2: fans out 4-6 targeted queries, discovers 12-18 authority-ranked diverse sources, deep-reads the top 5-6 official pages with BM25 passage extraction (preserving tables & numbers), and automatically performs a Round-2 gap-check search for under-covered entities.",
     parameters: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description: "Research question or topic to investigate deeply.",
+          description: "Research question or comparison prompt to investigate deeply.",
         },
         focus: {
           type: "string",
-          description: "Optional angle or constraint to guide the search query.",
+          description: "Optional angle or constraint (e.g. pricing limits 2026).",
         },
       },
       required: ["query"],
@@ -92,6 +93,15 @@ export function isYSearchTool(toolName: string): boolean {
   );
 }
 
+const STRICT_DEEP_GROUNDING_RULES = [
+  "[Strict Evidence-Grounding Rules — Deep Research v2]",
+  "1. Rely FIRST AND FOREMOST on the fetched numbered evidence dossier [1]..[N].",
+  "2. Attach inline citations like [n] or [1][2] IMMEDIATELY after every concrete number, price, limit, quota, date, or technical claim.",
+  "3. NEVER invent citation numbers outside [1]..[N], and NEVER fill missing prices, dates, or limits from stale pretraining memory.",
+  '4. If a requested specific figure, price, limit, or date does NOT appear anywhere in [1]..[N], explicitly label it: "غير مؤكد من مصدر حديث" (Arabic) / "Unverified from recent sources" (English) / "Non confirmé par une source récente" (French).',
+  "5. Fulfill EVERY requested section, entity, and exact item count from the user prompt (for example, if asked for 3 traps per 4 platforms, deliver all 12 items clearly).",
+].join("\n");
+
 /**
  * Concise system instruction appended ONLY when YSearch is enabled for the turn.
  */
@@ -99,15 +109,47 @@ export function buildYSearchSystemPrompt(mode: YSearchComposerMode): string {
   const base = [
     "[YSearch Web Tools]",
     `You have live client-side web search tools: \`${YSEARCH_WEB_TOOL_NAME}\`, \`${YSEARCH_READ_PAGE_TOOL_NAME}\`, and \`${YSEARCH_DEEP_RESEARCH_TOOL_NAME}\`.`,
-    "When answering from search results, ALWAYS place inline citation markers like [1], [2], or [1, 2] immediately after supported statements matching the numbered sources returned by the tool. Never invent citation numbers outside the returned list.",
-    `Use \`${YSEARCH_DEEP_RESEARCH_TOOL_NAME}\` for complex, multi-part, or current research questions, and \`${YSEARCH_READ_PAGE_TOOL_NAME}\` when inspecting a specific URL.`,
+    "When answering from search results, ALWAYS place inline citation markers like [1], [2], or [1][2] immediately after supported statements matching the numbered sources returned by the tool. Never invent citation numbers outside the returned list.",
+    `Use \`${YSEARCH_DEEP_RESEARCH_TOOL_NAME}\` for complex, multi-part, comparison, pricing, or current research questions, and \`${YSEARCH_READ_PAGE_TOOL_NAME}\` when inspecting a specific URL.`,
   ];
   if (mode === "deep") {
     base.push(
-      "The user explicitly selected Deep Research mode. Prefer calling `ysearch_deep_research` first and synthesize a thorough, well-cited answer.",
+      "The user explicitly selected Deep Research mode. Call `ysearch_deep_research` first and synthesize a thorough, verified report.",
+      STRICT_DEEP_GROUNDING_RULES,
     );
   }
   return base.join("\n");
+}
+
+function buildEvidenceDossier(response: YSearchResponse): string {
+  if (response.results.length === 0) return "No results found.";
+
+  const pageByCanonicalUrl = new Map<string, string>();
+  for (const p of response.pages) {
+    if (p.markdown.trim()) {
+      pageByCanonicalUrl.set(normalizeUrlForDedup(p.url), p.markdown.trim());
+    }
+  }
+
+  return response.results
+    .map((r, i) => {
+      const idx = i + 1;
+      const date = r.publishedAt ? ` | Date: ${r.publishedAt}` : "";
+      const deepPassages = pageByCanonicalUrl.get(normalizeUrlForDedup(r.url));
+      if (deepPassages) {
+        return [
+          `[${idx}] ${r.title}`,
+          `Domain: ${r.domain} | URL: ${r.url} | Source: ${r.source}${date}`,
+          `Deep-Read BM25 Passages:\n${deepPassages}`,
+        ].join("\n");
+      }
+      return [
+        `[${idx}] ${r.title}`,
+        `Domain: ${r.domain} | URL: ${r.url} | Source: ${r.source}${date}`,
+        `Verified Snippet: ${r.snippet || "(no snippet)"}`,
+      ].join("\n");
+    })
+    .join("\n\n---\n\n");
 }
 
 function formatNumberedResults(results: ReadonlyArray<YSearchResult>): string {
@@ -122,28 +164,20 @@ function formatNumberedResults(results: ReadonlyArray<YSearchResult>): string {
 }
 
 /**
- * Formats pre-fetched YSearch results into compact context for non-tool fallback models
- * when the user explicitly toggles Web or Deep ON in the composer.
+ * Formats pre-fetched YSearch results into a strict, numbered evidence dossier
+ * for non-tool fallback models (or direct synthesis) when Web/Deep is toggled ON.
  */
 export function formatYSearchFallbackContext(response: YSearchResponse): string {
   if (response.results.length === 0) return "";
-  const sections: string[] = [
-    `[YSearch Live Web Context — query: "${response.query}" — mode: ${response.mode}]`,
-    "Use the numbered sources below to ground your answer. ALWAYS place inline citation markers like [1], [2], or [1, 2] directly after supported claims matching the numbered list below. Never invent citation numbers. If a source conflicts with older training data, prefer the newer web source.",
-    "",
-    formatNumberedResults(response.results),
-  ];
+  const isDeep = response.mode === "deep";
+  const roundNote = response.round2Triggered ? " | Round-2 gap-check completed" : "";
+  const header = `[YSearch ${isDeep ? "Deep Research v2 Evidence Dossier" : "Live Web Context"} — query: "${response.query}" — ${response.results.length} sources, ${response.pages.length} deep-read pages${roundNote}]`;
 
-  if (response.pages.length > 0) {
-    sections.push("", "[Extracted Page Content]");
-    response.pages.forEach((page) => {
-      const matchIdx = response.results.findIndex((r) => r.url === page.url);
-      const marker = matchIdx >= 0 ? `[${matchIdx + 1}]` : `[${page.domain}]`;
-      sections.push(`\n--- ${marker} ${page.title} (${page.url}) ---\n${page.markdown}`);
-    });
-  }
+  const instructions = isDeep
+    ? STRICT_DEEP_GROUNDING_RULES
+    : "Use the numbered sources below to ground your answer. Place inline citation markers like [1], [2], or [1][2] directly after supported claims matching the numbered list below. Never invent citation numbers. Prefer newer web sources over older training memory.";
 
-  return sections.join("\n");
+  return [header, instructions, "", buildEvidenceDossier(response)].join("\n\n");
 }
 
 export async function executeYSearchTool(
@@ -157,6 +191,7 @@ export async function executeYSearchTool(
   sources: YSearchResult[];
   query?: string;
   pages?: Array<{ title: string; url: string; domain: string }>;
+  round2Triggered?: boolean;
 }> {
   try {
     if (call.name === YSEARCH_WEB_TOOL_NAME) {
@@ -177,7 +212,7 @@ export async function executeYSearchTool(
         rawMode === "web" || rawMode === "academic" || rawMode === "code" ? rawMode : "auto";
       const maxResults =
         typeof call.parsedArgs.maxResults === "number"
-          ? Math.max(1, Math.min(10, Math.round(call.parsedArgs.maxResults)))
+          ? Math.max(1, Math.min(12, Math.round(call.parsedArgs.maxResults)))
           : 6;
 
       const res = await runMultiSourceSearch(query, {
@@ -189,7 +224,7 @@ export async function executeYSearchTool(
 
       const okSources = res.diagnostics.filter((d) => d.ok).length;
       const text = [
-        `Query: ${res.query} (${res.results.length} results from ${okSources}/${res.diagnostics.length} sources in ${res.totalLatencyMs}ms)`,
+        `Query: ${res.query} (${res.results.length} results from ${okSources}/${res.diagnostics.length} calls in ${res.totalLatencyMs}ms)`,
         "",
         formatNumberedResults(res.results),
       ].join("\n");
@@ -279,37 +314,34 @@ export async function executeYSearchTool(
 
       const res = await runMultiSourceSearch(query, {
         mode: "deep",
-        maxResults: 6,
+        maxResults: 18,
         signal: options?.signal,
         onStatus: options?.onStatus,
       });
 
-      const parts: string[] = [
-        `Deep Research: "${res.query}" (${res.results.length} sources, ${res.pages.length} full pages read, ${res.totalLatencyMs}ms)`,
+      const entitySummary =
+        res.entities && res.entities.length > 0 ? ` | Entities: ${res.entities.join(", ")}` : "";
+      const r2Summary = res.round2Triggered ? " | Round-2 gap-check executed" : "";
+      const text = [
+        `Deep Research v2: "${res.query}" (${res.results.length} sources, ${res.pages.length} official pages deep-read, ${res.totalLatencyMs}ms${entitySummary}${r2Summary})`,
         "",
-        "## Search Citations",
-        formatNumberedResults(res.results),
-      ];
-
-      if (res.pages.length > 0) {
-        parts.push("", "## Extracted Page Markdown");
-        res.pages.forEach((p) => {
-          const matchIdx = res.results.findIndex((r) => r.url === p.url);
-          const marker = matchIdx >= 0 ? `[${matchIdx + 1}]` : `[${p.domain}]`;
-          parts.push(`\n### ${marker} ${p.title}\nURL: ${p.url}\n\n${p.markdown}`);
-        });
-      }
+        STRICT_DEEP_GROUNDING_RULES,
+        "",
+        "## Numbered Evidence Dossier",
+        buildEvidenceDossier(res),
+      ].join("\n");
 
       return {
         result: {
           toolCallId: call.id,
           name: call.name,
-          outputText: parts.join("\n"),
+          outputText: text,
           isError: false,
           meta: {
             sourceCount: res.results.length,
             pagesRead: res.pages.length,
             latencyMs: res.totalLatencyMs,
+            round2Triggered: Boolean(res.round2Triggered),
           },
         },
         sources: res.results,
@@ -319,6 +351,7 @@ export async function executeYSearchTool(
           url: p.url,
           domain: p.domain,
         })),
+        round2Triggered: res.round2Triggered,
       };
     }
 

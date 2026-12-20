@@ -3520,8 +3520,17 @@ ${candidate}` : candidate));
           try {
             const prefetched = await runMultiSourceSearch(lastUserText, {
               mode: ysearchMode === "deep" ? "deep" : "auto",
-              maxResults: 6,
+              maxResults: ysearchMode === "deep" ? 18 : 6,
               signal: ctrl.signal,
+              onStatus: (statusLabel) => {
+                upsertActivity({
+                  id: "ysearch_prefetch",
+                  type: "web_search",
+                  status: "running",
+                  query: cleanQuery,
+                  label: statusLabel,
+                });
+              },
             });
             collectedYSearchSources.push(...prefetched.results);
             const mappedResults: TurnActivitySearchResult[] = prefetched.results
@@ -3559,6 +3568,14 @@ ${candidate}` : candidate));
                 url: sanitizeExternalUrl(p.url) || undefined,
               });
             });
+            if (ysearchMode === "deep" && prefetched.results.length > 0) {
+              upsertActivity({
+                id: "ysearch_writing",
+                type: "thinking",
+                status: "running",
+                label: `Writing cited report from ${prefetched.results.length} sources...`,
+              });
+            }
             const fallbackCtx = formatYSearchFallbackContext(prefetched);
             if (fallbackCtx) {
               finalReqMsgs =
@@ -3874,6 +3891,15 @@ ${candidate}` : candidate));
 
             const { result, sources, query: resolvedQuery, pages } = await executeYSearchTool(tc, {
               signal: ctrl.signal,
+              onStatus: (statusLabel) => {
+                upsertActivity({
+                  id: actId,
+                  type: tc.name === "ysearch_read_page" ? "page_read" : "web_search",
+                  status: "running",
+                  query: rawQuery || undefined,
+                  label: statusLabel,
+                });
+              },
             });
 
             if (sources.length > 0) {
@@ -7179,7 +7205,9 @@ ${candidate}` : candidate));
                                         ? "مصدر واحد"
                                         : turnSources.length === 2
                                           ? "مصدران"
-                                          : `${turnSources.length} مصادر`
+                                          : turnSources.length <= 10
+                                            ? `${turnSources.length} مصادر`
+                                            : `${turnSources.length} مصدراً`
                                       : isFrChat
                                         ? turnSources.length === 1
                                           ? "1 source"

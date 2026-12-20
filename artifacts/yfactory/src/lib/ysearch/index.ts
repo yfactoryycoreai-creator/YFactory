@@ -1,4 +1,20 @@
 export {
+  capResponseText,
+  coerceResponseDataToString,
+  DEFAULT_MOBILE_USER_AGENT,
+  extractSearchDomain,
+  isNativeCapacitorRuntime,
+  NATIVE_PAGE_READ_TIMEOUT_MS,
+  NATIVE_SEARCH_MAX_BYTES,
+  NATIVE_SEARCH_TIMEOUT_MS,
+  nativeSearchGet,
+  sanitizePublicSearchUrl,
+  validatePublicSearchUrl,
+  type NativeSearchFetchOptions,
+  type NativeSearchFetchResponse,
+} from "./nativeSearchFetch";
+
+export {
   extractDomain,
   sanitizeExternalUrl,
   validateExternalUrl,
@@ -9,6 +25,54 @@ export {
   type YSearchHttpRequestOptions,
   type YSearchHttpResponse,
 } from "./httpClient";
+
+export {
+  buildDeterministicQueryPlan,
+  buildRescueQueries,
+  detectQueryIntent,
+  detectQueryLanguage,
+  extractQueryEntities,
+  planQueriesWithOptionalLlm,
+  type QueryIntent,
+  type QueryLanguage,
+  type QueryPlan,
+  type QueryPlanTier,
+} from "./queryPlanner";
+
+export {
+  decodeDuckDuckGoUrl,
+  detectMissingEntities,
+  discoverSources,
+  mapWithConcurrency,
+  matchEntitiesInCandidate,
+  normalizeCanonicalUrl,
+  parseDuckDuckGoHtml,
+  parseDuckDuckGoLite,
+  rankAndDiversifyCandidates,
+  scoreCandidateAuthority,
+  type ByokPostHandler,
+  type DiscoveryByokKeys,
+  type DiscoveryCandidate,
+  type DiscoveryDiagnostic,
+  type DiscoveryOptions,
+  type DiscoverySourceId,
+} from "./sourceDiscovery";
+
+export {
+  chunkStructuredText,
+  DEEP_READ_CHUNK_OVERLAP,
+  DEEP_READ_CHUNK_SIZE,
+  DEEP_READ_MAX_HTML_BYTES,
+  DEEP_READ_TOTAL_EVIDENCE_BUDGET,
+  deepReadPages,
+  extractStructuredTextFromHtml,
+  normalizeBm25Text,
+  rankPassagesWithBm25,
+  selectDeepReadTargets,
+  tokenizeBm25,
+  type DeepReadPageResult,
+  type RankedPassage,
+} from "./deepReader";
 
 export {
   readWebPage,
