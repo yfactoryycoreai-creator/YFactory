@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { MobileSelect } from '@/components/ui/MobileSelect';
 import {
   Database,
   Download,
@@ -494,27 +495,17 @@ export function LocalMemoryPanel({ locale }: LocalMemoryPanelProps) {
             }}
           />
 
-          <select
+          <MobileSelect
             value={newKind}
-            onChange={(e) => setNewKind(e.target.value as MemoryKind)}
+            onChange={(val) => setNewKind(val as MemoryKind)}
             data-testid="select-memory-kind"
-            style={{
-              width: '100%',
-              minHeight: 42,
-              padding: '8px 12px',
-              borderRadius: 8,
-              border: '1px solid rgba(255, 255, 255, 0.12)',
-              background: 'rgba(0, 0, 0, 0.25)',
-              color: 'inherit',
-              fontSize: 16,
-            }}
-          >
-            {KIND_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {isAr ? opt.ar : isFr ? opt.fr : opt.en}
-              </option>
-            ))}
-          </select>
+            aria-label={tr('نوع الذاكرة', 'Type de mémoire', 'Memory kind')}
+            title={tr('نوع الذاكرة', 'Type de mémoire', 'Memory kind')}
+            options={KIND_OPTIONS.map((opt) => ({
+              value: opt.value,
+              label: isAr ? opt.ar : isFr ? opt.fr : opt.en,
+            }))}
+          />
 
           <textarea
             value={newContent}

@@ -24,6 +24,7 @@ import {
 } from '@/lib/providers/autoSwitch';
 import { CUSTOM_GATEWAYS_UPDATED_EVENT } from '@/lib/providers/customGateways';
 import { MODELS_DISCOVERY_UPDATED_EVENT } from '@/lib/providers/modelDiscovery';
+import { MobileSelect, type MobileSelectOption } from '@/components/ui/MobileSelect';
 
 type AutoSwitchTabProps = {
   locale: string;
@@ -69,6 +70,9 @@ function getCopy(locale: string) {
       remove: 'حذف',
       enabled: 'مفعّل',
       disabled: 'معطّل',
+      emptyModels: 'لا توجد نماذج متزامنة بعد. أضف مفتاح API أولاً.',
+      searchModels: 'ابحث عن نموذج...',
+      noResults: 'لا توجد نتائج مطابقة.',
     };
   }
   if (lower.startsWith('fr')) {
@@ -106,6 +110,9 @@ function getCopy(locale: string) {
       remove: 'Supprimer',
       enabled: 'Actif',
       disabled: 'Inactif',
+      emptyModels: 'Aucun modèle synchronisé. Ajoutez une clé API d’abord.',
+      searchModels: 'Rechercher un modèle…',
+      noResults: 'Aucun modèle correspondant.',
     };
   }
   return {
@@ -142,6 +149,9 @@ function getCopy(locale: string) {
     remove: 'Remove',
     enabled: 'Enabled',
     disabled: 'Paused',
+    emptyModels: 'No synced models yet. Add an API key first.',
+    searchModels: 'Search models…',
+    noResults: 'No matching models.',
   };
 }
 
@@ -213,6 +223,22 @@ export function AutoSwitchTab({ locale, getIdToken }: AutoSwitchTabProps) {
     }
     return map;
   }, [cooldowns]);
+
+  const modelSelectOptions = useMemo<MobileSelectOption[]>(
+    () =>
+      availableModels.map((m) => ({
+        value: encodeOption(m.provider, m.modelName),
+        label: m.modelName,
+        badge: m.providerName,
+        dir: 'ltr',
+      })),
+    [availableModels],
+  );
+
+  const routingSelectOptions = useMemo<MobileSelectOption[]>(
+    () => [{ value: '', label: ui.noneOpt }, ...modelSelectOptions],
+    [ui.noneOpt, modelSelectOptions],
+  );
 
   const persist = (next: AutoSwitchConfig) => {
     const saved = saveAutoSwitchConfig(next);
@@ -387,19 +413,18 @@ export function AutoSwitchTab({ locale, getIdToken }: AutoSwitchTabProps) {
         </div>
 
         <div className="pc-inline-add-model">
-          <select
-            className="pc-input"
+          <MobileSelect
             value={selectedAdd}
-            onChange={(e) => setSelectedAdd(e.currentTarget.value)}
+            onChange={(val) => setSelectedAdd(val)}
             aria-label={ui.addModelPlaceholder}
-          >
-            <option value="">{ui.addModelPlaceholder}</option>
-            {availableModels.map((m) => (
-              <option key={encodeOption(m.provider, m.modelName)} value={encodeOption(m.provider, m.modelName)}>
-                {modelOptionLabel(m)}
-              </option>
-            ))}
-          </select>
+            title={ui.chainTitle}
+            placeholder={ui.addModelPlaceholder}
+            emptyMessage={ui.emptyModels}
+            searchPlaceholder={ui.searchModels}
+            noResultsMessage={ui.noResults}
+            dir="ltr"
+            options={modelSelectOptions}
+          />
           <button
             type="button"
             className="pc-btn is-primary pc-v2-touch"
@@ -492,24 +517,20 @@ export function AutoSwitchTab({ locale, getIdToken }: AutoSwitchTabProps) {
           const current = config.taskRouting[taskKey];
           const val = current ? encodeOption(current.providerId, current.modelId) : '';
           return (
-            <label className="pc-v2-field" key={taskKey}>
+            <div className="pc-v2-field" key={taskKey}>
               <span>{label}</span>
-              <select
-                className="pc-input"
+              <MobileSelect
                 value={val}
-                onChange={(e) => handleTaskRouteChange(taskKey, e.currentTarget.value)}
-              >
-                <option value="">{ui.noneOpt}</option>
-                {availableModels.map((m) => (
-                  <option
-                    key={`${taskKey}-${encodeOption(m.provider, m.modelName)}`}
-                    value={encodeOption(m.provider, m.modelName)}
-                  >
-                    {modelOptionLabel(m)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={(nextVal) => handleTaskRouteChange(taskKey, nextVal)}
+                aria-label={label}
+                title={label}
+                placeholder={ui.noneOpt}
+                emptyMessage={ui.emptyModels}
+                searchPlaceholder={ui.searchModels}
+                noResultsMessage={ui.noResults}
+                options={routingSelectOptions}
+              />
+            </div>
           );
         })}
       </div>

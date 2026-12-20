@@ -6,6 +6,7 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
+import { MobileSelect } from "@/components/ui/MobileSelect";
 import {
   ArrowDown,
   ArrowLeft,
@@ -1361,22 +1362,25 @@ export default function YMotionStudio({
                             </label>
                           </div>
                           <div className="flex items-center gap-1">
-                            <select
+                            <MobileSelect
                               value={scene.motionStyle}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 handleUpdateScene(scene.id, {
-                                  motionStyle: e.target.value as YMotionMotionStyle,
+                                  motionStyle: val as YMotionMotionStyle,
                                 })
                               }
                               aria-label="Motion style"
-                              className="min-h-10 rounded-lg border border-white/10 bg-[#1b1b1a] px-2 text-xs text-zinc-200"
-                            >
-                              <option value="zoom_in">Zoom In</option>
-                              <option value="zoom_out">Zoom Out</option>
-                              <option value="pan_left">Pan Left</option>
-                              <option value="pan_right">Pan Right</option>
-                              <option value="kinetic_text">Kinetic Card</option>
-                            </select>
+                              title="Motion style"
+                              compact
+                              className="w-auto min-w-[116px]"
+                              options={[
+                                { value: "zoom_in", label: "Zoom In" },
+                                { value: "zoom_out", label: "Zoom Out" },
+                                { value: "pan_left", label: "Pan Left" },
+                                { value: "pan_right", label: "Pan Right" },
+                                { value: "kinetic_text", label: "Kinetic Card" },
+                              ]}
+                            />
                             <button
                               type="button"
                               disabled={idx === 0}

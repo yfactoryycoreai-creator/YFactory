@@ -32,6 +32,37 @@
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
 }
 
+.ych-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--app-separator, rgba(255, 255, 255, 0.1));
+  background: var(--app-surface, #1a1a1d);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.ych-topbar h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  text-align: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-text, #f5f5f7);
+}
+
+.ych-topbar .ych-icon-btn {
+  flex: 0 0 auto;
+  min-width: 40px;
+  min-height: 40px;
+}
+
 .ych-header {
   display: flex;
   align-items: center;
@@ -402,14 +433,13 @@
   flex-direction: column;
   width: 100%;
   max-width: 560px;
-  max-height: 92dvh;
+  max-height: 90dvh;
   border-radius: 22px 22px 0 0;
   border: 1px solid var(--app-separator, rgba(255, 255, 255, 0.14));
   background: var(--app-bg, #0e0e10);
   color: var(--app-text, #f2f2f4);
   overflow: hidden;
   touch-action: auto;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 @media (min-width: 720px) {
@@ -427,6 +457,7 @@
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--app-separator, rgba(255, 255, 255, 0.1));
   background: var(--app-surface, #1a1a1d);
+  flex-shrink: 0;
 }
 
 .ych-setup-header h3 {
@@ -442,14 +473,55 @@
 }
 
 .ych-setup-body {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 14px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+  padding: 14px 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+}
+
+.ych-setup-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--app-separator, rgba(255, 255, 255, 0.1));
+  background: var(--app-surface, #1a1a1d);
+}
+
+.ych-transport-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--app-separator, rgba(255, 255, 255, 0.12));
+  background: var(--app-bg, #0e0e10);
+}
+
+.ych-transport-pill {
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--app-secondary, #9a9aa3);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ych-transport-pill.is-active {
+  background: color-mix(in srgb, var(--app-accent, #f0b24a) 18%, var(--app-surface, #1a1a1d));
+  border-color: color-mix(in srgb, var(--app-accent, #f0b24a) 55%, transparent);
+  color: var(--app-text, #f2f2f4);
 }
 
 .ych-setup-body .ych-input {
