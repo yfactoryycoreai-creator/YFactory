@@ -24,6 +24,8 @@ import type { QueryIntent } from "./queryPlanner";
 
 export type DiscoverySourceId =
   | "duckduckgo"
+  | "bing_rss"
+  | "google_news_rss"
   | "wikipedia"
   | "github"
   | "arxiv"
@@ -421,6 +423,126 @@ async function searchDuckDuckGoWithFallback(
     throw new Error(htmlError);
   }
   return liteParsed;
+}
+
+function unwrapCdata(raw: string): string {
+  return String(raw ?? "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
+    .trim();
+}
+
+function extractXmlTagText(block: string, tagName: string): string {
+  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, "i");
+  const match = re.exec(block);
+  if (!match || !match[1]) return "";
+  return decodeBasicEntities(unwrapCdata(match[1])).trim();
+}
+
+/**
+ * Parses Bing Search RSS (`https://www.bing.com/search?format=rss&q=...`) XML items.
+ * Zero-JS, zero-CAPTCHA, portable across Android WebView, browsers, and Node tests.
+ */
+export function parseBingRss(xml: string, maxResults: number): DiscoveryCandidate[] {
+  if (!xml) return [];
+  const out: DiscoveryCandidate[] = [];
+  const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(xml)) !== null && out.length < maxResults) {
+    const body = m[1] ?? "";
+    const title = stripInlineTags(extractXmlTagText(body, "title"));
+    const rawLink = extractXmlTagText(body, "link");
+    const safeUrl = sanitizePublicSearchUrl(rawLink);
+    if (!title || !safeUrl) continue;
+    const rawDesc = extractXmlTagText(body, "description");
+    const snippet = cleanSnippet(stripInlineTags(rawDesc));
+    const pubDate = extractXmlTagText(body, "pubDate") || undefined;
+    out.push({
+      title,
+      url: safeUrl,
+      domain: extractSearchDomain(safeUrl),
+      snippet,
+      source: "bing_rss",
+      ...(pubDate ? { publishedAt: pubDate } : {}),
+      score: 1.05 - out.length * 0.03,
+    });
+  }
+  return out;
+}
+
+/**
+ * Parses Google News RSS (`https://news.google.com/rss/search?q=...`) XML items.
+ * Ideal for 2025/2026 updates, pricing changes, and changelogs.
+ */
+export function parseGoogleNewsRss(xml: string, maxResults: number): DiscoveryCandidate[] {
+  if (!xml) return [];
+  const out: DiscoveryCandidate[] = [];
+  const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(xml)) !== null && out.length < maxResults) {
+    const body = m[1] ?? "";
+    const title = stripInlineTags(extractXmlTagText(body, "title"));
+    const rawLink = extractXmlTagText(body, "link");
+    const safeUrl = sanitizePublicSearchUrl(rawLink);
+    if (!title || !safeUrl) continue;
+    const rawDesc = extractXmlTagText(body, "description");
+    const sourceUrlMatch = /<source\b[^>]*url=["']([^"']+)["'][^>]*>([\s\S]*?)<\/source>/i.exec(body);
+    const sourceDomain = sourceUrlMatch?.[1] ? extractSearchDomain(sourceUrlMatch[1]) : "";
+    const sourceLabel = sourceUrlMatch?.[2] ? stripInlineTags(unwrapCdata(sourceUrlMatch[2])) : "";
+    const rawSnippet = stripInlineTags(rawDesc);
+    const snippet = cleanSnippet(
+      sourceLabel && rawSnippet && !rawSnippet.includes(sourceLabel)
+        ? `${sourceLabel} — ${rawSnippet}`
+        : rawSnippet || sourceLabel,
+    );
+    const pubDate = extractXmlTagText(body, "pubDate") || undefined;
+    out.push({
+      title,
+      url: safeUrl,
+      domain: sourceDomain || extractSearchDomain(safeUrl),
+      snippet,
+      source: "google_news_rss",
+      ...(pubDate ? { publishedAt: pubDate } : {}),
+      score: 0.96 - out.length * 0.03,
+    });
+  }
+  return out;
+}
+
+async function searchBingRss(
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal,
+): Promise<DiscoveryCandidate[]> {
+  const url = `https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}`;
+  const res = await nativeSearchGet(url, {
+    headers: {
+      Accept: "application/rss+xml, application/xml, text/xml, */*;q=0.8",
+      "Accept-Language": ARABIC_SCRIPT_RE.test(query) ? "ar,en;q=0.8" : "en-US,en;q=0.9",
+    },
+    timeoutMs: NATIVE_SEARCH_TIMEOUT_MS,
+    signal,
+    allowJinaFallback: false,
+  });
+  if (!res.ok) throw new Error(`Bing RSS HTTP ${res.status}`);
+  return parseBingRss(res.text, maxResults);
+}
+
+async function searchGoogleNewsRss(
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal,
+): Promise<DiscoveryCandidate[]> {
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`;
+  const res = await nativeSearchGet(url, {
+    headers: {
+      Accept: "application/rss+xml, application/xml, text/xml, */*;q=0.8",
+    },
+    timeoutMs: NATIVE_SEARCH_TIMEOUT_MS,
+    signal,
+    allowJinaFallback: false,
+  });
+  if (!res.ok) throw new Error(`Google News RSS HTTP ${res.status}`);
+  return parseGoogleNewsRss(res.text, maxResults);
 }
 
 async function searchWikipedia(
@@ -1176,19 +1298,51 @@ export async function discoverSources(
     }
   }
 
+  // 2b. Zero-CAPTCHA Bing Search RSS across planned sub-queries (always active alongside DDG)
+  for (const q of options.mode === "deep" ? queries : queries.slice(0, 1)) {
+    tasks.push({
+      source: "bing_rss",
+      query: q,
+      run: () => searchBingRss(q, perQueryLimit, options.signal),
+    });
+  }
+
+  // 2c. Google News RSS for freshness, 2025/2026 updates, changelogs, and deep research
+  if (options.mode === "deep" || options.intent?.freshness || options.intent?.comparison) {
+    const newsQueries =
+      options.mode === "deep"
+        ? entities.length >= 2
+          ? [
+              `${entities.slice(0, 2).join(" ")} 2025 2026`,
+              primaryQuery,
+            ]
+          : [primaryQuery]
+        : [primaryQuery];
+    for (const nq of newsQueries) {
+      tasks.push({
+        source: "google_news_rss",
+        query: nq,
+        run: () => searchGoogleNewsRss(nq, options.mode === "deep" ? 6 : 4, options.signal),
+      });
+    }
+  }
+
   // 3. Companion zero-key authority APIs (parallel, CORS-friendly everywhere!)
   if (freeSet.has("wikipedia")) {
-    tasks.push({
-      source: "wikipedia",
-      query: primaryQuery,
-      run: () => searchWikipedia(primaryQuery, options.mode === "deep" ? 4 : 3, options.signal),
-    });
-    // In multi-entity mode, also fetch English Wikipedia for the top 1-2 entities if query is Arabic
-    if (options.mode === "deep" && ARABIC_SCRIPT_RE.test(primaryQuery) && entities.length > 0) {
+    if (options.mode === "deep" && entities.length > 0) {
+      // Wikipedia OpenSearch matches article titles by prefix — search exact entity names
+      for (const ent of entities.slice(0, 2)) {
+        tasks.push({
+          source: "wikipedia",
+          query: ent,
+          run: () => searchWikipedia(ent, 2, options.signal),
+        });
+      }
+    } else {
       tasks.push({
         source: "wikipedia",
-        query: entities[0]!,
-        run: () => searchWikipedia(entities[0]!, 2, options.signal),
+        query: primaryQuery,
+        run: () => searchWikipedia(primaryQuery, options.mode === "deep" ? 4 : 3, options.signal),
       });
     }
   }
