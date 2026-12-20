@@ -1624,6 +1624,10 @@ export default function ChatScreen({
     const def = loadYSearchPreferences().defaultMode;
     return def === "deep" ? "deep" : def === "web" ? "web" : "off";
   });
+  const ysearchModeRef = useRef<YSearchComposerMode>(ysearchMode);
+  useEffect(() => {
+    ysearchModeRef.current = ysearchMode;
+  }, [ysearchMode]);
   const [expandedSourcesMsgIds, setExpandedSourcesMsgIds] = useState<Record<string, boolean>>({});
   const [unlockSheetOpen, setUnlockSheetOpen] = useState(false);
   const [saveSheetKey, setSaveSheetKey] = useState<string | null>(null);
@@ -3473,9 +3477,14 @@ ${candidate}` : candidate));
         ? listAllEnabledMcpTools(readMcpStore().servers)
         : { definitions: [] as UnifiedToolDefinition[], routeMap: new Map() };
 
+      const activeYSearchMode: YSearchComposerMode = ysearchModeRef.current;
+      const modelNoTools = isModelToolsUnsupported(selModel.provider, selModel.modelName);
+      const shouldPrefetchYSearch =
+        activeYSearchMode === "deep" || (activeYSearchMode === "web" && modelNoTools);
+
       const activeTools: UnifiedToolDefinition[] = [
         ...(autoLearnEnabled ? LOCAL_MEMORY_TOOLS : []),
-        ...(ysearchMode !== "off" ? YSEARCH_TOOLS : []),
+        ...(activeYSearchMode !== "off" && !shouldPrefetchYSearch ? YSEARCH_TOOLS : []),
         ...LOCAL_MINIAPP_TOOLS,
         ...mcpBundle.definitions,
       ];
@@ -3492,9 +3501,7 @@ ${candidate}` : candidate));
       }
 
       if (autoLearnEnabled) {
-        const memDirective = buildAutoMemorySystemPrompt(
-          isModelToolsUnsupported(selModel.provider, selModel.modelName),
-        );
+        const memDirective = buildAutoMemorySystemPrompt(modelNoTools);
         finalReqMsgs =
           finalReqMsgs[0]?.role === "system"
             ? [
@@ -3504,9 +3511,9 @@ ${candidate}` : candidate));
             : [{ role: "system", content: memDirective }, ...finalReqMsgs];
       }
 
-      if (ysearchMode !== "off") {
-        const modelNoTools = isModelToolsUnsupported(selModel.provider, selModel.modelName);
-        if (modelNoTools) {
+      if (activeYSearchMode !== "off") {
+        if (shouldPrefetchYSearch) {
+          const isDeepMode = activeYSearchMode === "deep";
           const cleanSearchQuery = lastUserMsg
             ? extractCleanSearchQuery(lastUserMsg.text, lastUserMsg.pastedContents)
             : extractCleanSearchQuery(lastUserText);
@@ -3516,16 +3523,22 @@ ${candidate}` : candidate));
             type: "web_search",
             status: "running",
             query: cleanQuery,
-            label: tr(
-              `البحث عن «${cleanQuery.slice(0, 60)}»`,
-              `Recherche « ${cleanQuery.slice(0, 60)} »`,
-              `Searching «${cleanQuery.slice(0, 60)}»`,
-            ),
+            label: isDeepMode
+              ? tr(
+                  `بحث عميق عن «${cleanQuery.slice(0, 60)}»`,
+                  `Recherche approfondie « ${cleanQuery.slice(0, 60)} »`,
+                  `Deep research «${cleanQuery.slice(0, 60)}»`,
+                )
+              : tr(
+                  `البحث عن «${cleanQuery.slice(0, 60)}»`,
+                  `Recherche « ${cleanQuery.slice(0, 60)} »`,
+                  `Searching «${cleanQuery.slice(0, 60)}»`,
+                ),
           });
           try {
             const prefetched = await runMultiSourceSearch(cleanSearchQuery, {
-              mode: ysearchMode === "deep" ? "deep" : "auto",
-              maxResults: ysearchMode === "deep" ? 18 : 6,
+              mode: isDeepMode ? "deep" : "auto",
+              maxResults: isDeepMode ? 18 : 6,
               signal: ctrl.signal,
               onStatus: (statusLabel) => {
                 upsertActivity({
@@ -3557,16 +3570,29 @@ ${candidate}` : candidate));
               140,
             );
             if (prefetched.results.length === 0) {
+              const diagReason = prefetched.diagnostics
+                .filter((d) => !d.ok && d.error)
+                .map((d) => `${d.source}: ${d.error}`)
+                .slice(0, 2)
+                .join("; ")
+                .slice(0, 120);
+              const shortReason = diagReason || "no matching live results";
               upsertActivity({
                 id: "ysearch_prefetch",
                 type: "web_search",
                 status: "error",
                 query: resolvedLabelQuery || cleanQuery,
-                label: tr(
-                  "أعاد البحث في الويب 0 مصادر حية — تحقّق من الاتصال",
-                  "La recherche web a retourné 0 source en direct — vérifiez la connexion",
-                  "Web search returned 0 live sources — check connection",
-                ),
+                label: isDeepMode
+                  ? tr(
+                      `أعاد YSearch Deep 0 مصادر: ${shortReason}`,
+                      `YSearch Deep a retourné 0 source : ${shortReason}`,
+                      `YSearch Deep returned 0 sources: ${shortReason}`,
+                    )
+                  : tr(
+                      `أعاد البحث في الويب 0 مصادر: ${shortReason}`,
+                      `La recherche web a retourné 0 source : ${shortReason}`,
+                      `Web search returned 0 sources: ${shortReason}`,
+                    ),
                 results: [],
               });
             } else {
@@ -3575,11 +3601,17 @@ ${candidate}` : candidate));
                 type: "web_search",
                 status: "done",
                 query: resolvedLabelQuery || cleanQuery,
-                label: tr(
-                  `البحث عن «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}»`,
-                  `Recherche « ${(resolvedLabelQuery || cleanQuery).slice(0, 60)} »`,
-                  `Searched «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}»`,
-                ),
+                label: isDeepMode
+                  ? tr(
+                      `بحث عميق «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}» (${mappedResults.length})`,
+                      `Recherche approfondie « ${(resolvedLabelQuery || cleanQuery).slice(0, 60)} » (${mappedResults.length})`,
+                      `Deep searched «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}» (${mappedResults.length})`,
+                    )
+                  : tr(
+                      `البحث عن «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}»`,
+                      `Recherche « ${(resolvedLabelQuery || cleanQuery).slice(0, 60)} »`,
+                      `Searched «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}»`,
+                    ),
                 results: mappedResults,
               });
             }
@@ -3593,7 +3625,7 @@ ${candidate}` : candidate));
                 url: sanitizeExternalUrl(p.url) || undefined,
               });
             });
-            if (ysearchMode === "deep" && prefetched.results.length > 0) {
+            if (isDeepMode && prefetched.results.length > 0) {
               upsertActivity({
                 id: "ysearch_writing",
                 type: "thinking",
@@ -3614,17 +3646,29 @@ ${candidate}` : candidate));
                     ]
                   : [{ role: "system", content: fallbackCtx }, ...finalReqMsgs];
             }
-          } catch {
+          } catch (searchErr) {
+            const errReason = (
+              searchErr instanceof Error ? searchErr.message : "network error"
+            )
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 120);
             upsertActivity({
               id: "ysearch_prefetch",
               type: "web_search",
               status: "error",
               query: cleanQuery,
-              label: tr(
-                "أعاد البحث في الويب 0 مصادر حية — تحقّق من الاتصال",
-                "La recherche web a retourné 0 source en direct — vérifiez la connexion",
-                "Web search returned 0 live sources — check connection",
-              ),
+              label: isDeepMode
+                ? tr(
+                    `أعاد YSearch Deep 0 مصادر: ${errReason || "network error"}`,
+                    `YSearch Deep a retourné 0 source : ${errReason || "network error"}`,
+                    `YSearch Deep returned 0 sources: ${errReason || "network error"}`,
+                  )
+                : tr(
+                    `أعاد البحث في الويب 0 مصادر: ${errReason || "network error"}`,
+                    `La recherche web a retourné 0 source : ${errReason || "network error"}`,
+                    `Web search returned 0 sources: ${errReason || "network error"}`,
+                  ),
             });
             const zeroWarn = formatYSearchZeroSourcesWarning(cleanSearchQuery);
             finalReqMsgs =
@@ -3636,7 +3680,7 @@ ${candidate}` : candidate));
                 : [{ role: "system", content: zeroWarn }, ...finalReqMsgs];
           }
         } else {
-          const ysearchDirective = buildYSearchSystemPrompt(ysearchMode);
+          const ysearchDirective = buildYSearchSystemPrompt(activeYSearchMode);
           finalReqMsgs =
             finalReqMsgs[0]?.role === "system"
               ? [
@@ -3689,7 +3733,7 @@ ${candidate}` : candidate));
               hasImages: loopMessages.some(
                 (m) => m.role === "user" && Boolean(m.images && m.images.length > 0),
               ),
-              isDeepSearch: ysearchMode === "deep",
+              isDeepSearch: activeYSearchMode === "deep",
             },
           },
           {
@@ -7949,7 +7993,10 @@ ${candidate}` : candidate));
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setYsearchMode(opt.id)}
+                        onClick={() => {
+                          ysearchModeRef.current = opt.id;
+                          setYsearchMode(opt.id);
+                        }}
                         aria-pressed={active}
                         data-testid={`button-composer-ysearch-${opt.id}`}
                         style={{

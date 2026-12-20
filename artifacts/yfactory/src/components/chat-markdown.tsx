@@ -353,7 +353,7 @@ function renderInline(
   const text = fadeWords ? stabilizeStreamingInlineSyntax(rawText) : rawText;
   const nodes: ReactNode[] = [];
   const tokenRegex =
-    /`([^`]+)`|\$([^\s$][^$]*[^\s$]|[^\s$])\$|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]"'»]+)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*|((?:\[\d{1,2}(?:\s*,\s*\d{1,2})*\])+)/g;
+    /`([^`]+)`|\$([^\s$][^$]*[^\s$]|[^\s$])\$|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]"'»]+)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*|((?:\[\d{1,2}(?:\s*,\s*\d{1,2})*\])+)|(<br\s*\/?>)/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let tokenIndex = 0;
@@ -486,6 +486,8 @@ function renderInline(
       } else {
         nodes.push(rawCluster);
       }
+    } else if (match[10] !== undefined) {
+      nodes.push(<br key={key} />);
     }
     lastIndex = tokenRegex.lastIndex;
   }
