@@ -1001,13 +1001,46 @@ export function matchEntitiesInCandidate(
   return matched;
 }
 
+const DIRECT_VENDOR_PRICING_DOMAIN_RE =
+  /(^|\.)(openai\.com|anthropic\.com|claude\.com|ai\.google\.dev|aistudio\.google\.com|deepseek\.com)$/i;
+
+const INDIRECT_RESELLER_MIRROR_RE =
+  /cloud\.google\.com\/vertex-ai|aws\.amazon\.com\/bedrock|azure\.microsoft\.com\/.*(?:openai|ai-foundry)|\/vertex-ai\//i;
+
+const STRICT_ACADEMIC_QUERY_RE =
+  /\b(arxiv|paper|study|research paper|algorithm|dataset|benchmark paper)\b|ورقة بحثية|دراسة علمية|بحث أكاديمي/i;
+
+const STRICT_CODE_QUERY_RE =
+  /\b(github|open[- ]?source|repo|repository|library|sdk|framework|npm|pip|cargo)\b|مفتوح المصدر|مستودع|مكتبة/i;
+
+/**
+ * Exports pure intent-gate helpers so tests can verify provider gating without network calls.
+ */
+export function shouldRunArxivProvider(
+  query: string,
+  mode: DiscoveryOptions["mode"],
+  intent?: Partial<QueryIntent>,
+): boolean {
+  return mode === "academic" || Boolean(intent?.academic) || STRICT_ACADEMIC_QUERY_RE.test(query);
+}
+
+export function shouldRunGitHubProvider(
+  query: string,
+  mode: DiscoveryOptions["mode"],
+  intent?: Partial<QueryIntent>,
+): boolean {
+  return mode === "code" || Boolean(intent?.code) || STRICT_CODE_QUERY_RE.test(query);
+}
+
 /**
  * Scores a candidate URL for authority, freshness, official-docs signals,
- * and entity relevance while penalizing SEO farms, login walls, and stubs.
+ * and entity relevance while penalizing SEO farms, login walls, stubs, and
+ * (on direct pricing queries) indirect cloud reseller mirrors.
  */
 export function scoreCandidateAuthority(
   candidate: DiscoveryCandidate,
   entities: ReadonlyArray<string> = [],
+  intent?: Partial<QueryIntent>,
 ): number {
   let score = candidate.score ?? 0.65;
   const domain = (candidate.domain || extractSearchDomain(candidate.url)).toLowerCase();
@@ -1049,8 +1082,21 @@ export function scoreCandidateAuthority(
     }
   }
 
+  // For direct API/product pricing queries, boost direct vendor pricing/docs pages
+  // and mildly penalize indirect cloud reseller mirrors (Vertex AI / Bedrock quotas)
+  if (intent?.pricing || intent?.api) {
+    if (DIRECT_VENDOR_PRICING_DOMAIN_RE.test(domain)) {
+      score += 0.32;
+    } else if (INDIRECT_RESELLER_MIRROR_RE.test(urlLower)) {
+      const wantsReseller = entities.some((e) => /google cloud|aws|azure|vertex|bedrock/i.test(e));
+      if (!wantsReseller) {
+        score -= 0.24;
+      }
+    }
+  }
+
   // Concrete numerical / pricing / limit density bonus
-  if (/\$|\bfree tier\b|\bper month\b|\brpm\b|\bmau\b|\b\d+\s*(gb|mb|ms|req|requests)\b/i.test(candidate.snippet)) {
+  if (/\$|\bfree tier\b|\bper month\b|\bper million\b|\brpm\b|\brpd\b|\btpm\b|\bmau\b|\b\d+\s*(gb|mb|ms|req|requests)\b/i.test(candidate.snippet)) {
     score += 0.12;
   }
 
@@ -1070,6 +1116,7 @@ export function rankAndDiversifyCandidates(
   rawCandidates: ReadonlyArray<DiscoveryCandidate>,
   options: {
     entities?: ReadonlyArray<string>;
+    intent?: Partial<QueryIntent>;
     maxResults: number;
     maxPerDomain?: number;
   },
@@ -1096,6 +1143,7 @@ export function rankAndDiversifyCandidates(
     const computedScore = scoreCandidateAuthority(
       { ...item, url: safeUrl, domain },
       entities,
+      options.intent,
     );
 
     const existing = byKey.get(key);
@@ -1347,7 +1395,7 @@ export async function discoverSources(
     }
   }
 
-  if (freeSet.has("github") && (options.mode === "deep" || options.mode === "code" || options.intent?.code)) {
+  if (freeSet.has("github") && shouldRunGitHubProvider(primaryQuery, options.mode, options.intent)) {
     const ghQuery = entities.length >= 2 ? entities[0]! : primaryQuery;
     tasks.push({
       source: "github",
@@ -1372,7 +1420,7 @@ export async function discoverSources(
     }
   }
 
-  if (freeSet.has("arxiv") && (options.mode === "academic" || options.intent?.academic || (options.mode === "deep" && !options.intent?.pricing))) {
+  if (freeSet.has("arxiv") && shouldRunArxivProvider(primaryQuery, options.mode, options.intent)) {
     tasks.push({
       source: "arxiv",
       query: primaryQuery,
@@ -1433,6 +1481,7 @@ export async function discoverSources(
 
   const results = rankAndDiversifyCandidates(allItems, {
     entities,
+    intent: options.intent,
     maxResults: options.maxResults,
     maxPerDomain: 2,
   });

@@ -9,6 +9,7 @@
  */
 
 import {
+  countNumericPricingEvidence,
   deepReadPages,
   selectDeepReadTargets,
   type DeepReadPageResult,
@@ -24,6 +25,7 @@ import {
 import {
   detectMissingEntities,
   discoverSources,
+  matchEntitiesInCandidate,
   normalizeCanonicalUrl,
   rankAndDiversifyCandidates,
   type ByokPostHandler,
@@ -217,15 +219,16 @@ export async function runMultiSourceSearch(
   let combinedCandidates: DiscoveryCandidate[] = [...round1.results];
   const diagnostics: YSearchSourceDiagnostic[] = [...round1.diagnostics];
   const deepPages: DeepReadPageResult[] = [];
+  const executedQueries: string[] = [...subQueries];
   let round2Triggered = false;
 
   options.onStatus?.(
     `Searching ${combinedCandidates.length} source${combinedCandidates.length === 1 ? "" : "s"} across web & official docs...`,
   );
 
-  // Stage 3: Deep Research — parallel top 5–6 page reads + local BM25 passage extraction
+  // Stage 3: Deep Research — parallel top 8 page reads + local BM25 passage extraction
   if (isDeep && combinedCandidates.length > 0 && !options.signal?.aborted) {
-    const readCount = Math.min(6, combinedCandidates.length);
+    const readCount = Math.min(8, combinedCandidates.length);
     const topTargets = selectDeepReadTargets(combinedCandidates, plan.entities, readCount);
 
     if (topTargets.length > 0) {
@@ -235,7 +238,7 @@ export async function runMultiSourceSearch(
       const readResults = await deepReadPages(topTargets, query, {
         entities: plan.entities,
         maxPassagesPerPage: 3,
-        totalBudgetChars: 16_000,
+        totalBudgetChars: 20_000,
         timeoutMs: 9_000,
         concurrency: 4,
         signal: options.signal,
@@ -243,16 +246,45 @@ export async function runMultiSourceSearch(
       deepPages.push(...readResults);
     }
 
-    // Stage 4: Automatic Round-2 gap-check & rescue search for under-covered entities
+    // Stage 4: Automatic Round-2 gap-check & numeric-evidence rescue for under-covered entities
     if (!options.signal?.aborted && plan.entities.length > 0) {
       const readUrlSet = new Set(deepPages.map((p) => p.url));
-      const missingEntities = detectMissingEntities(plan.entities, combinedCandidates, readUrlSet, 2);
+      const missingCoverage = detectMissingEntities(
+        plan.entities,
+        combinedCandidates,
+        readUrlSet,
+        2,
+      );
+
+      // Numeric-evidence gap check: on pricing/limits queries, rescue any entity with < 2 concrete figures
+      const missingNumeric: string[] = [];
+      if (plan.intent.pricing || plan.intent.limits) {
+        for (const entity of plan.entities) {
+          const entityPages = deepPages.filter(
+            (p) =>
+              matchEntitiesInCandidate(
+                { title: p.title, url: p.url, domain: p.domain, snippet: p.evidenceText },
+                [entity],
+              ).length > 0,
+          );
+          const totalFigures = entityPages.reduce(
+            (sum, p) => sum + countNumericPricingEvidence(p.evidenceText),
+            0,
+          );
+          if (totalFigures < 2) {
+            missingNumeric.push(entity);
+          }
+        }
+      }
+
+      const missingEntities = Array.from(new Set([...missingCoverage, ...missingNumeric]));
 
       if (missingEntities.length > 0) {
         const rescueQueries = buildRescueQueries(missingEntities, plan.intent);
         if (rescueQueries.length > 0) {
           round2Triggered = true;
-          options.onStatus?.("Verifying missing details (Round 2)...");
+          executedQueries.push(...rescueQueries);
+          options.onStatus?.("Verifying missing pricing & limits (Round 2)...");
           const { controller: r2Ctrl, cleanup: r2Cleanup } = createLinkedAbortController(
             options.signal,
             ROUND_2_TIMEOUT_MS,
@@ -263,7 +295,7 @@ export async function runMultiSourceSearch(
               entities: missingEntities,
               intent: plan.intent,
               mode: "deep",
-              maxResults: 6,
+              maxResults: 8,
               enabledFreeSources,
               byokKeys,
               byokPost: byokPostAdapter,
@@ -273,21 +305,21 @@ export async function runMultiSourceSearch(
             diagnostics.push(...r2Discovery.diagnostics);
             combinedCandidates.push(...r2Discovery.results);
 
-            // Deep-read the #1 official page for each rescued entity (within remaining budget)
+            // Deep-read the #1 static-HTML/table hit for each rescued entity
             if (!r2Ctrl.signal.aborted && r2Discovery.results.length > 0) {
               const alreadyRead = new Set(deepPages.map((p) => normalizeCanonicalUrl(p.url)));
               const r2Targets = selectDeepReadTargets(
                 r2Discovery.results.filter((c) => !alreadyRead.has(normalizeCanonicalUrl(c.url))),
                 missingEntities,
-                Math.min(2, missingEntities.length),
+                Math.min(4, missingEntities.length),
               );
               if (r2Targets.length > 0) {
                 const r2Pages = await deepReadPages(r2Targets, query, {
                   entities: missingEntities,
                   maxPassagesPerPage: 2,
-                  totalBudgetChars: 4_500,
-                  timeoutMs: 5_000,
-                  concurrency: 2,
+                  totalBudgetChars: 6_000,
+                  timeoutMs: 6_000,
+                  concurrency: 4,
                   signal: r2Ctrl.signal,
                 });
                 deepPages.push(...r2Pages);
@@ -314,6 +346,7 @@ export async function runMultiSourceSearch(
       ),
     ).slice(0, 3);
     if (safetyQueries.length > 0) {
+      executedQueries.push(...safetyQueries);
       options.onStatus?.("Running web search fallback...");
       const { controller: fbCtrl, cleanup: fbCleanup } = createLinkedAbortController(
         options.signal,
@@ -353,6 +386,7 @@ export async function runMultiSourceSearch(
   // Final merge, canonical dedup, authority re-rank, and entity-balanced diversity cap (1..N)
   const finalCandidates = rankAndDiversifyCandidates(combinedCandidates, {
     entities: plan.entities,
+    intent: plan.intent,
     maxResults,
     maxPerDomain: 2,
   });
@@ -381,7 +415,7 @@ export async function runMultiSourceSearch(
     totalLatencyMs: Date.now() - startedAt,
     language: plan.language,
     entities: plan.entities,
-    plannedQueries: subQueries,
+    plannedQueries: Array.from(new Set(executedQueries)),
     round2Triggered,
   };
 }

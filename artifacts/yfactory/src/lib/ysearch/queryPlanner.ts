@@ -49,9 +49,9 @@ const ARCHITECTURE_RE =
 const TRAPS_RE =
   /\b(trap|traps|gotcha|gotchas|caveat|caveats|hidden|catch|pitfall|pitfalls|downside|downsides|cons|disadvantage|disadvantages|complaint|complaints|issue|issues|problem|problems|workaround|surprise|pi[eè]ge|pi[eè]ges|inconv[eé]nients|probl[eè]mes|cach[eé])\b|فخ|فخاخ|عيوب|مشاكل|مشكلة|مخفي|مخفية|خفي|خفية|ثغرة|ثغرات|سلبيات|مفاجآت|خدعة|تحذير|تحذيرات/i;
 const ACADEMIC_RE =
-  /\b(paper|study|research|arxiv|journal|theorem|dataset|benchmark|llm|transformer|diffusion|survey|citation|clinical|pubmed|doi|etude|recherche|article scientifique)\b|بحث|دراسة|ورقة علمية|خوارزمية|أبحاث|مقال علمي/i;
+  /\b(arxiv|paper|study|research paper|journal|theorem|dataset|benchmark paper|survey|citation|clinical|pubmed|doi|article scientifique)\b|ورقة بحثية|دراسة علمية|بحث أكاديمي|مقال علمي/i;
 const CODE_RE =
-  /\b(github|repo|repository|library|sdk|npm|pip|cargo|api|framework|typescript|javascript|python|rust|react|capacitor|android|kotlin|error|exception|bug|code|deploy|hosting|worker|workers)\b|كود|برمجة|مكتبة|مستودع|تطبيق|استضافة|خطأ/i;
+  /\b(github|open[- ]?source|repo|repository|library|sdk|npm|pip|cargo|framework|typescript|javascript|python|rust|react|capacitor|android|kotlin|error|exception|bug|code)\b|مفتوح المصدر|مستودع|مكتبة|كود|برمجة/i;
 
 type EntityAlias = {
   canonical: string;
@@ -83,7 +83,7 @@ const KNOWN_ENTITIES: ReadonlyArray<EntityAlias> = [
   { canonical: "DigitalOcean", patterns: [/\bdigital\s*ocean\b/i, /ديجيتال\s*أوشن|ديجيتال\s*اوشن/i] },
   { canonical: "OpenAI", patterns: [/\bopenai\b|\bgpt-?[45o]\b|\bchatgpt\b/i, /أوبن\s*إيه\s*آي|اوبن\s*اي\s*اي|شات\s*جي\s*بي\s*تي/i] },
   { canonical: "Anthropic", patterns: [/\banthropic\b|\bclaude\b/i, /أنثروبيك|انثروبيك|كلود/i] },
-  { canonical: "Gemini", patterns: [/\bgemini\b|\bgoogle ai\b/i, /جيميني|جيميناي|جيمناي/i] },
+  { canonical: "Gemini", patterns: [/\bgemini\b|\bgoogle ai(\s+studio)?\b|\baistudio\b/i, /جيميني|جيميناي|جيمناي/i] },
   { canonical: "DeepSeek", patterns: [/\bdeepseek\b/i, /ديب\s*سيك|ديبسيك/i] },
   { canonical: "Groq", patterns: [/\bgroq\b/i, /جروك|غروك/] },
   { canonical: "Grok", patterns: [/\bgrok\b|\bxai\b/i] },
@@ -288,8 +288,13 @@ export function extractQueryEntities(query: string, maxEntities = 6): string[] {
 }
 
 function buildEntityFocusKeywords(intent: QueryIntent): string {
+  if (intent.pricing && intent.api) {
+    return "API pricing 2026 per million tokens free tier limits";
+  }
+  if (intent.pricing) {
+    return "pricing plans limits 2026";
+  }
   const tokens: string[] = [];
-  if (intent.pricing) tokens.push("pricing", "free tier");
   if (intent.limits) tokens.push("limits", "quotas");
   if (intent.traps) tokens.push("limitations", "hidden limits");
   if (intent.api) tokens.push("API docs");
@@ -383,28 +388,19 @@ export function buildDeterministicQueryPlan(
   const focusKeywords = buildEntityFocusKeywords(intent);
 
   if (entities.length >= 2) {
-    // 1. Dedicated official-info sub-query for EVERY detected entity (never drop any!)
-    for (const entity of entities.slice(0, 4)) {
+    // 1. Dedicated English sub-query for EVERY detected entity (never drop any, up to 5 + 1 cross-entity)
+    const perEntityCap = entities.length >= 6 ? 6 : 5;
+    for (const entity of entities.slice(0, perEntityCap)) {
       candidates.push(`${entity} ${focusKeywords}`);
     }
-    // 2. If there are 5+ entities, add them before comparative queries
-    for (const entity of entities.slice(4, 5)) {
-      candidates.push(`${entity} ${focusKeywords}`);
-    }
-    // 3. Comparative / changelog / traps query
+    // 2. Cross-entity 2026 comparison / changelog / traps query
     const pairLabel = entities.slice(0, 4).join(" vs ");
     if (intent.traps) {
-      candidates.push(`${pairLabel} hidden limits gotchas changelog 2025 2026`);
+      candidates.push(`${pairLabel} hidden limits gotchas changelog 2026`);
+    } else if (intent.pricing) {
+      candidates.push(`${pairLabel} pricing comparison updates 2026`);
     } else {
       candidates.push(`${pairLabel} comparison changelog updates 2025 2026`);
-    }
-    // 4. Keep native query angle or changelog angle if slot remains
-    if (candidates.length < 6) {
-      if (language === "ar" || language === "fr") {
-        candidates.push(originalQuery.slice(0, 140));
-      } else {
-        candidates.push(`${entities[0]} ${entities[1]} free tier changelog updates 2026`);
-      }
     }
   } else {
     // Single deep topic: 4–5 distinct investigative angles
@@ -483,18 +479,18 @@ export async function planQueriesWithOptionalLlm(
 }
 
 /**
- * Builds focused Round-2 rescue queries for entities missing adequate coverage.
+ * Builds focused Round-2 rescue queries for entities missing adequate coverage or pricing figures.
  */
 export function buildRescueQueries(
   missingEntities: ReadonlyArray<string>,
   intent: QueryIntent,
 ): string[] {
   const out: string[] = [];
-  for (const entity of missingEntities.slice(0, 2)) {
+  for (const entity of missingEntities.slice(0, 4)) {
     const clean = entity.trim();
     if (!clean) continue;
     if (intent.pricing || intent.limits) {
-      out.push(`${clean} official pricing limits docs 2026`);
+      out.push(`${clean} pricing table 2026 cost per million tokens`);
     } else if (intent.api) {
       out.push(`${clean} official API documentation limits 2026`);
     } else {

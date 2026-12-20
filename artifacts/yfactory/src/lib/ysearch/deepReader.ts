@@ -40,6 +40,99 @@ export type DeepReadPageResult = {
   transport: "capacitor-http" | "web-fetch" | "jina-fallback";
 };
 
+const PRICING_OR_LIMITS_QUERY_RE =
+  /\b(pricing|price|prices|cost|costs|free tier|free plan|rate limit|rate limits|token|tokens|quota|quotas|limits?)\b|سعر|تسعير|أسعار|اسعار|مجانية|مجاني|حدود|حد/i;
+
+const CONCRETE_METRIC_TOKEN_RE =
+  /\$|€|\b(?:USD|RPM|RPD|TPM|million|GB|MB)\b|\/mo\b|شهر/gi;
+
+const NUMERIC_PRICING_FIGURE_RE =
+  /\$\s*\d+(?:[.,]\d+)?|€\s*\d+(?:[.,]\d+)?|\b\d+(?:[.,]\d+)?\s*(?:USD|EUR|\/1M|\/M|per\s+1M|per\s+million|RPM|RPD|TPM|GB|MB|\/mo)\b/gi;
+
+const SPA_OR_CHALLENGE_RE =
+  /enable\s+javascript|just\s+a\s+moment|checking\s+your\s+browser|<div[^>]+id=["'](?:root|app|__next)["'][^>]*>\s*<\/div>/i;
+
+const NEXT_DATA_RE = /__NEXT_DATA__/i;
+
+export const JINA_FALLBACK_TIMEOUT_MS = 9_000;
+
+export function isPricingOrLimitsQuery(query: string): boolean {
+  return PRICING_OR_LIMITS_QUERY_RE.test(query);
+}
+
+export function countConcreteMetricTokens(text: string): number {
+  if (!text) return 0;
+  const matches = text.match(CONCRETE_METRIC_TOKEN_RE);
+  return matches ? matches.length : 0;
+}
+
+export function countNumericPricingEvidence(text: string): number {
+  if (!text) return 0;
+  const matches = text.match(NUMERIC_PRICING_FIGURE_RE);
+  return matches ? matches.length : 0;
+}
+
+/**
+ * Strips Jina Reader boilerplate headers (`Title:`, `URL Source:`, `Published Time:`, `Markdown Content:`).
+ */
+export function stripJinaBoilerplate(raw: string): { title?: string; content: string } {
+  if (!raw) return { content: "" };
+  let title: string | undefined;
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  let idx = 0;
+
+  while (idx < Math.min(lines.length, 15)) {
+    const line = (lines[idx] ?? "").trim();
+    if (!line) {
+      idx += 1;
+      continue;
+    }
+    if (/^Title:\s*/i.test(line)) {
+      const parsed = line.replace(/^Title:\s*/i, "").trim();
+      if (parsed) title = parsed.slice(0, 180);
+      idx += 1;
+      continue;
+    }
+    if (/^(?:URL Source|Published Time|Warning|Target URL):\s*/i.test(line)) {
+      idx += 1;
+      continue;
+    }
+    if (/^Markdown Content:\s*$/i.test(line)) {
+      idx += 1;
+      break;
+    }
+    if (/^Markdown Content:\s*/i.test(line)) {
+      lines[idx] = line.replace(/^Markdown Content:\s*/i, "");
+      break;
+    }
+    break;
+  }
+
+  return {
+    ...(title ? { title } : {}),
+    content: lines.slice(idx).join("\n").trim(),
+  };
+}
+
+/**
+ * Detects JS-rendered SPA shells, bot challenges, or pricing pages missing concrete metric figures
+ * so deepReader can automatically rescue them via `https://r.jina.ai/<url>`.
+ */
+export function shouldTriggerJinaSpaFallback(
+  rawHtml: string,
+  extractedText: string,
+  query: string,
+): boolean {
+  const cleanLen = extractedText.trim().length;
+  if (cleanLen < 900) return true;
+  if (SPA_OR_CHALLENGE_RE.test(rawHtml)) return true;
+  if (NEXT_DATA_RE.test(rawHtml) && cleanLen < 2_200) return true;
+  if (isPricingOrLimitsQuery(query) && countConcreteMetricTokens(extractedText) < 2) {
+    return true;
+  }
+  return false;
+}
+
 const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED]/g;
 const ARABIC_TATWEEL_RE = /\u0640/g;
 const ALEF_VARIANTS_RE = /[أإآٱ]/g;
@@ -445,15 +538,28 @@ export function rankPassagesWithBm25(
 
 /* ==================== TARGET SELECTION & PARALLEL READER ==================== */
 
+function candidateHasStructuredPricingSignal(c: DiscoveryCandidate): boolean {
+  const hay = `${c.title} ${c.url} ${c.snippet}`;
+  return /\$|€|\b(?:2025|2026|pricing|changelog|per\s+million|rpm|rpd|tpm|free tier)\b/i.test(hay);
+}
+
 /**
- * Picks the top 5–6 highest-authority URLs across distinct entities/domains,
- * ensuring every entity in a comparison has at least 1 deep-read page when available.
+ * Picks up to `maxPages` (default 8) highest-authority URLs across distinct entities/domains:
+ * - Strictly disqualifies URLs matching ZERO detected entities when `entities.length > 0`.
+ * - Round-robin slot reservation: guarantees #1 best page per entity first, then #2 best page
+ *   per entity (preferring pricing tables / 2026 changelogs), then fills remaining slots.
  */
 export function selectDeepReadTargets(
   candidates: ReadonlyArray<DiscoveryCandidate>,
   entities: ReadonlyArray<string>,
-  maxPages = 6,
+  maxPages = 8,
 ): DiscoveryCandidate[] {
+  // Pre-read entity relevance filter: kill off-topic noise when entities are known
+  const hasEntities = entities.length > 0;
+  const eligible = hasEntities
+    ? candidates.filter((c) => matchEntitiesInCandidate(c, entities).length > 0)
+    : [...candidates];
+
   const picked: DiscoveryCandidate[] = [];
   const seenUrl = new Set<string>();
   const seenDomain = new Set<string>();
@@ -471,28 +577,60 @@ export function selectDeepReadTargets(
     return true;
   };
 
-  // 1. Guarantee 1 top page per extracted entity first
-  for (const entity of entities) {
-    if (picked.length >= maxPages) break;
-    const bestForEntity = candidates.find(
-      (c) =>
-        !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
-        matchEntitiesInCandidate(c, [entity]).length > 0,
-    );
-    if (bestForEntity) {
-      tryAdd(bestForEntity, false) || tryAdd(bestForEntity, true);
+  if (hasEntities) {
+    // 1. Round-robin Pass 1: guarantee #1 highest-relevance page per detected entity
+    for (const entity of entities) {
+      if (picked.length >= maxPages) break;
+      const bestForEntity = eligible.find(
+        (c) =>
+          !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
+          matchEntitiesInCandidate(c, [entity]).length > 0 &&
+          !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
+      ) ?? eligible.find(
+        (c) =>
+          !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
+          matchEntitiesInCandidate(c, [entity]).length > 0,
+      );
+      if (bestForEntity) {
+        tryAdd(bestForEntity, false) || tryAdd(bestForEntity, true);
+      }
+    }
+
+    // 2. Round-robin Pass 2: fill remaining slots with #2 best page per entity
+    //    (prioritizing concrete pricing tables / 2026 changelogs)
+    for (const entity of entities) {
+      if (picked.length >= maxPages) break;
+      const matchesForEntity = eligible.filter(
+        (c) =>
+          !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
+          matchEntitiesInCandidate(c, [entity]).length > 0,
+      );
+      const preferred =
+        matchesForEntity.find(
+          (c) =>
+            candidateHasStructuredPricingSignal(c) &&
+            !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
+        ) ??
+        matchesForEntity.find(
+          (c) => !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
+        ) ??
+        matchesForEntity.find((c) => candidateHasStructuredPricingSignal(c)) ??
+        matchesForEntity[0];
+      if (preferred) {
+        tryAdd(preferred, false) || tryAdd(preferred, true);
+      }
     }
   }
 
-  // 2. Fill remaining slots with highest-authority distinct domains
-  for (const c of candidates) {
+  // 3. Fill remaining slots with highest-authority distinct domains from eligible pool only
+  for (const c of eligible) {
     if (picked.length >= maxPages) break;
     tryAdd(c, false);
   }
 
-  // 3. Relax domain uniqueness only if we still have fewer than 3 targets
-  if (picked.length < Math.min(3, maxPages)) {
-    for (const c of candidates) {
+  // 4. Relax domain uniqueness within eligible pool if slots remain
+  if (picked.length < maxPages) {
+    for (const c of eligible) {
       if (picked.length >= maxPages) break;
       tryAdd(c, true);
     }
@@ -501,9 +639,31 @@ export function selectDeepReadTargets(
   return picked;
 }
 
+function isJinaExtractionBetter(
+  jinaText: string,
+  directText: string,
+  query: string,
+): boolean {
+  const jinaClean = jinaText.trim();
+  const directClean = directText.trim();
+  if (jinaClean.length < 150) return false;
+  if (directClean.length < 150) return true;
+
+  const jinaMetrics = countConcreteMetricTokens(jinaClean);
+  const directMetrics = countConcreteMetricTokens(directClean);
+  if (isPricingOrLimitsQuery(query) && jinaMetrics > directMetrics) return true;
+  if (jinaMetrics >= directMetrics + 2) return true;
+
+  const jinaHasTable = jinaClean.includes("|") && /\|[-:\s]+\|/.test(jinaClean);
+  const directHasTable = directClean.includes("|");
+  if (jinaHasTable && !directHasTable) return true;
+
+  return jinaClean.length > directClean.length * 1.15;
+}
+
 /**
- * Deep-reads target pages in parallel (concurrency = 4) and extracts the top 2–3
- * BM25-ranked passages per page within the global evidence budget (~16,000 chars).
+ * Deep-reads target pages in parallel (concurrency = 4), rescues sparse/SPA/price-missing
+ * HTML pages automatically via `https://r.jina.ai/<url>`, and extracts top BM25 passages.
  */
 export async function deepReadPages(
   targets: ReadonlyArray<DiscoveryCandidate>,
@@ -548,26 +708,67 @@ export async function deepReadPages(
         allowJinaFallback: true,
       });
 
-      if (!res.ok || !res.text.trim()) {
-        throw new Error(`HTTP ${res.status} empty response`);
+      const contentType = (res.contentType || "").toLowerCase();
+      let finalTransport: DeepReadPageResult["transport"] = res.transport;
+      let resolvedTitle = target.title || target.domain;
+      let resolvedText = "";
+      let rawHtml = "";
+
+      if (res.ok && res.text.trim()) {
+        if (res.transport === "jina-fallback") {
+          const cleaned = stripJinaBoilerplate(res.text);
+          resolvedTitle = cleaned.title || resolvedTitle;
+          resolvedText = cleaned.content.slice(0, DEEP_READ_MAX_HTML_BYTES);
+        } else if (
+          contentType.includes("text/plain") ||
+          contentType.includes("text/markdown") ||
+          contentType.includes("application/json")
+        ) {
+          resolvedText = res.text.slice(0, DEEP_READ_MAX_HTML_BYTES);
+        } else {
+          rawHtml = res.text;
+          const extracted = extractStructuredTextFromHtml(res.text, resolvedTitle);
+          resolvedTitle = extracted.title || resolvedTitle;
+          resolvedText = extracted.text;
+        }
       }
 
-      const contentType = res.contentType.toLowerCase();
-      const isPlain =
-        res.transport === "jina-fallback" ||
-        contentType.includes("text/plain") ||
-        contentType.includes("text/markdown") ||
-        contentType.includes("application/json");
+      // Automatic Jina Reader Rescue for JS-rendered SPA shells, bot walls, or price-missing pages
+      const needsJinaRescue =
+        finalTransport !== "jina-fallback" &&
+        !options.signal?.aborted &&
+        (!res.ok || shouldTriggerJinaSpaFallback(rawHtml, resolvedText, query));
 
-      const extracted = isPlain
-        ? { title: target.title || target.domain, text: res.text.slice(0, DEEP_READ_MAX_HTML_BYTES) }
-        : extractStructuredTextFromHtml(res.text, target.title || target.domain);
-
-      if (!extracted.text || extracted.text.length < 40) {
-        throw new Error("Extracted content too short");
+      if (needsJinaRescue) {
+        try {
+          const jinaUrl = `https://r.jina.ai/${target.url}`;
+          const jinaRes = await nativeSearchGet(jinaUrl, {
+            headers: { Accept: "text/plain" },
+            timeoutMs: Math.min(timeoutMs, JINA_FALLBACK_TIMEOUT_MS),
+            maxBytes: DEEP_READ_MAX_HTML_BYTES + 50_000,
+            signal: options.signal,
+            allowJinaFallback: false,
+          });
+          if (jinaRes.ok && jinaRes.text.trim()) {
+            const jinaCleaned = stripJinaBoilerplate(jinaRes.text);
+            if (isJinaExtractionBetter(jinaCleaned.content, resolvedText, query)) {
+              resolvedText = jinaCleaned.content.slice(0, DEEP_READ_MAX_HTML_BYTES);
+              if (jinaCleaned.title && (!resolvedTitle || resolvedTitle === target.domain)) {
+                resolvedTitle = jinaCleaned.title;
+              }
+              finalTransport = "jina-fallback";
+            }
+          }
+        } catch {
+          // Silent fallback to direct HTML extraction / snippet — never fail the read
+        }
       }
 
-      const passages = rankPassagesWithBm25(extracted.text, query, {
+      if (!resolvedText || resolvedText.length < 40) {
+        throw new Error(`HTTP ${res.status} extracted content too short`);
+      }
+
+      const passages = rankPassagesWithBm25(resolvedText, query, {
         maxPassages,
         maxCharsPerPage: perPageMaxChars,
         extraTerms,
@@ -578,12 +779,12 @@ export async function deepReadPages(
       return {
         url: target.url,
         domain: extractSearchDomain(target.url) || target.domain,
-        title: extracted.title || target.title || target.domain,
+        title: resolvedTitle || target.title || target.domain,
         passages,
         evidenceText,
-        rawCharCount: extracted.text.length,
+        rawCharCount: resolvedText.length,
         fetchedAt: Date.now(),
-        transport: res.transport,
+        transport: finalTransport,
       } satisfies DeepReadPageResult;
     },
   );

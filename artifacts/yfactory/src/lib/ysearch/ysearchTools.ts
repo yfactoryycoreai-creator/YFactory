@@ -67,7 +67,7 @@ export const YSEARCH_TOOLS: ReadonlyArray<UnifiedToolDefinition> = [
   {
     name: YSEARCH_DEEP_RESEARCH_TOOL_NAME,
     description:
-      "Run YSearch Deep Research Engine v2: fans out 4-6 targeted queries, discovers 12-18 authority-ranked diverse sources, deep-reads the top 5-6 official pages with BM25 passage extraction (preserving tables & numbers), and automatically performs a Round-2 gap-check search for under-covered entities.",
+      "Run YSearch Deep Research Engine v2: fans out 4-6 targeted queries, discovers 12-18 authority-ranked diverse sources, deep-reads the top 8 official pages (with automatic JS/SPA Jina rescue and BM25 passage extraction), and automatically performs a Round-2 numeric-evidence gap-check search for under-covered entities.",
     parameters: {
       type: "object",
       properties: {
@@ -101,6 +101,7 @@ const STRICT_DEEP_GROUNDING_RULES = [
   "3. NEVER invent citation numbers outside [1]..[N], and NEVER fill missing prices, dates, or limits from stale pretraining memory.",
   '4. If a requested specific figure, price, limit, or date does NOT appear anywhere in [1]..[N], explicitly label it: "غير مؤكد من مصدر حديث" (Arabic) / "Unverified from recent sources" (English) / "Non confirmé par une source récente" (French).',
   "5. Fulfill EVERY requested section, entity, and exact item count from the user prompt (for example, if asked for 3 traps per 4 platforms, deliver all 12 items clearly).",
+  "6. When calculating token or usage costs, explicitly convert units step-by-step before multiplying (e.g., 4,500,000,000 tokens = 4,500 million tokens — NEVER multiply raw billions directly by per-million-token prices), and double-check every subtotal before stating the final monthly cost.",
 ].join("\n");
 
 /**
@@ -208,6 +209,7 @@ export async function executeYSearchTool(
   sources: YSearchResult[];
   query?: string;
   pages?: Array<{ title: string; url: string; domain: string }>;
+  plannedQueries?: string[];
   round2Triggered?: boolean;
 }> {
   try {
@@ -375,6 +377,7 @@ export async function executeYSearchTool(
           url: p.url,
           domain: p.domain,
         })),
+        plannedQueries: res.plannedQueries,
         round2Triggered: res.round2Triggered,
       };
     }

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  countNumericPricingEvidence,
   extractStructuredTextFromHtml,
   rankPassagesWithBm25,
   selectDeepReadTargets,
+  shouldTriggerJinaSpaFallback,
+  stripJinaBoilerplate,
   tokenizeBm25,
 } from "./deepReader.ts";
 import {
@@ -14,6 +17,7 @@ import {
 import {
   buildDeterministicQueryPlan,
   buildRescueQueries,
+  detectQueryIntent,
   detectQueryLanguage,
   extractQueryEntities,
   planQueriesWithOptionalLlm,
@@ -26,6 +30,8 @@ import {
   parseDuckDuckGoLite,
   rankAndDiversifyCandidates,
   scoreCandidateAuthority,
+  shouldRunArxivProvider,
+  shouldRunGitHubProvider,
   type DiscoveryCandidate,
 } from "./sourceDiscovery.ts";
 import { buildTurnSources, extractCitedIndicesFromText, parseCitationCluster } from "./citations.ts";
@@ -236,7 +242,7 @@ test("authority scoring, dedup, domain diversity, and Round-2 gap detection work
     academic: false,
     code: false,
   });
-  assert.ok(rescue.some((q) => /pricing limits docs 2026/i.test(q)));
+  assert.ok(rescue.some((q) => /pricing table 2026/i.test(q)));
 });
 
 /* ==================== deepReader (HTML table extractor + AR/EN BM25) ==================== */
@@ -332,3 +338,91 @@ test("citations handle 18 numbered deep-research sources accurately", () => {
   assert.equal(built[11]!.citedInText, true);
   assert.equal(built[4]!.citedInText, false);
 });
+
+/* ==================== Batch 13.3 Precision Upgrade Tests ==================== */
+
+test("Jina SPA fallback heuristic detects empty/SPA/price-missing pages and strips boilerplate", () => {
+  const spaHtml = `<html><body><div id="root"></div><script>__NEXT_DATA__={}</script></body></html>`;
+  assert.equal(
+    shouldTriggerJinaSpaFallback(spaHtml, "", "OpenAI API pricing 2026"),
+    true,
+  );
+  const proseNoPrice = "Overview of our enterprise AI API platform and developer experience. ".repeat(25);
+  assert.equal(
+    shouldTriggerJinaSpaFallback(`<html><body>${proseNoPrice}</body></html>`, proseNoPrice, "أسعار API 2026"),
+    true,
+  );
+  const richPricing = `${proseNoPrice} $3.00 per million input tokens, $15.00 USD output, 100 RPM.`;
+  assert.equal(
+    shouldTriggerJinaSpaFallback(`<html><body>${richPricing}</body></html>`, richPricing, "OpenAI API pricing 2026"),
+    false,
+  );
+  assert.ok(countNumericPricingEvidence(richPricing) >= 2);
+
+  const cleaned = stripJinaBoilerplate(
+    "Title: OpenAI Pricing\nURL Source: https://openai.com/api/pricing\nMarkdown Content:\n| Model | Input |\n| GPT-5 | $1.25 |",
+  );
+  assert.equal(cleaned.title, "OpenAI Pricing");
+  assert.ok(cleaned.content.startsWith("| Model | Input |"));
+});
+
+test("strict provider gating blocks arXiv and GitHub on commercial API pricing queries", () => {
+  const pricingQuery = "Compare OpenAI, Anthropic Claude, Google Gemini, DeepSeek API pricing 2026 BYOK";
+  const intent = detectQueryIntent(pricingQuery);
+  assert.equal(intent.pricing, true);
+  assert.equal(intent.academic, false);
+  assert.equal(intent.code, false);
+  assert.equal(shouldRunArxivProvider(pricingQuery, "deep", intent), false);
+  assert.equal(shouldRunGitHubProvider(pricingQuery, "deep", intent), false);
+
+  const academicQuery = "arXiv research paper on transformer attention dataset";
+  const acIntent = detectQueryIntent(academicQuery);
+  assert.equal(shouldRunArxivProvider(academicQuery, "deep", acIntent), true);
+
+  const codeQuery = "open source GitHub SDK library for TypeScript";
+  const codeIntent = detectQueryIntent(codeQuery);
+  assert.equal(shouldRunGitHubProvider(codeQuery, "deep", codeIntent), true);
+});
+
+test("selectDeepReadTargets disqualifies zero-entity noise and reserves round-robin slots across 4 AI vendors", () => {
+  const cands: DiscoveryCandidate[] = [
+    { title: "ICASSP 2026 Song Aesthetics", url: "https://arxiv.org/abs/2601.12345", domain: "arxiv.org", snippet: "Music dataset benchmark", source: "arxiv", score: 5.0 },
+    { title: "GitHub Copilot BYOK Blog", url: "https://github.blog/copilot-byok", domain: "github.blog", snippet: "Bring your own key blog post", source: "duckduckgo", score: 4.0 },
+    { title: "OpenAI API Pricing", url: "https://openai.com/api/pricing", domain: "openai.com", snippet: "OpenAI pricing $1.25 per million tokens 2026", source: "duckduckgo", score: 2.0 },
+    { title: "Anthropic Pricing", url: "https://anthropic.com/pricing", domain: "anthropic.com", snippet: "Anthropic Claude pricing $3 per million tokens 2026", source: "duckduckgo", score: 1.9 },
+    { title: "Gemini API Pricing", url: "https://ai.google.dev/pricing", domain: "ai.google.dev", snippet: "Google Gemini free tier RPM limits 2026", source: "duckduckgo", score: 1.8 },
+    { title: "DeepSeek API Pricing", url: "https://api-docs.deepseek.com/quick_start/pricing", domain: "api-docs.deepseek.com", snippet: "DeepSeek API pricing $0.27 per million tokens", source: "duckduckgo", score: 1.7 },
+  ];
+  const targets = selectDeepReadTargets(cands, ["OpenAI", "Anthropic", "Gemini", "DeepSeek"], 8);
+  const domains = targets.map((t) => t.domain);
+  assert.ok(!domains.includes("arxiv.org"), "arXiv noise must be disqualified");
+  assert.ok(!domains.includes("github.blog"), "Off-topic GitHub blog must be disqualified");
+  assert.ok(domains.includes("openai.com"));
+  assert.ok(domains.includes("anthropic.com"));
+  assert.ok(domains.includes("ai.google.dev"));
+  assert.ok(domains.includes("api-docs.deepseek.com"));
+
+  const vertexMirror: DiscoveryCandidate = {
+    title: "Vertex AI Claude quotas",
+    url: "https://cloud.google.com/vertex-ai/generative-ai/docs/quotas",
+    domain: "cloud.google.com",
+    snippet: "Anthropic Claude quota limits on Vertex AI",
+    source: "duckduckgo",
+    score: 1.5,
+  };
+  const directAnthropic: DiscoveryCandidate = {
+    title: "Anthropic API pricing",
+    url: "https://anthropic.com/pricing",
+    domain: "anthropic.com",
+    snippet: "Anthropic Claude pricing $3 per million tokens 2026",
+    source: "duckduckgo",
+    score: 1.5,
+  };
+  const pIntent = detectQueryIntent("Compare OpenAI, Anthropic Claude API pricing 2026");
+  assert.ok(
+    scoreCandidateAuthority(directAnthropic, ["OpenAI", "Anthropic"], pIntent) >
+      scoreCandidateAuthority(vertexMirror, ["OpenAI", "Anthropic"], pIntent),
+    "Direct vendor pricing page should outrank indirect cloud reseller mirror",
+  );
+});
+
