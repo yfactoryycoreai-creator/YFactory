@@ -3614,6 +3614,20 @@ ${candidate}` : candidate));
                     ),
                 results: mappedResults,
               });
+              const executedList = prefetched.plannedQueries ?? [];
+              if (executedList.length > 1) {
+                executedList.slice(1).forEach((subQ, qIdx) => {
+                  const cleanSubQ = extractCleanSearchQuery(subQ, undefined, 120);
+                  if (!cleanSubQ) return;
+                  upsertActivity({
+                    id: `ysearch_prefetch_q_${qIdx + 1}`,
+                    type: "web_search",
+                    status: "done",
+                    query: cleanSubQ,
+                    label: cleanSubQ.slice(0, 80),
+                  });
+                });
+              }
             }
             prefetched.pages.forEach((p, idx) => {
               upsertActivity({
@@ -3976,7 +3990,7 @@ ${candidate}` : candidate));
               });
             }
 
-            const { result, sources, query: resolvedQuery, pages } = await executeYSearchTool(tc, {
+            const { result, sources, query: resolvedQuery, pages, plannedQueries } = await executeYSearchTool(tc, {
               signal: ctrl.signal,
               onStatus: (statusLabel) => {
                 upsertActivity({
@@ -4047,6 +4061,19 @@ ${candidate}` : candidate));
                       : displayTool,
                 results: mappedResults,
               });
+              if (plannedQueries && plannedQueries.length > 1 && mappedResults.length > 0) {
+                plannedQueries.slice(1).forEach((subQ, qIdx) => {
+                  const cleanSubQ = extractCleanSearchQuery(subQ, undefined, 120);
+                  if (!cleanSubQ) return;
+                  upsertActivity({
+                    id: `${actId}_q_${qIdx + 1}`,
+                    type: "web_search",
+                    status: "done",
+                    query: cleanSubQ,
+                    label: cleanSubQ.slice(0, 80),
+                  });
+                });
+              }
               if (pages && pages.length > 0) {
                 pages.forEach((p, idx) => {
                   upsertActivity({
