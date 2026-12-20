@@ -142,8 +142,10 @@ import {
   buildTurnSources,
   buildYSearchSystemPrompt,
   executeYSearchTool,
+  extractCleanSearchQuery,
   formatActivitySummaryHeadline,
   formatYSearchFallbackContext,
+  formatYSearchZeroSourcesWarning,
   isYSearchTool,
   loadYSearchPreferences,
   normalizeStoredSources,
@@ -3505,7 +3507,10 @@ ${candidate}` : candidate));
       if (ysearchMode !== "off") {
         const modelNoTools = isModelToolsUnsupported(selModel.provider, selModel.modelName);
         if (modelNoTools) {
-          const cleanQuery = lastUserText.trim().slice(0, 140);
+          const cleanSearchQuery = lastUserMsg
+            ? extractCleanSearchQuery(lastUserMsg.text, lastUserMsg.pastedContents)
+            : extractCleanSearchQuery(lastUserText);
+          const cleanQuery = cleanSearchQuery.slice(0, 140);
           upsertActivity({
             id: "ysearch_prefetch",
             type: "web_search",
@@ -3518,7 +3523,7 @@ ${candidate}` : candidate));
             ),
           });
           try {
-            const prefetched = await runMultiSourceSearch(lastUserText, {
+            const prefetched = await runMultiSourceSearch(cleanSearchQuery, {
               mode: ysearchMode === "deep" ? "deep" : "auto",
               maxResults: ysearchMode === "deep" ? 18 : 6,
               signal: ctrl.signal,
@@ -3546,18 +3551,38 @@ ${candidate}` : candidate));
                 } as TurnActivitySearchResult;
               })
               .filter((x): x is TurnActivitySearchResult => x !== null);
-            upsertActivity({
-              id: "ysearch_prefetch",
-              type: "web_search",
-              status: "done",
-              query: prefetched.query || cleanQuery,
-              label: tr(
-                `البحث عن «${(prefetched.query || cleanQuery).slice(0, 60)}»`,
-                `Recherche « ${(prefetched.query || cleanQuery).slice(0, 60)} »`,
-                `Searched «${(prefetched.query || cleanQuery).slice(0, 60)}»`,
-              ),
-              results: mappedResults,
-            });
+            const resolvedLabelQuery = extractCleanSearchQuery(
+              prefetched.query || cleanQuery,
+              undefined,
+              140,
+            );
+            if (prefetched.results.length === 0) {
+              upsertActivity({
+                id: "ysearch_prefetch",
+                type: "web_search",
+                status: "error",
+                query: resolvedLabelQuery || cleanQuery,
+                label: tr(
+                  "أعاد البحث في الويب 0 مصادر حية — تحقّق من الاتصال",
+                  "La recherche web a retourné 0 source en direct — vérifiez la connexion",
+                  "Web search returned 0 live sources — check connection",
+                ),
+                results: [],
+              });
+            } else {
+              upsertActivity({
+                id: "ysearch_prefetch",
+                type: "web_search",
+                status: "done",
+                query: resolvedLabelQuery || cleanQuery,
+                label: tr(
+                  `البحث عن «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}»`,
+                  `Recherche « ${(resolvedLabelQuery || cleanQuery).slice(0, 60)} »`,
+                  `Searched «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}»`,
+                ),
+                results: mappedResults,
+              });
+            }
             prefetched.pages.forEach((p, idx) => {
               upsertActivity({
                 id: `ysearch_prefetch_page_${idx}`,
@@ -3576,7 +3601,10 @@ ${candidate}` : candidate));
                 label: `Writing cited report from ${prefetched.results.length} sources...`,
               });
             }
-            const fallbackCtx = formatYSearchFallbackContext(prefetched);
+            const fallbackCtx =
+              prefetched.results.length > 0
+                ? formatYSearchFallbackContext(prefetched)
+                : formatYSearchZeroSourcesWarning(cleanSearchQuery);
             if (fallbackCtx) {
               finalReqMsgs =
                 finalReqMsgs[0]?.role === "system"
@@ -3592,8 +3620,20 @@ ${candidate}` : candidate));
               type: "web_search",
               status: "error",
               query: cleanQuery,
-              label: tr("تعذّر البحث في الويب", "Recherche web indisponible", "Web search unavailable"),
+              label: tr(
+                "أعاد البحث في الويب 0 مصادر حية — تحقّق من الاتصال",
+                "La recherche web a retourné 0 source en direct — vérifiez la connexion",
+                "Web search returned 0 live sources — check connection",
+              ),
             });
+            const zeroWarn = formatYSearchZeroSourcesWarning(cleanSearchQuery);
+            finalReqMsgs =
+              finalReqMsgs[0]?.role === "system"
+                ? [
+                    { ...finalReqMsgs[0], content: `${finalReqMsgs[0].content}\n\n${zeroWarn}` },
+                    ...finalReqMsgs.slice(1),
+                  ]
+                : [{ role: "system", content: zeroWarn }, ...finalReqMsgs];
           }
         } else {
           const ysearchDirective = buildYSearchSystemPrompt(ysearchMode);
@@ -3838,8 +3878,11 @@ ${candidate}` : candidate));
 
           if (isYSearchTool(tc.name)) {
             const chipId = `${tc.id}_${round}`;
-            const rawQuery =
-              typeof tc.parsedArgs.query === "string" ? tc.parsedArgs.query.trim() : "";
+            const rawQuery = extractCleanSearchQuery(
+              typeof tc.parsedArgs.query === "string" ? tc.parsedArgs.query : "",
+              undefined,
+              140,
+            );
             const rawUrl =
               typeof tc.parsedArgs.url === "string" ? tc.parsedArgs.url.trim() : "";
             const displayTool =
@@ -3920,7 +3963,12 @@ ${candidate}` : candidate));
                 url: firstPage?.url ? sanitizeExternalUrl(firstPage.url) || undefined : undefined,
               });
             } else {
-              const qLabel = (resolvedQuery || rawQuery).slice(0, 60);
+              const cleanResolvedQuery = extractCleanSearchQuery(
+                resolvedQuery || rawQuery,
+                undefined,
+                140,
+              );
+              const qLabel = cleanResolvedQuery.slice(0, 60);
               const mappedResults: TurnActivitySearchResult[] = sources
                 .map((r) => {
                   const safe = sanitizeExternalUrl(r.url);
@@ -3937,15 +3985,22 @@ ${candidate}` : candidate));
               upsertActivity({
                 id: actId,
                 type: "web_search",
-                status: result.isError ? "error" : "done",
-                query: resolvedQuery || rawQuery,
-                label: qLabel
-                  ? tr(
-                      `البحث عن «${qLabel}»`,
-                      `Recherche « ${qLabel} »`,
-                      `Searched «${qLabel}»`,
-                    )
-                  : displayTool,
+                status: result.isError || mappedResults.length === 0 ? "error" : "done",
+                query: cleanResolvedQuery || rawQuery,
+                label:
+                  mappedResults.length === 0
+                    ? tr(
+                        "أعاد البحث في الويب 0 مصادر حية — تحقّق من الاتصال",
+                        "La recherche web a retourné 0 source en direct — vérifiez la connexion",
+                        "Web search returned 0 live sources — check connection",
+                      )
+                    : qLabel
+                      ? tr(
+                          `البحث عن «${qLabel}»`,
+                          `Recherche « ${qLabel} »`,
+                          `Searched «${qLabel}»`,
+                        )
+                      : displayTool,
                 results: mappedResults,
               });
               if (pages && pages.length > 0) {

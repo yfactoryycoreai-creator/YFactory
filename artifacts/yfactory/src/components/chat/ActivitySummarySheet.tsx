@@ -17,6 +17,7 @@ import {
   type TurnActivityStep,
   type TurnSource,
 } from "@/lib/ysearch/citations";
+import { extractCleanSearchQuery } from "@/lib/ysearch/queryPlanner";
 
 export type ActivitySummarySheetProps = {
   open: boolean;
@@ -115,7 +116,16 @@ export default function ActivitySummarySheet({
               <ArrowLeft size={17} className="rtl:rotate-180" aria-hidden="true" />
             </button>
             <div className="yf-act-drill-query-wrap">
-              <strong dir="auto">{activeSearchStep.query || activeSearchStep.label}</strong>
+              <strong
+                className="text-xs text-muted-foreground line-clamp-2"
+                dir="auto"
+              >
+                {extractCleanSearchQuery(
+                  activeSearchStep.query || activeSearchStep.label,
+                  undefined,
+                  220,
+                ) || activeSearchStep.label}
+              </strong>
               <small>
                 {tr(
                   `${activeSearchStep.results?.length ?? 0} مواقع`,

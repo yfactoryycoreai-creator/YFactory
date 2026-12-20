@@ -784,12 +784,22 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
             );
           case "table":
             return (
-              <div className="chat-md-table-wrap" key={key}>
-                <table className="chat-md-table" dir="auto">
+              <div
+                className="chat-md-table-wrap w-full max-w-full overflow-x-auto my-3 rounded-xl border border-border/60 [-webkit-overflow-scrolling:touch]"
+                key={key}
+              >
+                <table
+                  className="chat-md-table w-max min-w-full border-collapse text-[13px] leading-relaxed"
+                  dir="auto"
+                >
                   <thead>
                     <tr>
                       {block.headers.map((header, headerIndex) => (
-                        <th dir="auto" key={`${key}-h-${headerIndex}`}>
+                        <th
+                          className="min-w-[130px] max-w-[260px] px-3 py-2.5 text-start font-semibold whitespace-normal break-words bg-muted/40 border-b border-border/60"
+                          dir="auto"
+                          key={`${key}-h-${headerIndex}`}
+                        >
                           {renderInline(
                             header,
                             `${key}-h-${headerIndex}`,
@@ -806,7 +816,11 @@ const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
                     {block.rows.map((row, rowIndex) => (
                       <tr key={`${key}-r-${rowIndex}`}>
                         {block.headers.map((_, colIndex) => (
-                          <td dir="auto" key={`${key}-c-${rowIndex}-${colIndex}`}>
+                          <td
+                            className="min-w-[130px] max-w-[280px] px-3 py-2.5 text-start align-top whitespace-normal break-words border-b border-border/40"
+                            dir="auto"
+                            key={`${key}-c-${rowIndex}-${colIndex}`}
+                          >
                             {renderInline(
                               row[colIndex] ?? "",
                               `${key}-c-${rowIndex}-${colIndex}`,

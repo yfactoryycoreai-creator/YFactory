@@ -137,6 +137,70 @@ export function detectQueryLanguage(query: string): QueryLanguage {
   return "en";
 }
 
+const PASTED_MARKER_RE = /^---\s*(?:End\s+)?[Pp]asted\s+content(?:\s*#\d+)?\s*---\s*$/gm;
+const INLINE_PASTED_PREFIX_RE = /---\s*(?:End\s+)?[Pp]asted\s+content(?:\s*#\d+)?\s*---/gi;
+
+/**
+ * Extracts a clean, concise search query from user text and optional pasted-content
+ * attachments (`Contenu collé`). Strips `--- Pasted content ---` wrappers, markdown noise,
+ * and excessive newlines so BOTH `Web` and `Deep` search modes (and the Sources drawer
+ * header) receive clean human prompt text instead of raw multi-line attachment dumps.
+ */
+export function extractCleanSearchQuery(
+  userText: string,
+  pastedAttachments?: ReadonlyArray<{ content?: string | null }>,
+  maxLength = 280,
+): string {
+  const parts: string[] = [];
+  const rawUser = String(userText ?? "");
+  if (rawUser.trim()) {
+    parts.push(rawUser);
+  }
+  if (Array.isArray(pastedAttachments) && pastedAttachments.length > 0) {
+    for (const att of pastedAttachments) {
+      const content = typeof att?.content === "string" ? att.content.trim() : "";
+      if (content) {
+        parts.push(content);
+      }
+    }
+  }
+  if (parts.length === 0) return "";
+
+  let cleaned = parts
+    .join(" ")
+    .replace(/\r\n/g, "\n")
+    // Strip standalone and inline pasted-content delimiter banners
+    .replace(PASTED_MARKER_RE, " ")
+    .replace(INLINE_PASTED_PREFIX_RE, " ")
+    // Strip fenced code block markers (keep short inline words if any)
+    .replace(/```[A-Za-z0-9_+#.-]*\s*\n?/g, " ")
+    // Strip markdown heading prefixes, blockquotes, list bullets, horizontal rules
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*>[ \t]?/gm, "")
+    .replace(/^[ \t]*(?:[-*•+]|\d+[.)])[ \t]+/gm, "")
+    .replace(/^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/gm, " ")
+    // Strip table separator lines and pipe symbols
+    .replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*$/gm, " ")
+    .replace(/\|/g, " ")
+    // Unwrap markdown links `[label](url)` -> `label`
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    // Strip emphasis/backtick noise while keeping actual words and numbers
+    .replace(/[*_`~]+/g, " ")
+    // Collapse newlines and repeated whitespace
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned) return "";
+  if (cleaned.length <= maxLength) return cleaned;
+
+  const slice = cleaned.slice(0, maxLength);
+  const lastSpace = slice.lastIndexOf(" ");
+  if (lastSpace > maxLength * 0.6) {
+    return slice.slice(0, lastSpace).trim();
+  }
+  return slice.trim();
+}
+
 export function detectQueryIntent(query: string): QueryIntent {
   return {
     pricing: PRICING_RE.test(query),

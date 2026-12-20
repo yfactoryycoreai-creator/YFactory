@@ -4,6 +4,7 @@ import type {
   UnifiedToolResult,
 } from "../ai/toolProtocol.ts";
 import { readWebPage } from "./pageReader";
+import { extractCleanSearchQuery } from "./queryPlanner";
 import {
   normalizeUrlForDedup,
   runMultiSourceSearch,
@@ -180,6 +181,22 @@ export function formatYSearchFallbackContext(response: YSearchResponse): string 
   return [header, instructions, "", buildEvidenceDossier(response)].join("\n\n");
 }
 
+/**
+ * Explicit system warning injected when live web search returns 0 sources
+ * so the model NEVER hallucinates fake `[1]..[4]` citations or claims it checked 2026 docs.
+ */
+export function formatYSearchZeroSourcesWarning(query: string): string {
+  const cleanQuery = extractCleanSearchQuery(query, undefined, 160);
+  return [
+    `[YSearch Live Web Search Notice — 0 live sources returned${cleanQuery ? ` for "${cleanQuery}"` : ""}]`,
+    "Live web search returned 0 sources (network issue, rate limit, or no live matches).",
+    "CRITICAL RULES:",
+    "1. Do NOT fabricate numbered citations like [1], [2], [3], or [4].",
+    "2. Do NOT claim you checked live 2025/2026 official documentation or recent web pages.",
+    "3. Clearly disclose to the user that live web search returned 0 sources right now (suggest checking connection) and mark any current pricing/limit/changelog figures from memory as unverified.",
+  ].join("\n");
+}
+
 export async function executeYSearchTool(
   call: UnifiedToolCall,
   options?: {
@@ -195,7 +212,8 @@ export async function executeYSearchTool(
 }> {
   try {
     if (call.name === YSEARCH_WEB_TOOL_NAME) {
-      const query = typeof call.parsedArgs.query === "string" ? call.parsedArgs.query.trim() : "";
+      const rawArgQuery = typeof call.parsedArgs.query === "string" ? call.parsedArgs.query : "";
+      const query = extractCleanSearchQuery(rawArgQuery);
       if (!query) {
         return {
           result: {
@@ -223,18 +241,21 @@ export async function executeYSearchTool(
       });
 
       const okSources = res.diagnostics.filter((d) => d.ok).length;
-      const text = [
-        `Query: ${res.query} (${res.results.length} results from ${okSources}/${res.diagnostics.length} calls in ${res.totalLatencyMs}ms)`,
-        "",
-        formatNumberedResults(res.results),
-      ].join("\n");
+      const text =
+        res.results.length === 0
+          ? formatYSearchZeroSourcesWarning(res.query)
+          : [
+              `Query: ${res.query} (${res.results.length} results from ${okSources}/${res.diagnostics.length} calls in ${res.totalLatencyMs}ms)`,
+              "",
+              formatNumberedResults(res.results),
+            ].join("\n");
 
       return {
         result: {
           toolCallId: call.id,
           name: call.name,
           outputText: text,
-          isError: false,
+          isError: res.results.length === 0,
           meta: { sourceCount: res.results.length, latencyMs: res.totalLatencyMs },
         },
         sources: res.results,
@@ -299,7 +320,7 @@ export async function executeYSearchTool(
         typeof call.parsedArgs.query === "string" ? call.parsedArgs.query.trim() : "";
       const focus =
         typeof call.parsedArgs.focus === "string" ? call.parsedArgs.focus.trim() : "";
-      const query = focus ? `${rawQuery} ${focus}`.trim() : rawQuery;
+      const query = extractCleanSearchQuery(focus ? `${rawQuery} ${focus}` : rawQuery);
       if (!query) {
         return {
           result: {
@@ -322,21 +343,24 @@ export async function executeYSearchTool(
       const entitySummary =
         res.entities && res.entities.length > 0 ? ` | Entities: ${res.entities.join(", ")}` : "";
       const r2Summary = res.round2Triggered ? " | Round-2 gap-check executed" : "";
-      const text = [
-        `Deep Research v2: "${res.query}" (${res.results.length} sources, ${res.pages.length} official pages deep-read, ${res.totalLatencyMs}ms${entitySummary}${r2Summary})`,
-        "",
-        STRICT_DEEP_GROUNDING_RULES,
-        "",
-        "## Numbered Evidence Dossier",
-        buildEvidenceDossier(res),
-      ].join("\n");
+      const text =
+        res.results.length === 0
+          ? formatYSearchZeroSourcesWarning(res.query)
+          : [
+              `Deep Research v2: "${res.query}" (${res.results.length} sources, ${res.pages.length} official pages deep-read, ${res.totalLatencyMs}ms${entitySummary}${r2Summary})`,
+              "",
+              STRICT_DEEP_GROUNDING_RULES,
+              "",
+              "## Numbered Evidence Dossier",
+              buildEvidenceDossier(res),
+            ].join("\n");
 
       return {
         result: {
           toolCallId: call.id,
           name: call.name,
           outputText: text,
-          isError: false,
+          isError: res.results.length === 0,
           meta: {
             sourceCount: res.results.length,
             pagesRead: res.pages.length,

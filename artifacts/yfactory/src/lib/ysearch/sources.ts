@@ -17,6 +17,7 @@ import { ysearchHttpRequest } from "./httpClient";
 import type { YSearchPageContent } from "./pageReader";
 import {
   buildRescueQueries,
+  extractCleanSearchQuery,
   planQueriesWithOptionalLlm,
   type QueryLanguage,
 } from "./queryPlanner";
@@ -151,7 +152,7 @@ export async function runMultiSourceSearch(
   rawQuery: string,
   options: RunMultiSourceSearchOptions = {},
 ): Promise<YSearchResponse> {
-  const query = rawQuery.trim();
+  const query = extractCleanSearchQuery(rawQuery);
   const mode: YSearchMode = options.mode ?? "auto";
   const isDeep = mode === "deep";
   const defaultMax = isDeep ? 18 : 6;
@@ -298,6 +299,53 @@ export async function runMultiSourceSearch(
             r2Cleanup();
           }
         }
+      }
+    }
+  }
+
+  // Stage 5: Guaranteed non-zero safety net — if Deep fan-out ended with < 4 sources,
+  // run the proven Web/quick discovery path on the cleaned main query + top 2 entity queries and merge.
+  if (isDeep && combinedCandidates.length < 4 && !options.signal?.aborted) {
+    const safetyQueries = Array.from(
+      new Set(
+        [query, ...plan.entities.slice(0, 2).map((ent) => `${ent} ${plan.intent.pricing ? "pricing limits" : "official docs"}`)]
+          .map((q) => q.trim())
+          .filter(Boolean),
+      ),
+    ).slice(0, 3);
+    if (safetyQueries.length > 0) {
+      options.onStatus?.("Running web search fallback...");
+      const { controller: fbCtrl, cleanup: fbCleanup } = createLinkedAbortController(
+        options.signal,
+        ROUND_2_TIMEOUT_MS,
+      );
+      try {
+        const fallbackBatches = await Promise.allSettled(
+          safetyQueries.map((fq) =>
+            discoverSources({
+              queries: [fq],
+              entities: plan.entities,
+              intent: plan.intent,
+              mode: "quick",
+              maxResults: 8,
+              enabledFreeSources,
+              byokKeys,
+              byokPost: byokPostAdapter,
+              concurrency: 3,
+              signal: fbCtrl.signal,
+            }),
+          ),
+        );
+        for (const batch of fallbackBatches) {
+          if (batch.status === "fulfilled") {
+            diagnostics.push(...batch.value.diagnostics);
+            combinedCandidates.push(...batch.value.results);
+          }
+        }
+      } catch {
+        // Best-effort safety net
+      } finally {
+        fbCleanup();
       }
     }
   }
