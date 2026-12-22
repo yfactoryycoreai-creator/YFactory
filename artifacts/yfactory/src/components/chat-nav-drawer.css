@@ -1,10 +1,18 @@
-/* Claude-Style GPU-Accelerated Push-Slide Navigation Drawer */
+/* GPU-Accelerated Left-Edge Slide-Over Navigation Drawer (z-50) */
 
 .yf-nav-drawer-backdrop {
+  --chat-bg: var(--app-bg, #0e0e10);
+  --chat-panel: #121216;
+  --chat-raised: var(--app-raised, #242428);
+  --chat-line: rgba(255, 255, 255, 0.1);
+  --chat-text: var(--app-text, #f4f4f5);
+  --chat-muted: var(--app-secondary, #a1a1aa);
+  --chat-dim: var(--app-tertiary, #8e8e98);
+  --chat-amber: var(--app-accent, #eab340);
   position: fixed;
   inset: 0;
-  z-index: 1080;
-  background: rgba(0, 0, 0, 0.55);
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.7);
   opacity: 0;
   transition-property: opacity;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -12,21 +20,34 @@
   touch-action: none;
 }
 
+:root[data-theme="light"] .yf-nav-drawer-backdrop {
+  --chat-bg: #f5f5f7;
+  --chat-panel: #ffffff;
+  --chat-raised: #ececf1;
+  --chat-line: rgba(15, 23, 42, 0.11);
+  --chat-text: #15161b;
+  --chat-muted: #585b68;
+  --chat-dim: #7c808f;
+  --chat-amber: #d9941e;
+  background: rgba(0, 0, 0, 0.52);
+}
+
 .yf-nav-drawer-backdrop.is-open {
   opacity: 1;
 }
 
 .yf-nav-drawer-panel {
-  position: absolute;
+  position: fixed;
   top: 0;
   bottom: 0;
-  inset-inline-start: 0;
-  width: min(320px, 82vw);
-  max-width: 100%;
+  left: 0;
+  z-index: 50;
+  width: min(320px, 84vw);
+  max-width: 320px;
   height: 100dvh;
-  background: var(--chat-panel, #141416);
+  background: #121216;
   color: var(--chat-text, #f4f4f5);
-  border-inline-end: 1px solid var(--chat-line, rgba(255, 255, 255, 0.09));
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -39,13 +60,10 @@
 }
 
 .yf-nav-drawer-panel.is-ltr.is-entering,
-.yf-nav-drawer-panel.is-ltr.is-closing {
+.yf-nav-drawer-panel.is-ltr.is-closing,
+.yf-nav-drawer-panel.is-entering,
+.yf-nav-drawer-panel.is-closing {
   transform: translate3d(-100%, 0, 0);
-}
-
-.yf-nav-drawer-panel.is-rtl.is-entering,
-.yf-nav-drawer-panel.is-rtl.is-closing {
-  transform: translate3d(100%, 0, 0);
 }
 
 .yf-nav-drawer-panel.is-open {
@@ -313,8 +331,7 @@
   cursor: pointer;
   min-width: 0;
   color: var(--chat-text, #e4e4e7);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 56px;
+  touch-action: manipulation;
 }
 
 .yf-drawer-conv-row:hover {
@@ -395,12 +412,12 @@
 
 .yf-drawer-footer {
   flex-shrink: 0;
-  padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--chat-line, rgba(255, 255, 255, 0.08));
-  background: var(--chat-panel, #18181b);
+  padding: 8px 8px calc(10px + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: #121216;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .yf-drawer-user {
@@ -524,7 +541,7 @@
 
 .yf-drawer-footer-link {
   min-height: 40px;
-  padding: 4px 6px;
+  padding: 4px 2px;
   border-radius: 10px;
   border: 1px solid var(--chat-line, rgba(255, 255, 255, 0.08));
   background: rgba(255, 255, 255, 0.04);
@@ -545,6 +562,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.15;
 }
 
 .yf-drawer-footer-link:hover {

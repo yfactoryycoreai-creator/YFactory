@@ -73,7 +73,9 @@ const conversationDetailCache = new LruCache<string, ChatConversationDetail>(10)
 export function getCachedChatConversation(
   conversationId: string,
 ): ChatConversationDetail | null {
-  return conversationDetailCache.get(conversationId) ?? null;
+  const cached = conversationDetailCache.get(conversationId);
+  if (!cached || cached.messages.length === 0) return null;
+  return cached;
 }
 
 export function clearChatConversationCache(): void {

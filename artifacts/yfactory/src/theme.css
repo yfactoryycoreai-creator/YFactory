@@ -1644,7 +1644,7 @@ body {
 .ycam-backdrop,
 [data-radix-dialog-overlay],
 [data-radix-alert-dialog-overlay] {
-  background: rgba(0, 0, 0, 0.62) !important;
+  background: rgba(0, 0, 0, 0.7) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   touch-action: none;
@@ -1668,14 +1668,22 @@ body {
 :root[data-theme="light"] .ycam-backdrop,
 :root[data-theme="light"] [data-radix-dialog-overlay],
 :root[data-theme="light"] [data-radix-alert-dialog-overlay] {
-  background: rgba(0, 0, 0, 0.42) !important;
+  background: rgba(0, 0, 0, 0.52) !important;
 }
 
-/* Unified GPU-Accelerated SmoothBottomSheet */
+/* Unified GPU-Accelerated SmoothBottomSheet (z-[60], strictly above drawer z-50 & bottom tabs z-30) */
 .yf-dsheet-backdrop {
+  --chat-bg: var(--app-bg, #0e0e10);
+  --chat-panel: #121216;
+  --chat-raised: var(--app-raised, #242428);
+  --chat-line: var(--app-separator, rgba(255, 255, 255, 0.1));
+  --chat-text: var(--app-text, #f2f2f4);
+  --chat-muted: var(--app-secondary, #9a9aa3);
+  --chat-dim: var(--app-tertiary, #6b6b73);
+  --chat-amber: var(--app-accent, #f0b24a);
   position: fixed !important;
   inset: 0 !important;
-  z-index: 1110 !important;
+  z-index: 60 !important;
   display: flex !important;
   align-items: flex-end !important;
   justify-content: center !important;
@@ -1684,6 +1692,17 @@ body {
   opacity: 0;
   transition: opacity 220ms cubic-bezier(0.32, 0.72, 0, 1);
   will-change: opacity;
+}
+
+:root[data-theme="light"] .yf-dsheet-backdrop {
+  --chat-bg: #f5f5f7;
+  --chat-panel: #ffffff;
+  --chat-raised: #ececf1;
+  --chat-line: rgba(15, 23, 42, 0.11);
+  --chat-text: #15161b;
+  --chat-muted: #585b68;
+  --chat-dim: #7c808f;
+  --chat-amber: #d9941e;
 }
 
 .yf-dsheet-backdrop.is-open {
@@ -1701,17 +1720,19 @@ body {
   max-height: 88dvh !important;
   display: flex !important;
   flex-direction: column !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
   border-bottom: 0 !important;
   border-radius: 24px 24px 0 0 !important;
-  background: #141416 !important;
-  color: var(--app-text) !important;
-  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.42) !important;
+  background: #121216 !important;
+  background-color: #121216 !important;
+  color: var(--app-text, #f2f2f4) !important;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.55) !important;
   padding-bottom: max(14px, var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
   will-change: transform;
   transform: translate3d(0, 100%, 0);
   transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1) !important;
   overscroll-behavior: contain;
+  isolation: isolate;
 }
 
 .yf-dsheet-panel.is-tall {
@@ -1720,6 +1741,7 @@ body {
 
 :root[data-theme="light"] .yf-dsheet-panel {
   background: #ffffff !important;
+  background-color: #ffffff !important;
   border-color: rgba(15, 23, 42, 0.12) !important;
   box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.12) !important;
 }
@@ -2445,9 +2467,9 @@ body {
   }
 }
 
-/* === Batch 15: Claude/Copilot Ultra-Compact Unified Bottom Tabs === */
+/* === Batch 15.1: Rock-Solid Full-Width 3-Column Bottom Tabs (z-30) === */
 :root {
-  --yf-bottom-tab-h: 48px;
+  --yf-bottom-tab-h: 50px;
 }
 
 .workspace {
@@ -2460,42 +2482,49 @@ body {
 
 .tabs.tabs-three.yf-bottom-tabs {
   position: fixed;
-  inset-inline: 0;
   bottom: 0;
-  z-index: 60;
+  left: 0;
+  right: 0;
+  width: 100%;
+  max-width: 100%;
+  transform: none;
+  z-index: 30;
   height: calc(var(--yf-bottom-tab-h) + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
   min-height: var(--yf-bottom-tab-h);
   margin: 0;
-  padding: 4px 10px var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px));
+  padding: 0 4px var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px));
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   border: 0;
-  border-top: 1px solid var(--app-separator, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 0;
-  background: rgba(17, 17, 19, 0.96);
+  background: #0d0d10;
   box-shadow: none;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  overflow: hidden;
 }
 
 :root[data-theme="light"] .tabs.tabs-three.yf-bottom-tabs {
-  background: rgba(255, 255, 255, 0.98);
-  border-top-color: rgba(15, 23, 42, 0.09);
+  background: #ffffff;
+  border-top-color: rgba(15, 23, 42, 0.1);
 }
 
 .tabs.tabs-three.yf-bottom-tabs .tab {
-  min-height: 40px;
-  height: 40px;
-  padding: 2px 8px;
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  height: 44px;
+  padding: 2px 4px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 3px;
   background: transparent;
   box-shadow: none;
   color: var(--app-secondary, #9a9aa3);
@@ -2509,10 +2538,14 @@ body {
 }
 
 .tabs.tabs-three.yf-bottom-tabs .tab span {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1;
   letter-spacing: 0.01em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tabs.tabs-three.yf-bottom-tabs .tab.active {

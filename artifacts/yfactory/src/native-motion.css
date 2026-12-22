@@ -80,7 +80,7 @@ select {
 .factory-modal-backdrop {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  background-color: rgba(0, 0, 0, 0.62);
+  background-color: rgba(0, 0, 0, 0.7);
 }
 
 /* ---- Popover exit (kept mounted ~180ms; opacity/transform only) ---- */

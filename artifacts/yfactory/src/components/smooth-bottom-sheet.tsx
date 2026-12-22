@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useModalHistory } from "@/hooks/use-modal-history";
 import { BACK_PRIORITY } from "@/lib/platform/backStack";
@@ -357,7 +358,7 @@ export default function SmoothBottomSheet({
 
   const handleLabel = resolveHandleLabel(locale);
 
-  return (
+  const sheetNode = (
     <div
       ref={backdropRef}
       className={`yf-dsheet-backdrop yf-ssheet-backdrop is-${phase}`}
@@ -368,12 +369,16 @@ export default function SmoothBottomSheet({
       data-testid={testId}
       style={{
         transitionDuration: `${phase === "closing" ? CLOSE_MS : OPEN_MS}ms`,
+        pointerEvents: phase === "closing" ? "none" : "auto",
       }}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) {
           e.stopPropagation();
           requestClose();
         }
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
       }}
     >
       <section
@@ -383,6 +388,8 @@ export default function SmoothBottomSheet({
         style={{
           transitionDuration: `${phase === "closing" ? CLOSE_MS : OPEN_MS}ms`,
         }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
       >
         <div
           className="yf-dsheet-grab-zone yf-ssheet-grab-zone"
@@ -447,4 +454,9 @@ export default function SmoothBottomSheet({
       </section>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(sheetNode, document.body);
+  }
+  return sheetNode;
 }

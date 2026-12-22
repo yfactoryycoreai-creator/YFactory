@@ -1350,6 +1350,7 @@ function Home() {
       </main>
       <nav
         className="tabs tabs-three yf-bottom-tabs"
+        dir="ltr"
         role="tablist"
         aria-label={t('labels.tabs')}
         data-testid="media-tabs"
@@ -1553,18 +1554,28 @@ function LoginRoute() {
 
 function AuthResolutionSkeleton() {
   return (
-    <main className="auth-resolution-skeleton" role="status" aria-busy="true">
-      <span />
-      <div>
-        <span />
-        <span />
-      </div>
-      <section>
-        <span />
-        <span />
-        <span />
-      </section>
-    </main>
+    <div
+      className="workspace chat-open"
+      role="status"
+      aria-busy="true"
+      style={{
+        minHeight: '100dvh',
+        background: 'var(--app-bg, #0e0e10)',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingBottom: 'calc(50px + env(safe-area-inset-bottom, 0px))',
+      }}
+    >
+      <img
+        src="/icon-192.png?v=5"
+        alt=""
+        width={56}
+        height={56}
+        style={{ borderRadius: 16, opacity: 0.9 }}
+      />
+    </div>
   );
 }
 
