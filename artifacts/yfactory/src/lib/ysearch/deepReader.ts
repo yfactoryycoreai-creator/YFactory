@@ -20,15 +20,19 @@ import {
   type DiscoveryCandidate,
 } from "./sourceDiscovery";
 
-export const DEEP_READ_MAX_HTML_BYTES = 350_000;
-export const DEEP_READ_CHUNK_SIZE = 700;
-export const DEEP_READ_CHUNK_OVERLAP = 100;
-export const DEEP_READ_TOTAL_EVIDENCE_BUDGET = 26_000;
+export const DEEP_READ_MAX_HTML_BYTES = 500_000;
+export const DEEP_READ_CHUNK_SIZE = 1_200;
+export const DEEP_READ_CHUNK_OVERLAP = 150;
+export const DEEP_READ_TOTAL_EVIDENCE_BUDGET = 34_000;
+export const DEEP_READ_PRIMARY_MAX_CHARS = 4_800;
+export const DEEP_READ_SECONDARY_MAX_CHARS = 2_300;
+export const DEEP_READ_MIN_SUCCESS_CHARS = 300;
 
 export type RankedPassage = {
   text: string;
   score: number;
   index: number;
+  band?: "top" | "middle" | "bottom";
 };
 
 export type DeepReadPageResult = {
@@ -43,6 +47,8 @@ export type DeepReadPageResult = {
   publishedDate?: string;
   updatedDate?: string;
   isOfficial?: boolean;
+  /** Up to 2 same-origin internal companion URLs (pricing/billing/limits/specs/docs/faq) discovered while parsing primary pages. */
+  discoveredLinks?: string[];
 };
 
 const PRICING_OR_LIMITS_QUERY_RE =
@@ -481,9 +487,119 @@ export function tokenizeBm25(input: string): string[] {
   return out;
 }
 
+const COMPANION_LINK_INTENT_RE =
+  /\b(pricing|price|prices|billing|limits?|quotas?|plans?|specs?|specifications?|changelog|docs?|documentation|faq|tiers?|fees?|rates?|usage|overage|add[- ]?ons?|enterprise|compare|comparison|tarif|facturation)\b/i;
+
+const BINARY_OR_NON_HTML_EXT_RE =
+  /\.(pdf|zip|gz|tar|png|jpe?g|gif|webp|svg|ico|mp4|mp3|wav|woff2?|ttf|css|js|json|xml|exe|apk)(\?|#|$)/i;
+
 /**
- * Splits structured text into ~700-char overlapping chunks (~100-char overlap),
- * preferring line/paragraph breaks so table rows and headings stay coherent.
+ * Passively extracts up to `maxLinks` (default 2) same-origin internal companion links
+ * whose URL path or anchor text matches high-value missing-intent sections
+ * (pricing, billing, limits, quotas, plans, specs, changelog, docs, faq).
+ * 100% generic, bounded scan for mobile RAM safety.
+ */
+export function extractCompanionInternalLinks(
+  rawSource: string,
+  pageUrl: string,
+  options: { maxLinks?: number; isMarkdown?: boolean } = {},
+): string[] {
+  const maxLinks = Math.max(0, Math.min(4, options.maxLinks ?? 2));
+  if (!rawSource || !pageUrl || maxLinks === 0) return [];
+
+  let base: URL;
+  try {
+    base = new URL(pageUrl);
+    if (base.protocol !== "https:" && base.protocol !== "http:") return [];
+  } catch {
+    return [];
+  }
+
+  const selfKey = normalizeCanonicalUrl(base.href);
+  const sample = rawSource.slice(0, 250_000);
+  const scored = new Map<string, { url: string; score: number }>();
+
+  const consider = (rawHref: string, anchorText: string) => {
+    const href = (rawHref || "").trim();
+    if (!href || href.startsWith("#") || /^(mailto|tel|javascript|data):/i.test(href)) {
+      return;
+    }
+    let resolved: URL;
+    try {
+      resolved = new URL(href, base);
+    } catch {
+      return;
+    }
+    if (resolved.protocol !== "https:" && resolved.protocol !== "http:") return;
+    if (resolved.origin !== base.origin) return;
+    resolved.hash = "";
+    const normalizedHref = resolved.href;
+    if (BINARY_OR_NON_HTML_EXT_RE.test(normalizedHref)) return;
+    const key = normalizeCanonicalUrl(normalizedHref);
+    if (!key || key === selfKey) return;
+
+    const pathAndQuery = `${resolved.pathname}${resolved.search}`;
+    const cleanAnchor = anchorText.replace(/\s+/g, " ").trim().slice(0, 100);
+    let score = 0;
+
+    if (/\/(pricing|price|billing|limits?|quotas?|plans?|overage|usage|specs?|specifications?|tiers?|add[- ]?ons?)(\/|$|\?)/i.test(pathAndQuery)) {
+      score += 4;
+    } else if (COMPANION_LINK_INTENT_RE.test(pathAndQuery)) {
+      score += 2.5;
+    }
+    if (COMPANION_LINK_INTENT_RE.test(cleanAnchor)) {
+      score += 2;
+    }
+    if (/\b(pricing|billing|limits?|quotas?|plans?|overage|specs?|changelog)\b/i.test(cleanAnchor)) {
+      score += 1;
+    }
+    // Slight bonus for concise documentation/pricing paths over deeply nested articles
+    const depth = resolved.pathname.split("/").filter(Boolean).length;
+    if (score > 0 && depth >= 1 && depth <= 4) {
+      score += 0.5;
+    }
+
+    if (score <= 0) return;
+    const existing = scored.get(key);
+    if (!existing || score > existing.score) {
+      scored.set(key, { url: normalizedHref, score });
+    }
+  };
+
+  if (options.isMarkdown) {
+    const mdLinkRe = /\[([^\]]{1,100})\]\(([^)\s]+)\)/g;
+    let m: RegExpExecArray | null;
+    let seen = 0;
+    while ((m = mdLinkRe.exec(sample)) !== null && seen < 400) {
+      seen += 1;
+      consider(m[2] ?? "", m[1] ?? "");
+    }
+  } else {
+    const htmlLinkRe = /<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi;
+    let m: RegExpExecArray | null;
+    let seen = 0;
+    while ((m = htmlLinkRe.exec(sample)) !== null && seen < 400) {
+      seen += 1;
+      const anchor = decodeHtmlEntities((m[2] ?? "").replace(/<[^>]+>/g, " "));
+      consider(m[1] ?? "", anchor);
+    }
+  }
+
+  return Array.from(scored.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxLinks)
+    .map((x) => x.url);
+}
+
+function isTableLine(line: string): boolean {
+  const t = line.trim();
+  return t.startsWith("|") && t.includes("|", 1);
+}
+
+/**
+ * Splits structured text into ~1,200-char overlapping chunks (~150-char overlap),
+ * keeping Markdown/HTML table blocks and multi-tier card sections intact instead of
+ * slicing mid-table whenever possible.
  */
 export function chunkStructuredText(
   text: string,
@@ -494,19 +610,52 @@ export function chunkStructuredText(
   if (!clean) return [];
   if (clean.length <= chunkSize) return [clean];
 
+  const maxChunkWithTable = Math.round(chunkSize * 1.35);
+  const maxChunks = 200;
   const chunks: string[] = [];
   let start = 0;
 
-  while (start < clean.length && chunks.length < 120) {
+  while (start < clean.length && chunks.length < maxChunks) {
     let end = Math.min(clean.length, start + chunkSize);
     if (end < clean.length) {
-      const slice = clean.slice(start, end);
-      const lastNewline = slice.lastIndexOf("\n");
-      const lastSpace = slice.lastIndexOf(" ");
-      if (lastNewline > chunkSize * 0.55) {
-        end = start + lastNewline;
-      } else if (lastSpace > chunkSize * 0.7) {
-        end = start + lastSpace;
+      // Check if slicing at `end` would cut right through a pipe-delimited table block
+      const lineStartAtEnd = clean.lastIndexOf("\n", end);
+      const lineEndAtEnd = clean.indexOf("\n", end);
+      const currentLine = clean.slice(
+        lineStartAtEnd >= 0 ? lineStartAtEnd + 1 : 0,
+        lineEndAtEnd >= 0 ? lineEndAtEnd : clean.length,
+      );
+
+      if (isTableLine(currentLine)) {
+        // Extend forward to include the complete table block up to maxChunkWithTable
+        let scanPos = lineEndAtEnd >= 0 ? lineEndAtEnd + 1 : clean.length;
+        let tableEnd = lineEndAtEnd >= 0 ? lineEndAtEnd : clean.length;
+        while (scanPos < clean.length && scanPos - start <= maxChunkWithTable) {
+          const nextNl = clean.indexOf("\n", scanPos);
+          const nextLine = clean.slice(scanPos, nextNl >= 0 ? nextNl : clean.length);
+          if (!isTableLine(nextLine)) break;
+          tableEnd = nextNl >= 0 ? nextNl : clean.length;
+          if (nextNl < 0) break;
+          scanPos = nextNl + 1;
+        }
+        if (tableEnd > start && tableEnd - start <= maxChunkWithTable) {
+          end = tableEnd;
+        } else if (lineStartAtEnd > start + chunkSize * 0.4) {
+          // Table too tall: break cleanly on row newline boundary instead of mid-row
+          end = lineStartAtEnd;
+        }
+      } else {
+        const slice = clean.slice(start, end);
+        const lastDoubleNl = slice.lastIndexOf("\n\n");
+        const lastNewline = slice.lastIndexOf("\n");
+        const lastSpace = slice.lastIndexOf(" ");
+        if (lastDoubleNl > chunkSize * 0.5) {
+          end = start + lastDoubleNl;
+        } else if (lastNewline > chunkSize * 0.55) {
+          end = start + lastNewline;
+        } else if (lastSpace > chunkSize * 0.7) {
+          end = start + lastSpace;
+        }
       }
     }
 
@@ -516,39 +665,85 @@ export function chunkStructuredText(
     }
 
     if (end >= clean.length) break;
-    const nextStart = Math.max(start + 1, end - overlap);
+    let nextStart = Math.max(start + 1, end - overlap);
+    // Align overlap start to a newline if one is nearby so table rows start cleanly
+    const overlapNl = clean.indexOf("\n", nextStart);
+    if (overlapNl >= nextStart && overlapNl < end - 20) {
+      nextStart = overlapNl + 1;
+    }
     start = nextStart;
   }
 
   return chunks;
 }
 
+const SECONDARY_TIER_HEADING_RE =
+  /\b(pro|paid|starter|developer|team|business|scale|enterprise|overage|add[- ]?on|add[- ]?ons|usage|limits?|quotas?|specs?|specifications?|pricing|billing|fees?|rates?|base\s+fee|per\s+additional|beyond|exceed|tier|plan|plans|tarif|facturation|limites|forfait)\b|دفع|باقة|باقات|حدود|تكلفة|إضافي|اشتراك|تسعير/i;
+
+const UNIT_METRIC_RICHNESS_RE =
+  /\b\d+(?:[.,]\d+)?\s*(?:gb|mb|kb|tb|ms|sec|s|min|hr|h|rpm|rpd|tpm|mau|req|requests|calls|million|billion|%|k|m)\b|\$\s*\d+(?:[.,]\d+)?|€\s*\d+(?:[.,]\d+)?|£\s*\d+(?:[.,]\d+)?|\/(?:mo|month|yr|year|hr|hour|day|1m|m|gb|tb|req)\b/gi;
+
 function computeEvidenceRichnessBoost(chunk: string): number {
   let boost = 0;
-  // Numbers & prices ($5, 100k, 500MB, 10ms, 2025, 2026)
-  const numericHits = chunk.match(/\b\d+(?:[.,]\d+)?\s*(?:gb|mb|kb|tb|ms|sec|s|min|hr|h|rpm|rpd|tpm|mau|req|requests|calls|%|k|m)?\b|\$\d+(?:[.,]\d+)?|€\d+(?:[.,]\d+)?/gi);
+  // Numbers, currencies & units ($5, €10, 100k, 500MB, 2TB, 10ms, 50%, /mo, /year, million, billion)
+  const numericHits = chunk.match(UNIT_METRIC_RICHNESS_RE);
   if (numericHits) {
-    boost += Math.min(1.6, numericHits.length * 0.16);
+    boost += Math.min(2.6, numericHits.length * 0.22);
   }
   // Fresh years boost
   if (/\b(2025|2026|2027)\b/.test(chunk)) {
     boost += 0.55;
   }
   // Pipe-delimited table rows carry high structured value
-  const pipeLines = chunk.split("\n").filter((l) => l.startsWith("|") && l.endsWith("|")).length;
+  const pipeLines = chunk.split("\n").filter((l) => isTableLine(l)).length;
   if (pipeLines >= 2) {
-    boost += Math.min(1.2, pipeLines * 0.25);
+    boost += Math.min(2.4, pipeLines * 0.35);
+  } else if (pipeLines === 1) {
+    boost += 0.4;
   }
-  // Explicit pricing / limit vocabulary
-  if (/\b(free tier|free plan|pricing|per month|quota|rate limit|cold start|timeout|egress|bandwidth|deprecated)\b/i.test(chunk)) {
+  // Secondary-tier, overage, add-on, billing, limits, and spec vocabulary
+  if (SECONDARY_TIER_HEADING_RE.test(chunk)) {
+    boost += 1.05;
+  }
+  if (/\b(free tier|free plan|cold start|timeout|egress|bandwidth|deprecated|included|per month|per year)\b/i.test(chunk)) {
     boost += 0.45;
   }
   return boost;
 }
 
+function getBandName(index: number, total: number): "top" | "middle" | "bottom" {
+  const firstEnd = Math.ceil(total / 3);
+  const secondEnd = Math.ceil((2 * total) / 3);
+  if (index < firstEnd) return "top";
+  if (index < secondEnd) return "middle";
+  return "bottom";
+}
+
+function hasHighOverlap(candidateText: string, selectedTexts: ReadonlyArray<string>): boolean {
+  const candNorm = normalizeBm25Text(candidateText).slice(0, 600);
+  if (candNorm.length < 40) return false;
+  const candTokens = new Set(tokenizeBm25(candNorm));
+  if (candTokens.size < 4) return false;
+
+  for (const prev of selectedTexts) {
+    const prevNorm = normalizeBm25Text(prev).slice(0, 600);
+    if (prevNorm === candNorm) return true;
+    const prevTokens = new Set(tokenizeBm25(prevNorm));
+    let inter = 0;
+    for (const t of candTokens) {
+      if (prevTokens.has(t)) inter += 1;
+    }
+    const ratio = inter / Math.max(1, Math.min(candTokens.size, prevTokens.size));
+    if (ratio >= 0.82) return true;
+  }
+  return false;
+}
+
 /**
- * Ranks text chunks via Okapi BM25 + mild evidence-density boost (numbers, dates, tables).
- * Returns top `maxPassages` (default 3) passages sorted by relevance score.
+ * Ranks text chunks via Okapi BM25 + strong structured table/metric/tier-heading boost.
+ * For primary/official pages or long pages (> 4,000 clean chars), uses stratified
+ * Top / Middle / Bottom positional band selection so paid tiers, overage rates, and
+ * bottom-of-page specification tables are never clipped out.
  */
 export function rankPassagesWithBm25(
   text: string,
@@ -557,10 +752,16 @@ export function rankPassagesWithBm25(
     maxPassages?: number;
     maxCharsPerPage?: number;
     extraTerms?: ReadonlyArray<string>;
+    isPrimaryOfficial?: boolean;
   } = {},
 ): RankedPassage[] {
-  const maxPassages = options.maxPassages ?? 3;
-  const maxCharsPerPage = options.maxCharsPerPage ?? 2_400;
+  const isLongPage = text.trim().length > 4_000;
+  const useStratified = Boolean(options.isPrimaryOfficial || isLongPage);
+  const maxPassages = options.maxPassages ?? (options.isPrimaryOfficial ? 5 : 3);
+  const maxCharsPerPage =
+    options.maxCharsPerPage ??
+    (options.isPrimaryOfficial ? DEEP_READ_PRIMARY_MAX_CHARS : DEEP_READ_SECONDARY_MAX_CHARS);
+
   const chunks = chunkStructuredText(text);
   if (chunks.length === 0) return [];
 
@@ -603,33 +804,91 @@ export function rankPassagesWithBm25(
       bm25 += idf * ((f * (k1 + 1)) / Math.max(1e-6, denom));
     }
     const richness = computeEvidenceRichnessBoost(chunks[index]!);
-    // Slight preference for early intro chunks when BM25 ties (index 0/1)
-    const leadBoost = index === 0 ? 0.15 : index === 1 ? 0.08 : 0;
+    const leadBoost = index === 0 ? 0.12 : index === 1 ? 0.06 : 0;
     return {
       text: chunks[index]!,
       score: bm25 + richness + leadBoost,
       index,
+      band: getBandName(index, N),
     };
   });
 
-  const top = scored
-    .sort((a, bItem) => bItem.score - a.score)
-    .slice(0, maxPassages);
+  const selected: RankedPassage[] = [];
+  const selectedIndices = new Set<number>();
+  const selectedTexts: string[] = [];
 
-  // Restore reading order for selected passages and enforce per-page character cap
-  const ordered = top.sort((a, bItem) => a.index - bItem.index);
+  const trySelect = (p: RankedPassage | undefined): boolean => {
+    if (!p || selectedIndices.has(p.index) || selected.length >= maxPassages) return false;
+    if (hasHighOverlap(p.text, selectedTexts)) return false;
+    selected.push(p);
+    selectedIndices.add(p.index);
+    selectedTexts.push(p.text);
+    return true;
+  };
+
+  if (useStratified && N >= 6 && maxPassages >= 3) {
+    // Stratified Top / Middle / Bottom band guarantee so mid/bottom tables aren't clipped
+    const byBand: Record<"top" | "middle" | "bottom", RankedPassage[]> = {
+      top: [],
+      middle: [],
+      bottom: [],
+    };
+    for (const s of scored) {
+      byBand[s.band ?? "top"].push(s);
+    }
+    byBand.top.sort((a, bItem) => bItem.score - a.score);
+    byBand.middle.sort((a, bItem) => bItem.score - a.score);
+    byBand.bottom.sort((a, bItem) => bItem.score - a.score);
+
+    // 1. Always reserve the strongest Top chunk
+    trySelect(byBand.top[0]);
+    // 2. Guarantee strongest Middle chunk when it has meaningful metrics/tables/score
+    const bestMid = byBand.middle[0];
+    if (bestMid && (bestMid.score >= 0.8 || isTableLine(bestMid.text) || UNIT_METRIC_RICHNESS_RE.test(bestMid.text))) {
+      UNIT_METRIC_RICHNESS_RE.lastIndex = 0;
+      trySelect(bestMid);
+    }
+    // 3. Guarantee strongest Bottom chunk when it has meaningful metrics/tables/score
+    const bestBot = byBand.bottom[0];
+    if (bestBot && (bestBot.score >= 0.8 || isTableLine(bestBot.text) || UNIT_METRIC_RICHNESS_RE.test(bestBot.text))) {
+      UNIT_METRIC_RICHNESS_RE.lastIndex = 0;
+      trySelect(bestBot);
+    }
+    UNIT_METRIC_RICHNESS_RE.lastIndex = 0;
+
+    // 4. Fill remaining slots with highest-scoring chunks globally (preferring mid/bottom on close scores)
+    const remainingPool = [...scored].sort((a, bItem) => bItem.score - a.score);
+    for (const cand of remainingPool) {
+      if (selected.length >= maxPassages) break;
+      trySelect(cand);
+    }
+  } else {
+    const sorted = [...scored].sort((a, bItem) => bItem.score - a.score);
+    for (const cand of sorted) {
+      if (selected.length >= maxPassages) break;
+      trySelect(cand);
+    }
+    // Fallback if overlap filter skipped everything
+    if (selected.length === 0 && sorted[0]) {
+      selected.push(sorted[0]);
+    }
+  }
+
+  // Enforce per-page character cap in priority order FIRST so low-scoring early chunks
+  // can never starve high-scoring middle/bottom tables, then restore reading order.
   const kept: RankedPassage[] = [];
   let usedChars = 0;
-  for (const p of ordered) {
+  for (const p of selected) {
     if (usedChars >= maxCharsPerPage) break;
     const remaining = maxCharsPerPage - usedChars;
+    if (remaining < 160 && kept.length > 0) break;
     const textSlice =
       p.text.length <= remaining ? p.text : `${p.text.slice(0, remaining).trimEnd()}…`;
     kept.push({ ...p, text: textSlice });
     usedChars += textSlice.length;
   }
 
-  return kept;
+  return kept.sort((a, bItem) => a.index - bItem.index);
 }
 
 /* ==================== TARGET SELECTION & PARALLEL READER ==================== */
@@ -770,6 +1029,11 @@ export async function deepReadPages(
   options: {
     entities?: ReadonlyArray<string>;
     maxPassagesPerPage?: number;
+    primaryMaxPassages?: number;
+    primaryMaxCharsPerPage?: number;
+    secondaryMaxPassages?: number;
+    secondaryMaxCharsPerPage?: number;
+    minCleanChars?: number;
     totalBudgetChars?: number;
     timeoutMs?: number;
     concurrency?: number;
@@ -780,19 +1044,24 @@ export async function deepReadPages(
   if (targets.length === 0 || options.signal?.aborted) return [];
 
   const timeoutMs = options.timeoutMs ?? NATIVE_PAGE_READ_TIMEOUT_MS;
-  const maxPassages = options.maxPassagesPerPage ?? 3;
   const totalBudget = options.totalBudgetChars ?? DEEP_READ_TOTAL_EVIDENCE_BUDGET;
-  const perPageMaxChars = Math.max(
-    1_200,
-    Math.min(3_200, Math.floor(totalBudget / Math.max(1, targets.length))),
-  );
+  const minCleanChars = options.minCleanChars ?? DEEP_READ_MIN_SUCCESS_CHARS;
+  const primaryMaxPassages = options.primaryMaxPassages ?? Math.max(4, Math.min(6, options.maxPassagesPerPage ?? 5));
+  const secondaryMaxPassages = options.secondaryMaxPassages ?? Math.max(2, Math.min(3, options.maxPassagesPerPage ?? 3));
+  const primaryMaxChars = options.primaryMaxCharsPerPage ?? DEEP_READ_PRIMARY_MAX_CHARS;
+  const secondaryMaxChars = options.secondaryMaxCharsPerPage ?? DEEP_READ_SECONDARY_MAX_CHARS;
   const extraTerms = [
     ...(options.entities ?? []),
     "pricing",
     "free",
+    "paid",
+    "pro",
+    "overage",
+    "billing",
     "limit",
     "limits",
     "quota",
+    "specs",
     "2025",
     "2026",
   ];
@@ -802,6 +1071,12 @@ export async function deepReadPages(
     options.concurrency ?? 3,
     options.waveSpacingMs ?? 350,
     async (target) => {
+      const domain = extractSearchDomain(target.url) || target.domain;
+      const isOfficial =
+        typeof target.isOfficial === "boolean"
+          ? target.isOfficial
+          : isOfficialSourceUrl(target.url, domain, options.entities ?? []);
+
       const res = await nativeSearchGet(target.url, {
         timeoutMs,
         maxBytes: DEEP_READ_MAX_HTML_BYTES + 50_000,
@@ -814,6 +1089,7 @@ export async function deepReadPages(
       let resolvedTitle = target.title || target.domain;
       let resolvedText = "";
       let rawHtml = "";
+      let discoveredLinks: string[] = [];
       let publishedDate = target.publishedDate || normalizeShortIsoDate(target.publishedAt);
       let updatedDate = target.updatedDate;
 
@@ -823,6 +1099,12 @@ export async function deepReadPages(
           resolvedTitle = cleaned.title || resolvedTitle;
           if (!publishedDate && cleaned.publishedDate) publishedDate = cleaned.publishedDate;
           resolvedText = cleaned.content.slice(0, DEEP_READ_MAX_HTML_BYTES);
+          if (isOfficial) {
+            discoveredLinks = extractCompanionInternalLinks(resolvedText, target.url, {
+              maxLinks: 2,
+              isMarkdown: true,
+            });
+          }
         } else if (
           contentType.includes("text/plain") ||
           contentType.includes("text/markdown") ||
@@ -837,6 +1119,12 @@ export async function deepReadPages(
           const htmlDates = extractDatesFromHtml(rawHtml, resolvedText);
           if (!publishedDate && htmlDates.publishedDate) publishedDate = htmlDates.publishedDate;
           if (!updatedDate && htmlDates.updatedDate) updatedDate = htmlDates.updatedDate;
+          if (isOfficial) {
+            discoveredLinks = extractCompanionInternalLinks(rawHtml, target.url, {
+              maxLinks: 2,
+              isMarkdown: false,
+            });
+          }
         }
       }
 
@@ -846,7 +1134,7 @@ export async function deepReadPages(
         !options.signal?.aborted &&
         (!res.ok || shouldTriggerJinaSpaFallback(rawHtml, resolvedText, query));
 
-      // Release raw HTML reference before Jina call if rescue isn't inspecting it anymore
+      // Release raw HTML reference immediately after extraction & link discovery to protect mobile RAM
       rawHtml = "";
 
       if (needsJinaRescue) {
@@ -870,6 +1158,21 @@ export async function deepReadPages(
                 resolvedTitle = jinaCleaned.title;
               }
               finalTransport = "jina-fallback";
+              if (isOfficial && discoveredLinks.length < 2) {
+                const mdLinks = extractCompanionInternalLinks(resolvedText, target.url, {
+                  maxLinks: 2,
+                  isMarkdown: true,
+                });
+                const seen = new Set(discoveredLinks.map((u) => normalizeCanonicalUrl(u)));
+                for (const u of mdLinks) {
+                  if (discoveredLinks.length >= 2) break;
+                  const k = normalizeCanonicalUrl(u);
+                  if (!seen.has(k)) {
+                    seen.add(k);
+                    discoveredLinks.push(u);
+                  }
+                }
+              }
             }
           }
         } catch {
@@ -877,8 +1180,8 @@ export async function deepReadPages(
         }
       }
 
-      if (!resolvedText || resolvedText.length < 40) {
-        throw new Error(`HTTP ${res.status} extracted content too short`);
+      if (!resolvedText || resolvedText.trim().length < minCleanChars) {
+        throw new Error(`HTTP ${res.status} extracted content too short (${resolvedText.trim().length} chars)`);
       }
 
       // One last pass for visible update dates if Jina rescued the text
@@ -889,21 +1192,19 @@ export async function deepReadPages(
       }
 
       const rawCharCount = resolvedText.length;
+      const pageMaxPassages = isOfficial ? primaryMaxPassages : secondaryMaxPassages;
+      const pageMaxChars = isOfficial ? primaryMaxChars : secondaryMaxChars;
       const passages = rankPassagesWithBm25(resolvedText, query, {
-        maxPassages,
-        maxCharsPerPage: perPageMaxChars,
+        maxPassages: pageMaxPassages,
+        maxCharsPerPage: pageMaxChars,
         extraTerms,
+        isPrimaryOfficial: isOfficial,
       });
 
       // Mobile RAM safety: discard full extracted text immediately after BM25 passage extraction
       resolvedText = "";
 
       const evidenceText = passages.map((p) => p.text).join("\n\n[...]\n\n");
-      const domain = extractSearchDomain(target.url) || target.domain;
-      const isOfficial =
-        typeof target.isOfficial === "boolean"
-          ? target.isOfficial
-          : isOfficialSourceUrl(target.url, domain, options.entities ?? []);
 
       return {
         url: target.url,
@@ -917,6 +1218,7 @@ export async function deepReadPages(
         ...(publishedDate ? { publishedDate } : {}),
         ...(updatedDate ? { updatedDate } : {}),
         isOfficial,
+        ...(discoveredLinks.length > 0 ? { discoveredLinks } : {}),
       } satisfies DeepReadPageResult;
     },
     options.signal,
@@ -945,3 +1247,166 @@ export async function deepReadPages(
 
   return out;
 }
+
+/**
+ * Selects unread fallback candidate URLs for entities whose targeted deep-read slots failed
+ * (HTTP 403/404/5xx, timeout, bot-block, or sparse < 300 chars content).
+ * Caps backfill attempts at `maxPerEntity` (default 2) per entity so no single vendor stalls the budget.
+ */
+export function selectBackfillTargets(
+  candidates: ReadonlyArray<DiscoveryCandidate>,
+  failedTargets: ReadonlyArray<DiscoveryCandidate>,
+  alreadyAttemptedKeys: ReadonlySet<string>,
+  entities: ReadonlyArray<string>,
+  options: {
+    domainContext?: string;
+    maxPerEntity?: number;
+    maxTotal?: number;
+  } = {},
+): DiscoveryCandidate[] {
+  if (failedTargets.length === 0 || candidates.length === 0) return [];
+  const maxPerEntity = Math.max(1, options.maxPerEntity ?? 2);
+  const maxTotal = Math.max(1, options.maxTotal ?? failedTargets.length);
+
+  // Count failed slots per entity (fallback to "__general__" when no entity matches)
+  const neededByEntity = new Map<string, number>();
+  for (const ft of failedTargets) {
+    const matched =
+      entities.length > 0
+        ? matchEntitiesInCandidate(ft, entities, options.domainContext)
+        : [];
+    if (matched.length > 0) {
+      const ent = matched[0]!;
+      neededByEntity.set(ent, Math.min(maxPerEntity, (neededByEntity.get(ent) ?? 0) + 1));
+    } else {
+      neededByEntity.set("__general__", Math.min(maxPerEntity, (neededByEntity.get("__general__") ?? 0) + 1));
+    }
+  }
+
+  const picked: DiscoveryCandidate[] = [];
+  const pickedKeys = new Set<string>();
+
+  const tryPick = (c: DiscoveryCandidate): boolean => {
+    if (picked.length >= maxTotal) return false;
+    const key = normalizeCanonicalUrl(c.url);
+    if (!key || alreadyAttemptedKeys.has(key) || pickedKeys.has(key)) return false;
+    if (BINARY_OR_NON_HTML_EXT_RE.test(c.url)) return false;
+    pickedKeys.add(key);
+    picked.push(c);
+    return true;
+  };
+
+  for (const [ent, need] of neededByEntity.entries()) {
+    if (picked.length >= maxTotal) break;
+    let filled = 0;
+    const matching =
+      ent === "__general__"
+        ? candidates
+        : candidates.filter((c) => matchEntitiesInCandidate(c, [ent], options.domainContext).length > 0);
+
+    // Prefer official pricing/limits/specs first, then any official, then highest-ranked unread URL
+    const ordered = [...matching].sort((a, b) => {
+      const aDirect = isDirectOfficialPricingOrLimitsUrl(a) ? 2 : a.isOfficial ? 1 : 0;
+      const bDirect = isDirectOfficialPricingOrLimitsUrl(b) ? 2 : b.isOfficial ? 1 : 0;
+      if (aDirect !== bDirect) return bDirect - aDirect;
+      return (b.score ?? 0) - (a.score ?? 0);
+    });
+
+    for (const c of ordered) {
+      if (filled >= need || picked.length >= maxTotal) break;
+      if (tryPick(c)) filled += 1;
+    }
+  }
+
+  return picked;
+}
+
+/**
+ * Extracts a compact, domain-agnostic Fact Inventory preview from an entity's extracted passages:
+ * concrete numeric/currency/date snippets plus simple flags indicating whether free vs paid/secondary
+ * tiers, overage/add-on terms, and structured tables were actually captured.
+ */
+export function extractCompactFactPreview(
+  passagesText: string,
+  maxChars = 420,
+): {
+  preview: string;
+  hasTable: boolean;
+  hasFreeTierTerms: boolean;
+  hasPaidOrTierTerms: boolean;
+  hasOverageOrAddonTerms: boolean;
+  hasBaseFeeOrSubscription: boolean;
+  metricSamples: string[];
+  dateSamples: string[];
+} {
+  const clean = (passagesText || "").trim();
+  if (!clean) {
+    return {
+      preview: "",
+      hasTable: false,
+      hasFreeTierTerms: false,
+      hasPaidOrTierTerms: false,
+      hasOverageOrAddonTerms: false,
+      hasBaseFeeOrSubscription: false,
+      metricSamples: [],
+      dateSamples: [],
+    };
+  }
+
+  const lines = clean
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && l !== "[...]");
+
+  const hasTable = lines.some((l) => isTableLine(l));
+  const hasFreeTierTerms = /\b(free tier|free plan|no cost|\$0|€0|0\/mo|free forever|hobby)\b|مجاني|مجانية/i.test(clean);
+  const hasPaidOrTierTerms = /\b(pro|paid|starter|developer|team|business|scale|enterprise|plus|premium|standard)\b|مدفوع|مدفوعة|احترافي/i.test(clean);
+  const hasOverageOrAddonTerms = /\b(overage|add[- ]?on|additional|beyond|exceed|extra|per\s+extra|usage[- ]based|pay[- ]as[- ]you[- ]go)\b|إضافي|تجاوز/i.test(clean);
+  const hasBaseFeeOrSubscription = /\b(base fee|monthly fee|per month|\/mo\b|\/month|annual|per year|\/yr\b|subscription|starting at|starts at)\b|شهري|اشتراك|سنوي/i.test(clean);
+
+  const metricMatches = clean.match(UNIT_METRIC_RICHNESS_RE) ?? [];
+  const metricSamples = Array.from(
+    new Set(metricMatches.map((m) => m.replace(/\s+/g, " ").trim())),
+  ).slice(0, 12);
+
+  const dateMatches = clean.match(/\b(?:2024|2025|2026|2027)(?:-\d{2}-\d{2})?\b/g) ?? [];
+  const dateSamples = Array.from(new Set(dateMatches)).slice(0, 5);
+
+  // Pick lines with the highest density of numbers/units/tables so preview is ultra-informative
+  const rankedLines = lines
+    .map((line) => {
+      const mCount = (line.match(UNIT_METRIC_RICHNESS_RE) ?? []).length;
+      const tBonus = isTableLine(line) ? 2 : 0;
+      const kBonus = SECONDARY_TIER_HEADING_RE.test(line) ? 1.5 : 0;
+      return { line, score: mCount + tBonus + kBonus };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  const pickedLines: string[] = [];
+  let used = 0;
+  for (const item of rankedLines) {
+    const truncated = item.line.length > 140 ? `${item.line.slice(0, 140).trimEnd()}…` : item.line;
+    if (used + truncated.length + 3 > maxChars && pickedLines.length > 0) break;
+    pickedLines.push(truncated);
+    used += truncated.length + 3;
+    if (used >= maxChars) break;
+  }
+
+  const preview =
+    pickedLines.length > 0
+      ? pickedLines.join(" | ").slice(0, maxChars)
+      : clean.slice(0, maxChars);
+
+  return {
+    preview,
+    hasTable,
+    hasFreeTierTerms,
+    hasPaidOrTierTerms,
+    hasOverageOrAddonTerms,
+    hasBaseFeeOrSubscription,
+    metricSamples,
+    dateSamples,
+  };
+}
+

@@ -54,6 +54,16 @@ export type LlmGapAuditInputEntitySummary = {
   hasFreshDate: boolean;
   readUrls: string[];
   excerptSample: string;
+  /** Batch 14.2: compact sub-dimension Fact Inventory metadata (all optional for backwards compatibility). */
+  factPreview?: string;
+  hasTable?: boolean;
+  hasFreeTierTerms?: boolean;
+  hasPaidOrTierTerms?: boolean;
+  hasOverageOrAddonTerms?: boolean;
+  hasBaseFeeOrSubscription?: boolean;
+  metricSamples?: string[];
+  dateSamples?: string[];
+  discoveredLinks?: string[];
 };
 
 export type LlmGapAuditResult = {
@@ -307,20 +317,49 @@ function buildWave0SystemPrompt(): string {
   ].join("\n");
 }
 
+const DIMENSION_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  { label: "free tier / free plan quotas", re: /\b(free tier|free plan|free quota|gratis|gratuit)\b|مجاني|مجانية/i },
+  { label: "paid tier pricing & base monthly fee", re: /\b(pricing|price|paid|pro plan|base fee|subscription|monthly|tarif|abonnement|payant|prix|co[uû]t)\b|سعر|تسعير|أسعار|اسعار|مدفوع|اشتراك|شهري/i },
+  { label: "overage / usage-based / add-on unit rates", re: /\b(overage|per\s+million|per\s+1m|per\s+gb|usage[- ]based|add[- ]?on|extra|d[eé]passement)\b|إضافي|تكلفة|مليون|تجاوز/i },
+  { label: "limits / quotas / throughput / storage", re: /\b(limit|limits|quota|quotas|rate limit|storage|bandwidth|rows|read|write|memory|ram|cpu|max|cap|limites?|stockage)\b|حدود|حد|تخزين|قراءة|كتابة|صف|نقل/i },
+  { label: "recent changes / dates / updates / acquisitions", re: /\b(recent|latest|update|updates|change|changes|changelog|deprecat|acquisition|acquisitions|2025|2026|2027|nouveau|mise\s+[aà]\s+jour)\b|تحديث|تحديثات|تغيير|تغييرات|استحواذ|مؤخراً|أحدث|2025|2026/i },
+  { label: "technical specs / architecture / performance", re: /\b(spec|specs|specification|benchmark|latency|performance|architecture|feature|features|caracteristique)\b|مواصفات|أداء|ميزة|ميزات|تقني|سرعة/i },
+  { label: "caveats / traps / hidden costs / downsides", re: /\b(trap|traps|hidden|caveat|gotcha|downside|drawback|cons|pitfall|pause|sleep|inactivity|pi[eè]ge)\b|فخ|فخاخ|مخفي|مخفية|عيوب|إيقاف|قيود/i },
+];
+
+/**
+ * Generically extracts requested comparison/research dimensions from any user prompt
+ * in English, French, or Arabic (100% domain-agnostic, zero brand names).
+ */
+export function extractRequestedDimensions(query: string): string[] {
+  const clean = (query || "").trim();
+  if (!clean) return [];
+  const matched: string[] = [];
+  for (const d of DIMENSION_PATTERNS) {
+    if (d.re.test(clean)) {
+      matched.push(d.label);
+    }
+  }
+  return matched;
+}
+
 function buildWave3AuditorSystemPrompt(): string {
   return [
-    "You are a surgical Wave-3 research gap auditor.",
-    "Inspect per-entity coverage from Wave-2 deep reads and identify ONLY real missing facts (missing prices, missing free-tier caps, missing 2025/2026 updates, or unresolved conflicts).",
+    "You are a surgical Wave-3 sub-dimension research gap auditor.",
+    "Do NOT assume an entity is complete just because 2+ pages were read!",
+    "Inspect each entity's compact factInventory (concrete numbers/dates/tables/tier flags) against requestedDimensions.",
+    "For example, if free-tier figures were captured while paid/Pro tier pricing, overage unit rates, base subscription fees, maximum limits, or recent dates are absent, treat those exact sub-dimensions as MISSING.",
     "Output STRICT JSON ONLY (no prose, no markdown fences):",
     "{",
-    '  "missingFacts": [{ "entity": "Name", "gap": "concise missing metric or update" }],',
-    '  "followUpQueries": [{ "entity": "Name", "query": "sharp English search query (5-10 words)" }],',
+    '  "missingFacts": [{ "entity": "Name", "gap": "exact missing sub-dimension (e.g. paid tier monthly fee, overage rate, max limit, recent update date)" }],',
+    '  "followUpQueries": [{ "entity": "Name", "query": "laser-focused English search query (5-10 words)" }],',
     '  "officialUrlsToRead": [{ "entity": "Name", "url": "https://vendor.com/docs/limits" }]',
     "}",
     "Rules:",
-    "1. Prioritize entities with the LOWEST deepReadCount or numericFigureCount first so every entity ends balanced.",
-    "2. Emit 2 to 6 targeted followUpQueries and up to 5 officialUrlsToRead NOT already listed in readUrls.",
-    "3. Use ambiguous-safe brand names (include domain context noun, e.g. 'Neon Postgres' not 'Neon').",
+    "1. Prioritize missing concrete sub-dimensions inside already-read entities AND entities with the lowest numericFigureCount.",
+    "2. Emit up to 5 laser-focused English followUpQueries targeting the exact missing numbers/tiers/dates (include words like pricing, overage, billing, limits, specs, or changelog as needed).",
+    "3. Prefer high-value unread URLs from discoveredCompanionLinks if they directly answer the gap; include up to 5 officialUrlsToRead NOT already in alreadyReadUrls.",
+    "4. Keep brand names context-safe (include domainContext noun for ambiguous single-word names).",
   ].join("\n");
 }
 
@@ -526,6 +565,8 @@ export async function auditEvidenceWithLlm(params: {
   deterministicGaps: ReadonlyArray<EvidenceGap>;
   deterministicConflicts: ReadonlyArray<EvidenceConflict>;
   alreadyReadUrls: ReadonlyArray<string>;
+  requestedDimensions?: ReadonlyArray<string>;
+  discoveredCompanionLinks?: ReadonlyArray<LlmOfficialUrl>;
   caller?: LlmJsonCaller;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -542,26 +583,66 @@ export async function auditEvidenceWithLlm(params: {
 
   const timeoutMs = Math.max(1_000, params.timeoutMs ?? LLM_PLANNER_TIMEOUT_MS);
   const readSet = new Set(params.alreadyReadUrls.map((u) => u.replace(/\/+$/, "").toLowerCase()));
+  const requestedDimensions =
+    params.requestedDimensions && params.requestedDimensions.length > 0
+      ? [...params.requestedDimensions]
+      : extractRequestedDimensions(params.originalQuery);
+
+  const perEntityPreviewCap = Math.max(
+    180,
+    Math.min(360, Math.floor(1_400 / Math.max(1, params.entitySummaries.length))),
+  );
+
+  const companionLinks = (params.discoveredCompanionLinks ?? [])
+    .filter((l) => !readSet.has(l.url.replace(/\/+$/, "").toLowerCase()))
+    .slice(0, 6);
 
   const digestPayload = {
-    prompt: params.originalQuery.slice(0, 600),
+    prompt: params.originalQuery.slice(0, 500),
     domainContext: params.domainContext || undefined,
-    entities: params.entitySummaries.map((s) => ({
-      entity: s.entity,
-      sources: s.candidateCount,
-      deepRead: s.deepReadCount,
-      numericFigures: s.numericFigureCount,
-      hasFreshDate: s.hasFreshDate,
-      sample: s.excerptSample.slice(0, 220),
-    })),
+    requestedDimensions: requestedDimensions.length > 0 ? requestedDimensions : undefined,
+    factInventory: params.entitySummaries.map((s) => {
+      const preview = (s.factPreview || s.excerptSample || "").slice(0, perEntityPreviewCap);
+      const signals: string[] = [];
+      if (typeof s.hasTable === "boolean") signals.push(s.hasTable ? "table:yes" : "table:no");
+      if (typeof s.hasFreeTierTerms === "boolean") signals.push(s.hasFreeTierTerms ? "free:yes" : "free:no");
+      if (typeof s.hasPaidOrTierTerms === "boolean") signals.push(s.hasPaidOrTierTerms ? "paid/pro:yes" : "paid/pro:no");
+      if (typeof s.hasOverageOrAddonTerms === "boolean") signals.push(s.hasOverageOrAddonTerms ? "overage:yes" : "overage:no");
+      if (typeof s.hasBaseFeeOrSubscription === "boolean") signals.push(s.hasBaseFeeOrSubscription ? "baseFee:yes" : "baseFee:no");
+      return {
+        entity: s.entity,
+        sources: s.candidateCount,
+        deepRead: s.deepReadCount,
+        numericFigures: s.numericFigureCount,
+        hasFreshDate: s.hasFreshDate,
+        ...(signals.length > 0 ? { flags: signals.join(",") } : {}),
+        ...(s.metricSamples && s.metricSamples.length > 0 ? { metrics: s.metricSamples.slice(0, 8) } : {}),
+        ...(s.dateSamples && s.dateSamples.length > 0 ? { dates: s.dateSamples.slice(0, 4) } : {}),
+        ...(preview ? { sample: preview } : {}),
+      };
+    }),
+    ...(companionLinks.length > 0 ? { discoveredCompanionLinks: companionLinks } : {}),
     detectedGaps: params.deterministicGaps.slice(0, 8),
     detectedConflicts: params.deterministicConflicts.slice(0, 6).map((c) => ({
       entity: c.entity,
       type: c.metricType,
       summary: c.summary,
     })),
-    alreadyReadUrls: params.alreadyReadUrls.slice(0, 24),
+    alreadyReadUrls: params.alreadyReadUrls.slice(0, 20),
   };
+
+  let serializedDigest = JSON.stringify(digestPayload);
+  // Keep compact (~2,200–2,800 chars soft cap) so lightweight models respond fast within timeout
+  if (serializedDigest.length > 2_800) {
+    serializedDigest = JSON.stringify({
+      ...digestPayload,
+      factInventory: digestPayload.factInventory.map((item) => ({
+        ...item,
+        sample: item.sample ? item.sample.slice(0, 140) : undefined,
+      })),
+      alreadyReadUrls: params.alreadyReadUrls.slice(0, 12),
+    });
+  }
 
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
@@ -571,7 +652,7 @@ export async function auditEvidenceWithLlm(params: {
     const rawReply = await runWithTimeoutAndAbort(
       params.caller({
         systemPrompt: buildWave3AuditorSystemPrompt(),
-        userPrompt: JSON.stringify(digestPayload),
+        userPrompt: serializedDigest,
         temperature: LLM_PLANNER_TEMPERATURE,
         maxTokens: LLM_AUDITOR_MAX_TOKENS,
         timeoutMs,
@@ -599,7 +680,7 @@ export async function auditEvidenceWithLlm(params: {
     const seenQ = new Set<string>();
     if (Array.isArray(parsed.followUpQueries)) {
       for (const item of parsed.followUpQueries) {
-        if (followUpQueries.length >= 6) break;
+        if (followUpQueries.length >= 5) break;
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
         const entity = normalizeLabel(rec.entity, 64);

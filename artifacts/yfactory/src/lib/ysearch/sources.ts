@@ -12,13 +12,17 @@
 
 import {
   countNumericPricingEvidence,
+  DEEP_READ_MIN_SUCCESS_CHARS,
   deepReadPages,
+  extractCompactFactPreview,
+  selectBackfillTargets,
   selectDeepReadTargets,
   type DeepReadPageResult,
 } from "./deepReader";
 import { auditEvidenceDossier, type EvidenceConflict } from "./evidenceAudit";
 import {
   auditEvidenceWithLlm,
+  extractRequestedDimensions,
   LLM_PLANNER_TIMEOUT_MS,
   planResearchWithLlm,
   type LlmGapAuditInputEntitySummary,
@@ -131,7 +135,10 @@ const DEEP_WAVE1_MAX_SOURCES = 48;
 const DEEP_FINAL_MAX_SOURCES = 50;
 const DEEP_WAVE2_MAX_PAGES = 16;
 const DEEP_WAVE3_MAX_PAGES = 6;
-const DEEP_TOTAL_EVIDENCE_BUDGET = 28_000;
+const DEEP_TOTAL_EVIDENCE_BUDGET = 34_000;
+const DEEP_WAVE2_BUDGET_CHARS = 26_000;
+const DEEP_WAVE3_BUDGET_CHARS = 14_000;
+const DEEP_BACKFILL_MAX_PER_ENTITY = 2;
 const WAVE3_MIN_REMAINING_MS = 10_000;
 const PAGE_READ_TIMEOUT_MS = 12_000;
 
@@ -444,20 +451,69 @@ export async function runMultiSourceSearch(
         }
       }
 
+      const attemptedKeys = new Set<string>(
+        deepPages.map((p) => normalizeCanonicalUrl(p.url)),
+      );
       if (targetsToFetch.length > 0) {
         options.onStatus?.(
           `Wave 2: Deep-reading ${targetsToFetch.length} official & top page${targetsToFetch.length === 1 ? "" : "s"}${reusedMemoryPages > 0 ? ` (+${reusedMemoryPages} from memory)` : ""}...`,
         );
+        for (const t of targetsToFetch) {
+          attemptedKeys.add(normalizeCanonicalUrl(t.url));
+        }
         const readResults = await deepReadPages(targetsToFetch, query, {
           entities: plan.entities,
-          maxPassagesPerPage: 3,
-          totalBudgetChars: 22_000,
-          timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 14_000)),
+          primaryMaxPassages: 5,
+          secondaryMaxPassages: 3,
+          minCleanChars: DEEP_READ_MIN_SUCCESS_CHARS,
+          totalBudgetChars: DEEP_WAVE2_BUDGET_CHARS,
+          timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 18_000)),
           concurrency: 3,
           waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
           signal,
         });
         deepPages.push(...readResults);
+
+        // Automatic Failed-Read Backfill: replace failed/403/timeout/sparse slots with next best URL for the SAME entity
+        const succeededKeys = new Set(readResults.map((p) => normalizeCanonicalUrl(p.url)));
+        const failedTargets = targetsToFetch.filter(
+          (t) => !succeededKeys.has(normalizeCanonicalUrl(t.url)),
+        );
+        if (failedTargets.length > 0 && !signal.aborted && remainingBudgetMs() > 18_000) {
+          const backfillTargets = selectBackfillTargets(
+            combinedCandidates,
+            failedTargets,
+            attemptedKeys,
+            plan.entities,
+            {
+              domainContext,
+              maxPerEntity: DEEP_BACKFILL_MAX_PER_ENTITY,
+              maxTotal: Math.min(failedTargets.length, Math.max(2, DEEP_WAVE2_MAX_PAGES - deepPages.length)),
+            },
+          );
+          if (backfillTargets.length > 0) {
+            options.onStatus?.(
+              `Wave 2: Backfilling ${backfillTargets.length} failed read slot${backfillTargets.length === 1 ? "" : "s"} from alternate sources...`,
+            );
+            for (const bt of backfillTargets) {
+              attemptedKeys.add(normalizeCanonicalUrl(bt.url));
+            }
+            const usedW2Chars = deepPages.reduce((sum, p) => sum + p.evidenceText.length, 0);
+            const backfillBudget = Math.max(3_000, DEEP_WAVE2_BUDGET_CHARS - usedW2Chars);
+            const backfillResults = await deepReadPages(backfillTargets, query, {
+              entities: plan.entities,
+              primaryMaxPassages: 5,
+              secondaryMaxPassages: 3,
+              minCleanChars: DEEP_READ_MIN_SUCCESS_CHARS,
+              totalBudgetChars: backfillBudget,
+              timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 16_000)),
+              concurrency: 3,
+              waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
+              signal,
+            });
+            deepPages.push(...backfillResults);
+          }
+        }
       }
       wave2Count = deepPages.length;
 
@@ -479,7 +535,7 @@ export async function runMultiSourceSearch(
         }
       }
 
-      // ==================== WAVE 3: LLM Gap Auditor + Multi-Hop Verification ====================
+      // ==================== WAVE 3: Sub-Dimension LLM Gap Auditor + Multi-Hop Verification ====================
       if (!signal.aborted && remainingBudgetMs() >= WAVE3_MIN_REMAINING_MS) {
         const audit = auditEvidenceDossier(
           plan.entities,
@@ -490,7 +546,11 @@ export async function runMultiSourceSearch(
         );
         conflicts = audit.conflicts;
 
-        // Build compact per-entity digest for the Wave-3 LLM Gap Auditor
+        const requestedDimensions = extractRequestedDimensions(query);
+        const discoveredCompanionLinks: LlmOfficialUrl[] = [];
+        const seenCompanionKeys = new Set<string>();
+
+        // Build compact per-entity Fact Inventory for the Wave-3 LLM Gap Auditor
         const entitySummaries: LlmGapAuditInputEntitySummary[] = plan.entities.map((entity) => {
           const entityCands = combinedCandidates.filter(
             (c) => matchEntitiesInCandidate(c, [entity], domainContext).length > 0,
@@ -510,6 +570,21 @@ export async function runMultiSourceSearch(
           const hasFreshDate = entityPages.some((p) =>
             /\b(2025|2026|2027)\b/.test(`${p.updatedDate ?? ""} ${p.publishedDate ?? ""} ${p.evidenceText}`),
           );
+          const combinedEntityText = entityPages.map((p) => p.evidenceText).join("\n\n");
+          const fact = extractCompactFactPreview(combinedEntityText, 380);
+          const entityDiscoveredLinks: string[] = [];
+          for (const p of entityPages) {
+            for (const link of p.discoveredLinks ?? []) {
+              const lk = normalizeCanonicalUrl(link);
+              if (!lk || attemptedKeys.has(lk) || seenCompanionKeys.has(lk)) continue;
+              seenCompanionKeys.add(lk);
+              entityDiscoveredLinks.push(link);
+              if (discoveredCompanionLinks.length < 6) {
+                discoveredCompanionLinks.push({ entity, url: link });
+              }
+            }
+          }
+
           return {
             entity,
             candidateCount: entityCands.length,
@@ -518,13 +593,22 @@ export async function runMultiSourceSearch(
             hasFreshDate,
             readUrls: entityPages.map((p) => p.url).slice(0, 6),
             excerptSample: entityPages[0]?.evidenceText.slice(0, 220) ?? "",
+            factPreview: fact.preview,
+            hasTable: fact.hasTable,
+            hasFreeTierTerms: fact.hasFreeTierTerms,
+            hasPaidOrTierTerms: fact.hasPaidOrTierTerms,
+            hasOverageOrAddonTerms: fact.hasOverageOrAddonTerms,
+            hasBaseFeeOrSubscription: fact.hasBaseFeeOrSubscription,
+            metricSamples: fact.metricSamples,
+            dateSamples: fact.dateSamples,
+            ...(entityDiscoveredLinks.length > 0 ? { discoveredLinks: entityDiscoveredLinks.slice(0, 2) } : {}),
           };
         });
 
         let llmAuditQueries: string[] = [];
         let llmAuditOfficialUrls: LlmOfficialUrl[] = [];
         if (options.llmJsonCaller && entitySummaries.length > 0 && remainingBudgetMs() >= 18_000) {
-          options.onStatus?.("Wave 3: Auditing per-entity evidence gaps (LLM)...");
+          options.onStatus?.("Wave 3: Auditing per-entity sub-dimension gaps (LLM)...");
           const llmAudit = await auditEvidenceWithLlm({
             originalQuery: query,
             domainContext,
@@ -532,6 +616,8 @@ export async function runMultiSourceSearch(
             deterministicGaps: audit.gaps,
             deterministicConflicts: audit.conflicts,
             alreadyReadUrls: deepPages.map((p) => p.url),
+            requestedDimensions,
+            discoveredCompanionLinks,
             caller: options.llmJsonCaller,
             timeoutMs: Math.min(LLM_PLANNER_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 12_000)),
             signal,
@@ -543,10 +629,21 @@ export async function runMultiSourceSearch(
           }
         }
 
-        // Merge LLM surgical queries first, then deterministic fallback queries (up to 6)
+        // Fallback: also promote up to 2 high-value unread companion links discovered in Step 1 if still unread
+        const w3OfficialUrls: LlmOfficialUrl[] = [...llmAuditOfficialUrls];
+        const w3OfficialSeen = new Set(w3OfficialUrls.map((u) => normalizeCanonicalUrl(u.url)));
+        for (const cl of discoveredCompanionLinks.slice(0, 2)) {
+          const clk = normalizeCanonicalUrl(cl.url);
+          if (!w3OfficialSeen.has(clk) && !attemptedKeys.has(clk)) {
+            w3OfficialSeen.add(clk);
+            w3OfficialUrls.push(cl);
+          }
+        }
+
+        // Merge LLM surgical queries first (up to 5), then deterministic fallback queries (up to 6 total)
         const mergedWave3Queries: string[] = [];
         const seenW3Q = new Set<string>();
-        for (const q of [...llmAuditQueries, ...audit.verificationQueries]) {
+        for (const q of [...llmAuditQueries.slice(0, 5), ...audit.verificationQueries]) {
           const clean = q.replace(/\s+/g, " ").trim();
           if (!clean) continue;
           const k = clean.toLowerCase();
@@ -555,7 +652,7 @@ export async function runMultiSourceSearch(
           mergedWave3Queries.push(clean);
         }
 
-        if (mergedWave3Queries.length > 0 || llmAuditOfficialUrls.length > 0) {
+        if (mergedWave3Queries.length > 0 || w3OfficialUrls.length > 0) {
           round2Triggered = true;
           wave3QueryCount = mergedWave3Queries.length;
           executedQueries.push(...mergedWave3Queries);
@@ -568,7 +665,7 @@ export async function runMultiSourceSearch(
             let w3Results: DiscoveryCandidate[] = [];
             if (mergedWave3Queries.length > 0) {
               options.onStatus?.(
-                `Wave 3: Closing ${audit.conflicts.length > 0 ? `${audit.conflicts.length} conflict(s) & ` : ""}gaps (${mergedWave3Queries.length} queries${auditorUsedLlm ? ", LLM" : ""})...`,
+                `Wave 3: Closing ${audit.conflicts.length > 0 ? `${audit.conflicts.length} conflict(s) & ` : ""}sub-dimension gaps (${mergedWave3Queries.length} queries${auditorUsedLlm ? ", LLM" : ""})...`,
               );
               const w3Discovery = await discoverSources({
                 queries: mergedWave3Queries,
@@ -592,43 +689,91 @@ export async function runMultiSourceSearch(
               combinedCandidates.push(...w3Discovery.results);
             }
 
-            // Seed any unread official URLs proposed by the Wave-3 LLM Gap Auditor
-            if (llmAuditOfficialUrls.length > 0) {
-              const seededW3 = officialUrlsToCandidates(llmAuditOfficialUrls);
+            // Seed any unread official URLs proposed by the Wave-3 LLM Gap Auditor or Step-1 discoveredLinks
+            if (w3OfficialUrls.length > 0) {
+              const seededW3 = officialUrlsToCandidates(w3OfficialUrls);
               officialUrlsSeeded += mergeSeededOfficialCandidates(combinedCandidates, seededW3);
               w3Results = [...seededW3, ...w3Results];
             }
 
-            // Deep-read up to 6 additional distinct pages from Wave 3!
+            // Deep-read up to 6 additional distinct pages from Wave 3 (with automatic failed-read backfill!)
             if (!w3Ctrl.signal.aborted && w3Results.length > 0 && remainingBudgetMs() >= 6_000) {
               const alreadyRead = new Set(deepPages.map((p) => normalizeCanonicalUrl(p.url)));
               const unseenCandidates = w3Results.filter(
-                (c) => !alreadyRead.has(normalizeCanonicalUrl(c.url)) && !cachedByKey.has(normalizeCanonicalUrl(c.url)),
+                (c) =>
+                  !alreadyRead.has(normalizeCanonicalUrl(c.url)) &&
+                  !cachedByKey.has(normalizeCanonicalUrl(c.url)),
+              );
+              const w3TargetCount = Math.min(
+                DEEP_WAVE3_MAX_PAGES,
+                Math.max(4, 16 - deepPages.length),
+                unseenCandidates.length,
               );
               const w3Targets = selectDeepReadTargets(
                 unseenCandidates,
                 audit.missingEntities.length > 0 ? audit.missingEntities : plan.entities,
-                Math.min(DEEP_WAVE3_MAX_PAGES, unseenCandidates.length),
+                w3TargetCount,
                 domainContext,
               );
               if (w3Targets.length > 0) {
                 options.onStatus?.(
                   `Wave 3: Deep-reading ${w3Targets.length} gap-closing page${w3Targets.length === 1 ? "" : "s"}...`,
                 );
+                for (const t of w3Targets) {
+                  attemptedKeys.add(normalizeCanonicalUrl(t.url));
+                }
                 const w3Pages = await deepReadPages(w3Targets, query, {
                   entities: plan.entities,
-                  maxPassagesPerPage: 2,
-                  totalBudgetChars: 10_000,
+                  primaryMaxPassages: 4,
+                  secondaryMaxPassages: 3,
+                  minCleanChars: DEEP_READ_MIN_SUCCESS_CHARS,
+                  totalBudgetChars: DEEP_WAVE3_BUDGET_CHARS,
                   timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 2_000)),
                   concurrency: 3,
                   waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
                   signal: w3Ctrl.signal,
                 });
-                wave3PageCount = w3Pages.length;
-                deepPages.push(...w3Pages);
+                const w3All: DeepReadPageResult[] = [...w3Pages];
+
+                // Backfill failed Wave-3 reads if budget allows
+                const w3Succeeded = new Set(w3Pages.map((p) => normalizeCanonicalUrl(p.url)));
+                const w3Failed = w3Targets.filter(
+                  (t) => !w3Succeeded.has(normalizeCanonicalUrl(t.url)),
+                );
+                if (w3Failed.length > 0 && !w3Ctrl.signal.aborted && remainingBudgetMs() >= 6_000) {
+                  const w3Backfill = selectBackfillTargets(
+                    combinedCandidates,
+                    w3Failed,
+                    attemptedKeys,
+                    plan.entities,
+                    {
+                      domainContext,
+                      maxPerEntity: 1,
+                      maxTotal: Math.min(w3Failed.length, 3),
+                    },
+                  );
+                  if (w3Backfill.length > 0) {
+                    const usedW3 = w3All.reduce((sum, p) => sum + p.evidenceText.length, 0);
+                    const bfPages = await deepReadPages(w3Backfill, query, {
+                      entities: plan.entities,
+                      primaryMaxPassages: 4,
+                      secondaryMaxPassages: 3,
+                      minCleanChars: DEEP_READ_MIN_SUCCESS_CHARS,
+                      totalBudgetChars: Math.max(2_500, DEEP_WAVE3_BUDGET_CHARS - usedW3),
+                      timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 2_000)),
+                      concurrency: 3,
+                      waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
+                      signal: w3Ctrl.signal,
+                    });
+                    w3All.push(...bfPages);
+                  }
+                }
+
+                wave3PageCount = w3All.length;
+                deepPages.push(...w3All);
 
                 // Merge newly extracted dates & official flags back
-                for (const wp of w3Pages) {
+                for (const wp of w3All) {
                   const wpKey = normalizeCanonicalUrl(wp.url);
                   const idx = combinedCandidates.findIndex((c) => normalizeCanonicalUrl(c.url) === wpKey);
                   if (idx >= 0) {
@@ -720,15 +865,64 @@ export async function runMultiSourceSearch(
     });
     const finalResults = finalCandidates.map(toYSearchResult);
 
-    // Align deep-read pages cleanly & enforce combined ~28k evidence dossier budget
+    // Align deep-read pages cleanly with equal per-entity balance (~34k evidence dossier budget),
+    // prioritizing official pages and high-numeric/date-density passages that close sub-dimension gaps.
     const seenPageKeys = new Set<string>();
-    const finalPages: YSearchPageContent[] = [];
-    let evidenceChars = 0;
+    const uniqueDeepPages: DeepReadPageResult[] = [];
     for (const dp of deepPages) {
       const key = normalizeCanonicalUrl(dp.url);
       if (seenPageKeys.has(key)) continue;
-      if (evidenceChars >= DEEP_TOTAL_EVIDENCE_BUDGET) break;
       seenPageKeys.add(key);
+      uniqueDeepPages.push(dp);
+    }
+
+    const scorePagePriority = (p: DeepReadPageResult): number => {
+      const nums = countNumericPricingEvidence(p.evidenceText);
+      const hasFresh = /\b(2025|2026|2027)\b/.test(`${p.updatedDate ?? ""} ${p.publishedDate ?? ""} ${p.evidenceText}`);
+      const hasTable = p.evidenceText.includes("|");
+      return (p.isOfficial ? 10 : 0) + Math.min(8, nums * 0.6) + (hasFresh ? 2 : 0) + (hasTable ? 3 : 0);
+    };
+
+    const orderedDeepPages: DeepReadPageResult[] = [];
+    if (plan.entities.length >= 2) {
+      const pickedUrls = new Set<string>();
+      const buckets = plan.entities.map((entity) =>
+        uniqueDeepPages
+          .filter(
+            (p) =>
+              matchEntitiesInCandidate(
+                { title: p.title, url: p.url, domain: p.domain, snippet: p.evidenceText },
+                [entity],
+                domainContext,
+              ).length > 0,
+          )
+          .sort((a, b) => scorePagePriority(b) - scorePagePriority(a)),
+      );
+      const maxLen = Math.max(0, ...buckets.map((b) => b.length));
+      for (let round = 0; round < maxLen; round += 1) {
+        for (const bucket of buckets) {
+          const cand = bucket[round];
+          if (!cand) continue;
+          const k = normalizeCanonicalUrl(cand.url);
+          if (pickedUrls.has(k)) continue;
+          pickedUrls.add(k);
+          orderedDeepPages.push(cand);
+        }
+      }
+      for (const p of uniqueDeepPages) {
+        const k = normalizeCanonicalUrl(p.url);
+        if (!pickedUrls.has(k)) orderedDeepPages.push(p);
+      }
+    } else {
+      orderedDeepPages.push(
+        ...uniqueDeepPages.sort((a, b) => scorePagePriority(b) - scorePagePriority(a)),
+      );
+    }
+
+    const finalPages: YSearchPageContent[] = [];
+    let evidenceChars = 0;
+    for (const dp of orderedDeepPages) {
+      if (evidenceChars >= DEEP_TOTAL_EVIDENCE_BUDGET) break;
       const pc = toPageContent(dp);
       const remaining = DEEP_TOTAL_EVIDENCE_BUDGET - evidenceChars;
       if (pc.markdown.length > remaining && remaining >= 400) {

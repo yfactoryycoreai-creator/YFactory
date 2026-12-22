@@ -272,7 +272,7 @@ export function formatYSearchFallbackContext(response: YSearchResponse): string 
   if (conflictBlock) {
     sections.push(conflictBlock);
   }
-  sections.push(buildEvidenceDossier(response, isDeep ? 28_000 : 12_000));
+  sections.push(buildEvidenceDossier(response, isDeep ? 34_000 : 12_000));
 
   return sections.join("\n\n");
 }
@@ -475,7 +475,7 @@ export async function executeYSearchTool(
               ...(conflictBlock ? ["", conflictBlock] : []),
               "",
               "## Numbered Evidence Dossier",
-              buildEvidenceDossier(res, 28_000),
+              buildEvidenceDossier(res, 34_000),
             ].join("\n");
 
       return {
