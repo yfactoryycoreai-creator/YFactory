@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronDown,
   Clapperboard,
@@ -67,11 +68,10 @@ export type ChatNavDrawerProps = {
   onNewConversation: () => void;
 };
 
-const OPEN_MS = 240;
+const OPEN_MS = 220;
 const CLOSE_MS = 220;
 const DISMISS_DISTANCE_PX = 84;
 const DISMISS_VELOCITY_PX_MS = 0.42;
-const PUSH_FACTOR = 0.24;
 
 type DrawerConvRowProps = {
   conv: ChatConversationSummary;
@@ -95,10 +95,14 @@ const DrawerConvRow = memo(function DrawerConvRow({
       role="button"
       tabIndex={0}
       className={`yf-drawer-conv-row ${isActive ? "is-active" : ""}`}
-      onClick={() => onOpen(conv.id)}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(conv.id);
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          e.stopPropagation();
           onOpen(conv.id);
         }
       }}
@@ -161,12 +165,10 @@ export default function ChatNavDrawer({
   onOpenSettings,
   onOpenApiKeys,
   onOpenSkills,
-  shellRef,
   onSelectConversation,
   onOpenConvMenu,
   onNewConversation,
 }: ChatNavDrawerProps) {
-  const isRtl = dir === "rtl";
   const normLocale = locale.toLowerCase();
   const isAr = normLocale.startsWith("ar");
   const isFr = normLocale.startsWith("fr");
@@ -202,9 +204,7 @@ export default function ChatNavDrawer({
   const velocityRef = useRef(0);
   const dragOffsetRef = useRef(0);
 
-  const closedTransform = isRtl
-    ? "translate3d(100%, 0, 0)"
-    : "translate3d(-100%, 0, 0)";
+  const closedTransform = "translate3d(-100%, 0, 0)";
 
   const clearTimers = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -216,27 +216,6 @@ export default function ChatNavDrawer({
       rafRef.current = null;
     }
   }, []);
-
-  const applyShellPush = useCallback(
-    (progressOpen: number, isDragging: boolean) => {
-      const shell = shellRef?.current;
-      if (!shell) return;
-      if (progressOpen <= 0.001) {
-        shell.style.transition = isDragging
-          ? "none"
-          : `transform ${CLOSE_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-        shell.style.transform = "";
-        return;
-      }
-      const width = panelRef.current?.offsetWidth || 300;
-      const pushPx = Math.round(width * PUSH_FACTOR * progressOpen * (isRtl ? -1 : 1));
-      shell.style.transition = isDragging
-        ? "none"
-        : `transform ${OPEN_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-      shell.style.transform = `translate3d(${pushPx}px, 0, 0)`;
-    },
-    [isRtl, shellRef],
-  );
 
   const applyDragTransform = useCallback(
     (offsetX: number, isDragging: boolean) => {
@@ -253,9 +232,8 @@ export default function ChatNavDrawer({
       } else if (backdrop && !isDragging) {
         backdrop.style.opacity = "";
       }
-      applyShellPush(1 - progress, isDragging);
     },
-    [applyShellPush],
+    [],
   );
 
   const requestClose = useCallback(() => {
@@ -273,19 +251,13 @@ export default function ChatNavDrawer({
     if (backdrop) {
       backdrop.style.opacity = "0";
     }
-    applyShellPush(0, false);
 
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
-      const shell = shellRef?.current;
-      if (shell) {
-        shell.style.transition = "";
-        shell.style.transform = "";
-      }
       setRendered(false);
       onCloseRef.current();
     }, CLOSE_MS);
-  }, [applyShellPush, clearTimers, closedTransform, shellRef]);
+  }, [clearTimers, closedTransform]);
 
   useModalHistory(open, requestClose, { priority: BACK_PRIORITY.drawer, kind: "drawer" });
 
@@ -310,7 +282,6 @@ export default function ChatNavDrawer({
           if (backdrop) {
             backdrop.style.opacity = "1";
           }
-          applyShellPush(1, false);
         });
       });
     } else if (rendered && !closingRef.current) {
@@ -326,18 +297,12 @@ export default function ChatNavDrawer({
       if (backdrop) {
         backdrop.style.opacity = "0";
       }
-      applyShellPush(0, false);
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null;
-        const shell = shellRef?.current;
-        if (shell) {
-          shell.style.transition = "";
-          shell.style.transform = "";
-        }
         setRendered(false);
       }, CLOSE_MS);
     }
-  }, [open, rendered, applyShellPush, clearTimers, closedTransform, shellRef]);
+  }, [open, rendered, clearTimers, closedTransform]);
 
   useEffect(() => {
     if (!rendered) return;
@@ -354,6 +319,7 @@ export default function ChatNavDrawer({
   useEffect(() => () => clearTimers(), [clearTimers]);
 
   const onPanelPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    e.stopPropagation();
     if (closingRef.current) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (
@@ -377,15 +343,19 @@ export default function ChatNavDrawer({
     const dx = e.clientX - startXRef.current;
     const dy = e.clientY - startYRef.current;
 
-    // Closing direction: LTR swipes left (dx < 0), RTL swipes right (dx > 0)
-    const closingDelta = isRtl ? dx : -dx;
+    // Left-anchored drawer closes by swiping left (dx < 0)
+    const closingDelta = -dx;
 
     if (!dragActiveRef.current) {
       if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
         pointerIdRef.current = null;
         return;
       }
-      if (closingDelta > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      if (
+        closingDelta > 16 &&
+        Math.abs(dx) > 16 &&
+        Math.abs(dx) > Math.abs(dy) * 1.4
+      ) {
         dragActiveRef.current = true;
         startXRef.current = e.clientX;
         lastXRef.current = e.clientX;
@@ -402,13 +372,13 @@ export default function ChatNavDrawer({
 
     const now = performance.now();
     const dt = Math.max(1, now - lastTimeRef.current);
-    const step = isRtl ? e.clientX - lastXRef.current : lastXRef.current - e.clientX;
+    const step = lastXRef.current - e.clientX;
     velocityRef.current = step / dt;
     lastXRef.current = e.clientX;
     lastTimeRef.current = now;
 
     const rawDelta = e.clientX - startXRef.current;
-    const clamped = isRtl ? Math.max(0, rawDelta) : Math.min(0, rawDelta);
+    const clamped = Math.min(0, rawDelta);
     dragOffsetRef.current = clamped;
     applyDragTransform(clamped, true);
   };
@@ -463,6 +433,7 @@ export default function ChatNavDrawer({
 
   const handleOpenConv = useCallback(
     (convId: string) => {
+      if (dragActiveRef.current) return;
       onSelectConversation(convId);
       requestClose();
     },
@@ -473,7 +444,7 @@ export default function ChatNavDrawer({
 
   const primaryName = userDisplayName.trim() || userEmail.split("@")[0] || "YFactory";
 
-  return (
+  const drawerNode = (
     <div
       ref={backdropRef}
       className={`yf-nav-drawer-backdrop is-${phase}`}
@@ -484,6 +455,7 @@ export default function ChatNavDrawer({
       data-testid="chat-nav-drawer"
       style={{
         transitionDuration: `${phase === "closing" ? CLOSE_MS : OPEN_MS}ms`,
+        pointerEvents: phase === "closing" ? "none" : "auto",
       }}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) {
@@ -491,11 +463,14 @@ export default function ChatNavDrawer({
           requestClose();
         }
       }}
+      onClick={(e) => {
+        e.stopPropagation();
+      }}
     >
       <aside
         ref={panelRef}
         data-pb-surface="drawer"
-        className={`yf-nav-drawer-panel is-${phase} ${isRtl ? "is-rtl" : "is-ltr"}`}
+        className={`yf-nav-drawer-panel is-${phase} is-ltr`}
         style={{
           transitionDuration: `${phase === "closing" ? CLOSE_MS : OPEN_MS}ms`,
         }}
@@ -503,6 +478,7 @@ export default function ChatNavDrawer({
         onPointerMove={onPanelPointerMove}
         onPointerUp={onPanelPointerEnd}
         onPointerCancel={onPanelPointerEnd}
+        onClick={(e) => e.stopPropagation()}
       >
         <div className="yf-drawer-header">
           <div className="yf-drawer-brand">
@@ -805,4 +781,9 @@ export default function ChatNavDrawer({
       </aside>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(drawerNode, document.body);
+  }
+  return drawerNode;
 }

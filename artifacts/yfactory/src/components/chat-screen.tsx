@@ -1076,6 +1076,8 @@ function formatThoughtDurationLabel(
   return formatMinimalStepCount(totalSteps, locale);
 }
 
+let didInitialColdBoot = false;
+
 export default function ChatScreen({
   onBack,
   getIdToken,
@@ -1214,7 +1216,6 @@ export default function ChatScreen({
   const [selModelKey, setSelModelKey] = useState("");
   const [modelPickerSearch, setModelPickerSearch] = useState("");
   const deferredModelPickerSearch = useDeferredValue(modelPickerSearch);
-  const chatShellRef = useRef<HTMLDivElement>(null);
   const [setupKey, setSetupKey] = useState<
     Pick<VaultKey, "provider" | "id"> | null
   >(null);
@@ -1691,10 +1692,16 @@ export default function ChatScreen({
       };
 
       const cached = getCachedChatConversation(convId);
-      if (cached) {
+      const hasValidCache = Boolean(cached && cached.messages.length > 0);
+      if (hasValidCache && cached) {
         applyConvDetail(cached);
         setSwitching(false);
       } else {
+        setActiveConvId(convId);
+        activeIdRef.current = convId;
+        setSessionActiveConvId(convId);
+        setChatView("chat");
+        setConvsOpen(false);
         setSwitching(true);
       }
 
@@ -1704,7 +1711,7 @@ export default function ChatScreen({
         if (convSessionRef.current !== openSession) return;
         applyConvDetail(d);
       } catch {
-        if (!cached && convSessionRef.current === openSession) {
+        if (!hasValidCache && convSessionRef.current === openSession) {
           showToast(ui.saveErr);
         }
       } finally {
@@ -1715,6 +1722,8 @@ export default function ChatScreen({
     },
     [getIdToken, showToast, ui.saveErr],
   );
+  const openConvRef = useRef(openConv);
+  openConvRef.current = openConv;
 
   useEffect(() => {
     const onOpenChatConv = (event: Event) => {
@@ -1826,9 +1835,12 @@ export default function ChatScreen({
         let savedM = "";
         try {
           savedM = window.localStorage.getItem(MODEL_STORE_KEY) ?? "";
-          if (!getSessionActiveConvId()) {
-            // Cold app boot: open cleanly on a fresh New Chat; previous chats stay safe in History.
-            window.localStorage.removeItem(CONV_STORE_KEY);
+          if (!didInitialColdBoot) {
+            didInitialColdBoot = true;
+            if (!getSessionActiveConvId()) {
+              // Cold app boot: open cleanly on a fresh New Chat; previous chats stay safe in History.
+              window.localStorage.removeItem(CONV_STORE_KEY);
+            }
           }
         } catch {
           savedM = "";
@@ -1850,8 +1862,8 @@ export default function ChatScreen({
         setSetupKey(sk ? { provider: sk.provider, id: sk.id } : null);
         setFailCode("");
         const sessionConvId = getSessionActiveConvId();
-        if (sessionConvId && active) {
-          void openConv(sessionConvId, nextModels, tok);
+        if (sessionConvId && active && activeIdRef.current !== sessionConvId) {
+          void openConvRef.current(sessionConvId, nextModels, tok);
         }
       } catch (err) {
         if (active) {
@@ -1868,7 +1880,7 @@ export default function ChatScreen({
     return () => {
       active = false;
     };
-  }, [getIdToken, openConv]);
+  }, [getIdToken]);
 
   // Lock --app-vh to visualViewport.height so the composer stays pinned above the mobile keyboard
   useEffect(() => {
@@ -5971,7 +5983,6 @@ ${candidate}` : candidate));
 
   return (
     <section
-      ref={chatShellRef}
       className="chat-screen"
       dir={isRtl ? "rtl" : "ltr"}
       aria-label={t("chat:title")}
@@ -8170,7 +8181,7 @@ ${candidate}` : candidate));
                 data-testid="button-chat-pill-image"
               >
                 <Image size={14} aria-hidden="true" />
-                <span>{t("chat:actions.generateImage")}</span>
+                <span>{t("tabs.image")}</span>
               </button>
               <button
                 type="button"
@@ -9676,7 +9687,6 @@ ${candidate}` : candidate));
         userEmail={user?.email ?? ""}
         userPhotoUrl={resolveUserPhotoUrl(user)}
         formatRelTime={(ts) => relTime(ts, ui)}
-        shellRef={chatShellRef}
         onOpenSettings={onOpenSettings}
         onOpenApiKeys={onOpenSecrets}
         onOpenSkills={onOpenSkills}
@@ -9710,6 +9720,7 @@ ${candidate}` : candidate));
         }}
         onSelectConversation={(convId) => {
           setChatView("chat");
+          setConvsOpen(false);
           void openConv(convId, modelsRef.current);
         }}
         onOpenConvMenu={handleOpenConvMenuStable}

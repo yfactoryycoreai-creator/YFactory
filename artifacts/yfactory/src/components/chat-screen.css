@@ -8,7 +8,6 @@
   --chat-dim: var(--app-tertiary, #6b6b73);
   --chat-amber: var(--app-accent, #f0b24a);
   position: relative;
-  isolation: isolate;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -31,7 +30,7 @@
 }
 
 .chat-header {
-  z-index: 2;
+  z-index: 20;
   display: flex;
   flex-wrap: wrap;
   min-height: 64px;
@@ -485,7 +484,8 @@
 }
 
 .chat-compose-area {
-  z-index: 2;
+  position: relative;
+  z-index: 20;
   width: min(100%, 820px);
   margin: 0 auto;
   padding: 12px 18px max(12px, env(safe-area-inset-bottom));
@@ -603,13 +603,13 @@
 
 .chat-sheet-backdrop {
   position: fixed;
-  z-index: 120;
+  z-index: 60;
   inset: 0;
   display: flex;
   align-items: flex-end;
   justify-content: center;
   padding: 12px 12px max(12px, env(safe-area-inset-bottom));
-  background: rgba(0, 0, 0, .64);
+  background: rgba(0, 0, 0, 0.7);
   backdrop-filter: none;
   animation: chat-fade-in 160ms ease both;
 }
@@ -621,7 +621,7 @@
   padding: 10px 18px max(18px, env(safe-area-inset-bottom));
   border: 1px solid rgba(255, 255, 255, .11);
   border-radius: 23px 23px 18px 18px;
-  background: #1a1a1d;
+  background: #121216;
   box-shadow: 0 18px 80px rgba(0, 0, 0, .5);
   animation: chat-sheet-up 210ms cubic-bezier(.2, .8, .2, 1) both;
 }
@@ -1824,12 +1824,12 @@
 .chat-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1120;
+  z-index: 60;
   display: flex;
   align-items: flex-end;
   justify-content: center;
   padding: 16px 12px max(16px, env(safe-area-inset-bottom));
-  background: rgba(0, 0, 0, .68);
+  background: rgba(0, 0, 0, 0.7);
   backdrop-filter: none;
   animation: chat-fade-in 150ms ease both;
 }
@@ -1842,7 +1842,7 @@
   padding: 10px 16px 16px;
   border: 1px solid rgba(255, 255, 255, .12);
   border-radius: 22px;
-  background: #1c1c20;
+  background: #121216;
   box-shadow: 0 22px 70px rgba(0, 0, 0, .6);
   animation: chat-sheet-up 200ms cubic-bezier(.2, .8, .2, 1) both;
 }
@@ -6418,7 +6418,7 @@
   align-items: center;
   gap: 5px;
   min-height: 34px;
-  padding: 2px 2px 4px;
+  padding: 2px 12px 4px 2px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -6509,8 +6509,7 @@
 
 /* 60fps Android WebView list virtualization (skip layout/paint for off-screen rows) */
 .chat-message,
-.yf-src-list-row,
-.chat-model-option-row {
+.yf-src-list-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 76px;
 }
@@ -6522,11 +6521,6 @@
 
 .chat-composer:focus-within {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-amber) 40%, transparent);
-}
-
-/* Smooth GPU push-slide support for main chat shell */
-.chat-screen {
-  will-change: transform;
 }
 
 
