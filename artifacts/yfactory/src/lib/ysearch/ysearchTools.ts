@@ -250,11 +250,12 @@ export function formatYSearchFallbackContext(response: YSearchResponse): string 
   const isDeep = response.mode === "deep";
   const ws = response.waveStats;
   const waveNote = ws
-    ? ` | Wave1: ${ws.wave1Sources} sources, Wave2: ${ws.wave2Pages} pages, Wave3: ${ws.wave3Queries}q/${ws.wave3Pages}p${ws.conflictsFound > 0 ? `, Conflicts: ${ws.conflictsFound}` : ""}`
+    ? ` | Wave1: ${ws.wave1Sources} sources${ws.officialUrlsSeeded ? ` (+${ws.officialUrlsSeeded} official)` : ""}, Wave2: ${ws.wave2Pages} pages, Wave3: ${ws.wave3Queries}q/${ws.wave3Pages}p${ws.plannerUsedLlm ? ", Planner: LLM" : ""}${ws.auditorUsedLlm ? ", Auditor: LLM" : ""}${ws.conflictsFound > 0 ? `, Conflicts: ${ws.conflictsFound}` : ""}`
     : response.round2Triggered
       ? " | Wave-3 verification completed"
       : "";
-  const header = `[YSearch ${isDeep ? "Deep Research v3 Evidence Dossier" : "Live Web Context"} — query: "${response.query}" — ${response.results.length} sources, ${response.pages.length} deep-read pages${waveNote}]`;
+  const domainNote = response.domainContext ? ` | Domain: ${response.domainContext}` : "";
+  const header = `[YSearch ${isDeep ? "Deep Research Evidence Dossier" : "Live Web Context"} — query: "${response.query}" — ${response.results.length} sources, ${response.pages.length} deep-read pages${domainNote}${waveNote}]`;
 
   const instructions = isDeep
     ? STRICT_DEEP_GROUNDING_RULES

@@ -40,7 +40,7 @@ import { buildTurnSources } from "./citations.ts";
 test("v3 timing budgets, Wikipedia User-Agent, and rate-limit constants match spec", () => {
   assert.equal(NATIVE_SEARCH_TIMEOUT_MS, 10_000);
   assert.equal(NATIVE_PAGE_READ_TIMEOUT_MS, 12_000);
-  assert.equal(DEEP_RESEARCH_BUDGET_MS, 90_000);
+  assert.equal(DEEP_RESEARCH_BUDGET_MS, 120_000);
   assert.equal(WEB_SEARCH_BUDGET_MS, 15_000);
   assert.equal(WIKIPEDIA_MIN_SPACING_MS, 500);
   assert.equal(WIKIPEDIA_MAX_QUERIES_DEEP, 2);

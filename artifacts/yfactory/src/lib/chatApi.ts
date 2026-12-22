@@ -176,7 +176,9 @@ export type StoredChatMessage = {
   progressSteps?: StoredChatProgressStep[];
   activitySteps?: TurnActivityStep[];
   followUps?: string[];
+  searchMode?: "off" | "web" | "deep";
   searchModeUsed?: "web" | "deep";
+  isDeepResearch?: boolean;
   thinkingDurationMs?: number;
   createdAt: number;
 };
@@ -449,6 +451,11 @@ async function runChatWithAutoSwitch(
     onReasoningDelta?: (chunk: string) => void;
     onRetry?: (info: DirectRetryInfo) => void;
     onAutoSwitch?: (event: AutoSwitchEvent) => void;
+    firstByteTimeoutMs?: number;
+    retryDelaysMs?: readonly number[];
+    temperature?: number;
+    maxTokens?: number;
+    disableAutoSwitch?: boolean;
   },
 ): Promise<{
   reply: string;
@@ -464,8 +471,8 @@ async function runChatWithAutoSwitch(
 
   const makeTargetKey = (p: string, m: string) => `${p.trim().toLowerCase()}::${m.trim().toLowerCase()}`;
 
-  // Pre-send task-based routing (strictly disabled in manual_lock mode)
-  if (config.mode === "smart_routing") {
+  // Pre-send task-based routing (strictly disabled in manual_lock mode or when caller pins active model)
+  if (config.mode === "smart_routing" && !options.disableAutoSwitch) {
     const task = detectRoutingTask({
       messages: options.stream
         ? input.messages.map((m) => ({
@@ -507,7 +514,8 @@ async function runChatWithAutoSwitch(
   }
 
   const triedKeys = new Set<string>();
-  const maxAttempts = config.mode === "manual_lock" ? 1 : 1 + MAX_FAILOVER_HOPS;
+  const maxAttempts =
+    config.mode === "manual_lock" || options.disableAutoSwitch ? 1 : 1 + MAX_FAILOVER_HOPS;
   let lastError: unknown = null;
 
   for (let hop = 0; hop < maxAttempts; hop += 1) {
@@ -531,6 +539,10 @@ async function runChatWithAutoSwitch(
         openRouterKeys,
         stream: options.stream,
         signal: options.signal,
+        retryDelaysMs: options.retryDelaysMs,
+        firstByteTimeoutMs: options.firstByteTimeoutMs,
+        temperature: options.temperature,
+        maxTokens: options.maxTokens,
         onDelta: (chunk) => {
           if (chunk) emittedAnyDelta = true;
           options.onDelta?.(chunk);
@@ -617,12 +629,24 @@ export async function sendChatCompletion(
   _idToken: string,
   input: ChatRoutingInput,
   options?: {
+    signal?: AbortSignal;
     onAutoSwitch?: (event: AutoSwitchEvent) => void;
+    firstByteTimeoutMs?: number;
+    retryDelaysMs?: readonly number[];
+    temperature?: number;
+    maxTokens?: number;
+    disableAutoSwitch?: boolean;
   },
 ): Promise<string> {
   const result = await runChatWithAutoSwitch(input, {
     stream: false,
+    signal: options?.signal,
     onAutoSwitch: options?.onAutoSwitch,
+    firstByteTimeoutMs: options?.firstByteTimeoutMs,
+    retryDelaysMs: options?.retryDelaysMs,
+    temperature: options?.temperature,
+    maxTokens: options?.maxTokens,
+    disableAutoSwitch: options?.disableAutoSwitch,
   });
   return result.reply;
 }
@@ -815,8 +839,32 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
         msg.followUps = cleanedFollowUps;
       }
     }
-    if (m.searchModeUsed === "web" || m.searchModeUsed === "deep") {
-      msg.searchModeUsed = m.searchModeUsed;
+    const normSearchMode =
+      m.searchMode === "off" || m.searchMode === "web" || m.searchMode === "deep"
+        ? m.searchMode
+        : undefined;
+    const normSearchModeUsed =
+      m.searchModeUsed === "web" || m.searchModeUsed === "deep"
+        ? m.searchModeUsed
+        : normSearchMode === "web" || normSearchMode === "deep"
+          ? normSearchMode
+          : undefined;
+    const isDeep =
+      m.isDeepResearch === true ||
+      normSearchMode === "deep" ||
+      normSearchModeUsed === "deep";
+    if (normSearchModeUsed) {
+      msg.searchModeUsed = normSearchModeUsed;
+    }
+    if (normSearchMode) {
+      msg.searchMode = normSearchMode;
+    } else if (normSearchModeUsed) {
+      msg.searchMode = normSearchModeUsed;
+    }
+    if (isDeep) {
+      msg.isDeepResearch = true;
+    } else if (m.isDeepResearch === false) {
+      msg.isDeepResearch = false;
     }
     if (Array.isArray(m.progressSteps)) {
       msg.progressSteps = stripUndefined(m.progressSteps.slice(0, 24)) as StoredChatProgressStep[];

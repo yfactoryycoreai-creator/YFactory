@@ -1244,6 +1244,8 @@ async function executeSingleAttempt(params: {
   onDelta?: (chunk: string) => void;
   onReasoningDelta?: (chunk: string) => void;
   firstByteTimeoutMs?: number;
+  temperature?: number;
+  maxTokens?: number;
 }): Promise<{ text: string; toolCalls: UnifiedToolCall[] }> {
   const attemptStartedAt = Date.now();
   const hasTools = Boolean(params.tools && params.tools.length > 0);
@@ -1259,6 +1261,9 @@ async function executeSingleAttempt(params: {
     let effectiveApiKey = unpackedSecret.apiKey;
     const customHeaders = unpackedSecret.customHeaders;
     let cloudflareRetryUrl: string | null = null;
+    const hasTemp = typeof params.temperature === "number" && Number.isFinite(params.temperature);
+    const hasMaxTokens = typeof params.maxTokens === "number" && Number.isFinite(params.maxTokens) && params.maxTokens > 0;
+    const safeMaxTokens = hasMaxTokens ? Math.round(params.maxTokens!) : undefined;
 
     if (params.providerId === "cloudflare") {
       const cfCred = parseCloudflareCredential(effectiveApiKey);
@@ -1289,13 +1294,29 @@ async function executeSingleAttempt(params: {
         model: params.model,
         messages: toOpenAiMessages(params.messages),
         ...(hasTools ? { tools: toOpenAiTools(params.tools!) } : {}),
+        ...(hasTemp ? { temperature: params.temperature } : {}),
+        ...(safeMaxTokens ? { max_tokens: safeMaxTokens } : {}),
         ...(params.stream ? { stream: true } : {}),
       };
     } else if (params.wireFormat === "gemini") {
       const action = params.stream ? "streamGenerateContent?alt=sse" : "generateContent";
       url = `${params.baseUrl}/models/${encodeURIComponent(params.model)}:${action}`;
+      const baseGemini = toGeminiPayload(params.messages) as Record<string, unknown>;
+      const existingGenCfg =
+        baseGemini.generationConfig && typeof baseGemini.generationConfig === "object"
+          ? (baseGemini.generationConfig as Record<string, unknown>)
+          : undefined;
       bodyObj = {
-        ...toGeminiPayload(params.messages),
+        ...baseGemini,
+        ...(hasTemp || safeMaxTokens
+          ? {
+              generationConfig: {
+                ...(existingGenCfg ?? {}),
+                ...(hasTemp ? { temperature: params.temperature } : {}),
+                ...(safeMaxTokens ? { maxOutputTokens: safeMaxTokens } : {}),
+              },
+            }
+          : {}),
         ...(hasTools ? { tools: toGeminiTools(params.tools!) } : {}),
       };
     } else if (params.wireFormat === "anthropic") {
@@ -1308,7 +1329,8 @@ async function executeSingleAttempt(params: {
       url = `${params.baseUrl}/messages`;
       bodyObj = {
         model: params.model,
-        max_tokens: 4096,
+        max_tokens: safeMaxTokens ?? 4096,
+        ...(hasTemp ? { temperature: params.temperature } : {}),
         ...(systemText ? { system: systemText } : {}),
         messages: toAnthropicMessages(params.messages),
         ...(hasTools ? { tools: toAnthropicTools(params.tools!) } : {}),
@@ -1320,6 +1342,8 @@ async function executeSingleAttempt(params: {
         model: params.model,
         messages: toOpenAiMessages(params.messages),
         ...(hasTools ? { tools: toOpenAiTools(params.tools!) } : {}),
+        ...(hasTemp ? { temperature: params.temperature } : {}),
+        ...(safeMaxTokens ? { max_tokens: safeMaxTokens } : {}),
         ...(params.stream ? { stream: true } : {}),
       };
     }
@@ -1739,6 +1763,10 @@ export async function runDirectChatWithFailover(params: {
   retryDelaysMs?: readonly number[];
   /** Override first-byte timeout in ms (defaults to 120_000). */
   firstByteTimeoutMs?: number;
+  /** Optional sampling temperature override (used by compact non-streaming planner/auditor calls). */
+  temperature?: number;
+  /** Optional max output tokens override (used by compact non-streaming planner/auditor calls). */
+  maxTokens?: number;
 }): Promise<{
   reply: string;
   toolCalls: UnifiedToolCall[];
@@ -1809,6 +1837,8 @@ export async function runDirectChatWithFailover(params: {
         stream: useStream,
         signal: params.signal,
         firstByteTimeoutMs: params.firstByteTimeoutMs,
+        temperature: params.temperature,
+        maxTokens: params.maxTokens,
         onDelta: (chunk) => {
           if (chunk) emittedAnyDelta = true;
           params.onDelta?.(chunk);

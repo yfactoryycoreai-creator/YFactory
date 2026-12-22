@@ -639,21 +639,27 @@ function candidateHasStructuredPricingSignal(c: DiscoveryCandidate): boolean {
   return /\$|€|\b(?:2025|2026|pricing|changelog|per\s+million|rpm|rpd|tpm|free tier)\b/i.test(hay);
 }
 
+function isDirectOfficialPricingOrLimitsUrl(c: DiscoveryCandidate): boolean {
+  const urlLower = c.url.toLowerCase();
+  return Boolean(c.isOfficial) && /\/(pricing|price|plans|limits|quotas|rate-?limits|billing)(\/|$|\?|#)/i.test(urlLower);
+}
+
 /**
- * Picks up to `maxPages` (default 8) highest-authority URLs across distinct entities/domains:
- * - Strictly disqualifies URLs matching ZERO detected entities when `entities.length > 0`.
- * - Round-robin slot reservation: guarantees #1 best page per entity first, then #2 best page
- *   per entity (preferring pricing tables / 2026 changelogs), then fills remaining slots.
+ * Picks up to `maxPages` (default 12) highest-authority URLs across distinct entities/domains:
+ * - Strictly disqualifies URLs matching ZERO detected entities (or retail homonyms) when `entities.length > 0`.
+ * - Strict equal round-robin slot reservation: guarantees EVERY entity gets equal deep-read slots,
+ *   prioritizing direct official `/pricing` & `/limits` pages FIRST before general articles.
  */
 export function selectDeepReadTargets(
   candidates: ReadonlyArray<DiscoveryCandidate>,
   entities: ReadonlyArray<string>,
   maxPages = 12,
+  domainContext?: string,
 ): DiscoveryCandidate[] {
-  // Pre-read entity relevance filter: kill off-topic noise when entities are known
+  // Pre-read entity relevance filter: kill off-topic noise & retail homonyms when entities are known
   const hasEntities = entities.length > 0;
   const eligible = hasEntities
-    ? candidates.filter((c) => matchEntitiesInCandidate(c, entities).length > 0)
+    ? candidates.filter((c) => matchEntitiesInCandidate(c, entities, domainContext).length > 0)
     : [...candidates];
 
   const picked: DiscoveryCandidate[] = [];
@@ -674,57 +680,52 @@ export function selectDeepReadTargets(
   };
 
   if (hasEntities) {
-    // 1. Round-robin Pass 1: guarantee #1 highest-relevance page per detected entity
-    for (const entity of entities) {
-      if (picked.length >= maxPages) break;
-      const bestForEntity = eligible.find(
-        (c) =>
-          !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
-          matchEntitiesInCandidate(c, [entity]).length > 0 &&
-          !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
-      ) ?? eligible.find(
-        (c) =>
-          !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
-          matchEntitiesInCandidate(c, [entity]).length > 0,
-      );
-      if (bestForEntity) {
-        tryAdd(bestForEntity, false) || tryAdd(bestForEntity, true);
-      }
-    }
-
-    // 2. Round-robin Pass 2: fill remaining slots with #2 best page per entity
-    //    (prioritizing concrete pricing tables / 2026 changelogs)
-    for (const entity of entities) {
-      if (picked.length >= maxPages) break;
-      const matchesForEntity = eligible.filter(
-        (c) =>
-          !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
-          matchEntitiesInCandidate(c, [entity]).length > 0,
-      );
-      const preferred =
-        matchesForEntity.find(
+    // Strict equal round-robin passes: e.g. 4 entities & 12 pages => 3 pages per entity!
+    const equalPasses = Math.max(2, Math.floor(maxPages / entities.length));
+    for (let pass = 0; pass < equalPasses && picked.length < maxPages; pass += 1) {
+      for (const entity of entities) {
+        if (picked.length >= maxPages) break;
+        const matchesForEntity = eligible.filter(
           (c) =>
-            candidateHasStructuredPricingSignal(c) &&
-            !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
-        ) ??
-        matchesForEntity.find(
-          (c) => !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
-        ) ??
-        matchesForEntity.find((c) => candidateHasStructuredPricingSignal(c)) ??
-        matchesForEntity[0];
-      if (preferred) {
-        tryAdd(preferred, false) || tryAdd(preferred, true);
+            !seenUrl.has(normalizeCanonicalUrl(c.url)) &&
+            matchEntitiesInCandidate(c, [entity], domainContext).length > 0,
+        );
+        if (matchesForEntity.length === 0) continue;
+
+        // Pass 0 strictly prefers official /pricing & /limits pages first (even same domain for /pricing + /limits pairs)
+        const preferred =
+          matchesForEntity.find((c) => isDirectOfficialPricingOrLimitsUrl(c)) ??
+          matchesForEntity.find(
+            (c) =>
+              Boolean(c.isOfficial) &&
+              !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
+          ) ??
+          matchesForEntity.find(
+            (c) =>
+              candidateHasStructuredPricingSignal(c) &&
+              !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
+          ) ??
+          matchesForEntity.find(
+            (c) => !seenDomain.has((c.domain || extractSearchDomain(c.url)).toLowerCase()),
+          ) ??
+          matchesForEntity.find((c) => candidateHasStructuredPricingSignal(c)) ??
+          matchesForEntity[0];
+
+        if (preferred) {
+          const allowSame = isDirectOfficialPricingOrLimitsUrl(preferred);
+          tryAdd(preferred, allowSame) || tryAdd(preferred, true);
+        }
       }
     }
   }
 
-  // 3. Fill remaining slots with highest-authority distinct domains from eligible pool only
+  // Fill remaining slots with highest-authority distinct domains from eligible pool only
   for (const c of eligible) {
     if (picked.length >= maxPages) break;
     tryAdd(c, false);
   }
 
-  // 4. Relax domain uniqueness within eligible pool if slots remain
+  // Relax domain uniqueness within eligible pool if slots remain
   if (picked.length < maxPages) {
     for (const c of eligible) {
       if (picked.length >= maxPages) break;

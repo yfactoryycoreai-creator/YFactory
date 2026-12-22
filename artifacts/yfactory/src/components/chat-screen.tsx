@@ -304,6 +304,7 @@ import {
   loadChatModelsWithVault,
   searchChatConversationsApi,
   streamChatCompletion,
+  sendChatCompletion,
   streamChatCompletionDetailed,
   updateChatConversation,
   type ChatConversationSearchResult,
@@ -446,7 +447,9 @@ type ChatMessage = {
   progressSteps?: ChatProgressStep[];
   activitySteps?: TurnActivityStep[];
   followUps?: string[];
+  searchMode?: "off" | "web" | "deep";
   searchModeUsed?: "web" | "deep";
+  isDeepResearch?: boolean;
   thinkingDurationMs?: number;
   agentAction?: ChatAgentCardState;
   memoryEvents?: MemoryToolEvent[];
@@ -910,6 +913,14 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
       ? { generatedFiles: m.generatedFiles }
       : {}),
     ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
+    ...(m.followUps && m.followUps.length > 0 ? { followUps: m.followUps.slice(0, 3) } : {}),
+    ...(m.searchMode ? { searchMode: m.searchMode } : m.searchModeUsed ? { searchMode: m.searchModeUsed } : {}),
+    ...(m.searchModeUsed ? { searchModeUsed: m.searchModeUsed } : {}),
+    ...(typeof m.isDeepResearch === "boolean"
+      ? { isDeepResearch: m.isDeepResearch }
+      : m.searchModeUsed === "deep" || m.searchMode === "deep"
+        ? { isDeepResearch: true }
+        : {}),
     ...(m.progressSteps && m.progressSteps.length > 0
       ? { progressSteps: m.progressSteps }
       : {}),
@@ -1546,6 +1557,14 @@ export default function ChatScreen({
             generatedImages: m.generatedImages,
             generatedFiles: m.generatedFiles,
             sources: m.sources,
+            ...(m.followUps && m.followUps.length > 0 ? { followUps: m.followUps.slice(0, 3) } : {}),
+            ...(m.searchMode ? { searchMode: m.searchMode } : m.searchModeUsed ? { searchMode: m.searchModeUsed } : {}),
+            ...(m.searchModeUsed ? { searchModeUsed: m.searchModeUsed } : {}),
+            ...(typeof m.isDeepResearch === "boolean"
+              ? { isDeepResearch: m.isDeepResearch }
+              : m.searchModeUsed === "deep" || m.searchMode === "deep"
+                ? { isDeepResearch: true }
+                : {}),
             progressSteps: m.progressSteps
               ? m.progressSteps.filter((s) => !isLegacyBoilerplateStep(s))
               : undefined,
@@ -3576,6 +3595,32 @@ ${candidate}` : candidate));
               priorCachedPages: priorResearchPages,
               priorMemorySummary: priorResearchSummary,
               signal: ctrl.signal,
+              ...(isDeepMode
+                ? {
+                    llmJsonCaller: async (params) =>
+                      sendChatCompletion(
+                        tok,
+                        {
+                          provider: selModel.provider,
+                          keyId: selModel.id,
+                          modelName: selModel.modelName,
+                          messages: [
+                            { role: "system", content: params.systemPrompt },
+                            { role: "user", content: params.userPrompt },
+                          ],
+                          allowCooldownFallback: false,
+                        },
+                        {
+                          signal: params.signal ?? ctrl.signal,
+                          firstByteTimeoutMs: params.timeoutMs,
+                          retryDelaysMs: [],
+                          temperature: params.temperature,
+                          maxTokens: params.maxTokens,
+                          disableAutoSwitch: true,
+                        },
+                      ),
+                  }
+                : {}),
               onStatus: (statusLabel) => {
                 upsertActivity({
                   id: "ysearch_prefetch",
@@ -4533,7 +4578,16 @@ ${candidate}` : candidate));
           modelName: modelLabel,
           ...(realSources.length > 0 ? { sources: realSources } : {}),
           ...(parsedFollowUps.length > 0 ? { followUps: parsedFollowUps } : {}),
-          ...(activeSearchModeUsed ? { searchModeUsed: activeSearchModeUsed } : {}),
+          ...(activeSearchModeUsed
+            ? {
+                searchMode: activeSearchModeUsed,
+                searchModeUsed: activeSearchModeUsed,
+                isDeepResearch: activeSearchModeUsed === "deep",
+              }
+            : {
+                searchMode: "off" as const,
+                isDeepResearch: false,
+              }),
           ...(builtFileRefs.length > 0 ? { generatedFiles: builtFileRefs } : {}),
           ...(collectedMemoryEvents.length > 0
             ? { memoryEvents: collectedMemoryEvents }
@@ -4621,6 +4675,13 @@ ${candidate}` : candidate));
             modelName: modelLabel,
             feedback: null,
             ...(partialSources.length > 0 ? { sources: partialSources } : {}),
+            ...(activeSearchModeUsed
+              ? {
+                  searchMode: activeSearchModeUsed,
+                  searchModeUsed: activeSearchModeUsed,
+                  isDeepResearch: activeSearchModeUsed === "deep",
+                }
+              : {}),
             ...(liveSteps.length > 0 ? { progressSteps: liveSteps } : {}),
             ...(liveActivity.length > 0 ? { activitySteps: liveActivity } : {}),
             thinkingDurationMs,
@@ -7544,7 +7605,9 @@ ${candidate}` : candidate));
                               >
                                 <RefreshCw size={15} />
                               </button>
-                              {msg.searchModeUsed === "deep" && (
+                              {(msg.searchModeUsed === "deep" ||
+                                msg.searchMode === "deep" ||
+                                msg.isDeepResearch === true) && (
                                 <>
                                   <button
                                     type="button"
@@ -7605,7 +7668,8 @@ ${candidate}` : candidate));
                                 <MoreVertical size={15} />
                               </button>
                             </div>
-                            {msg.searchModeUsed === "web" && (
+                            {(msg.searchModeUsed === "web" || msg.searchMode === "web") &&
+                              msg.isDeepResearch !== true && (
                               <div className="yf-deepen-row">
                                 <button
                                   type="button"

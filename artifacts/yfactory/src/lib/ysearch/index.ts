@@ -47,6 +47,7 @@ export {
   DISCOVERY_WAVE_CONCURRENCY,
   DISCOVERY_WAVE_SPACING_MS,
   discoverSources,
+  isLikelyOffTopicHomonym,
   isOfficialSourceUrl,
   mapWithConcurrency,
   mapWithStaggeredWaves,
@@ -69,6 +70,25 @@ export {
   type DiscoveryOptions,
   type DiscoverySourceId,
 } from "./sourceDiscovery";
+
+export {
+  auditEvidenceWithLlm,
+  buildFallbackResearchPlan,
+  extractJsonObjectFromText,
+  getDeterministicOfficialUrls,
+  LLM_AUDITOR_MAX_TOKENS,
+  LLM_PLANNER_MAX_TOKENS,
+  LLM_PLANNER_TEMPERATURE,
+  LLM_PLANNER_TIMEOUT_MS,
+  planResearchWithLlm,
+  type LlmGapAuditInputEntitySummary,
+  type LlmGapAuditResult,
+  type LlmJsonCaller,
+  type LlmJsonCallParams,
+  type LlmOfficialUrl,
+  type LlmPlannedQuery,
+  type LlmResearchPlan,
+} from "./llmResearchPlanner";
 
 export {
   chunkStructuredText,
