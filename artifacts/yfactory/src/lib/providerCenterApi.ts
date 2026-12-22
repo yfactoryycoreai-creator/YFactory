@@ -346,6 +346,23 @@ function parseDiagDoc(id: string, data: DocumentData): ProviderConnectionTestRec
   };
 }
 
+let cachedProviderCatalog: {
+  providers: ProviderSummaryItem[];
+  auditSummary: CatalogAuditSummary;
+  cachedAt: number;
+} | null = null;
+
+export function getCachedProviderCatalog(): {
+  providers: ProviderSummaryItem[];
+  auditSummary: CatalogAuditSummary;
+} | null {
+  return cachedProviderCatalog;
+}
+
+export function clearProviderCatalogCache(): void {
+  cachedProviderCatalog = null;
+}
+
 export async function fetchProviderCatalog(
   _idToken: string,
 ): Promise<{
@@ -392,10 +409,12 @@ export async function fetchProviderCatalog(
     };
   });
 
-  return {
+  const result = {
     providers,
     auditSummary: getCatalogAuditSummary(),
   };
+  cachedProviderCatalog = { ...result, cachedAt: Date.now() };
+  return result;
 }
 
 export async function fetchProviderDetails(

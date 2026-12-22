@@ -1,5 +1,6 @@
 import {
   lazy,
+  startTransition,
   Suspense,
   useCallback,
   useEffect,
@@ -34,7 +35,6 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { toast } from '@/hooks/use-toast';
 import { AuthProvider, useAuth } from '@/auth/AuthProvider';
 import LoginPage from '@/pages/login';
-import SettingsPage from '@/pages/settings';
 import NotFound from '@/pages/not-found';
 import ChatScreen from '@/components/chat-screen';
 import YFactoryExportSheetHost from '@/components/yfactory-export-sheet';
@@ -42,9 +42,7 @@ import { AppUpdateBanner } from '@/components/app-update-banner';
 import { notifyOtaAppReady } from '@/lib/platform/appUpdater';
 import { BACK_EXIT_TOAST_EVENT } from '@/lib/navigation/backStack';
 import { openYFactoryExportSheet } from '@/lib/yfactoryExportBus';
-import LanguagePickerDialog from '@/components/language-picker-dialog';
-import InAppCameraModal from '@/components/in-app-camera-modal';
-import ConnectorsHubModal from '@/components/connectors-hub-modal';
+import { scheduleIdleWork } from '@/lib/perfCache';
 import { useModalHistory } from '@/hooks/use-modal-history';
 import { useBackEntry } from '@/hooks/use-back-entry';
 import { BACK_PRIORITY } from '@/lib/platform/backStack';
@@ -105,7 +103,6 @@ import {
   type GeneratedImageHistoryItem,
   type GeneratorSettings,
 } from '@/lib/generationStorage';
-import ImageStudioPanel from '@/components/imageStudio/ImageStudioPanel';
 import {
   saveStudioImage,
   type ImageStudioRecord,
@@ -141,9 +138,14 @@ const queryClient = new QueryClient();
 
 type AppSection = DefaultAppSection;
 
+const SettingsPage = lazy(() => import('@/pages/settings'));
+const ImageStudioPanel = lazy(() => import('@/components/imageStudio/ImageStudioPanel'));
 const StoryFactory = lazy(() => import('@/components/story-factory'));
 const BookPublisher = lazy(() => import('@/components/book-publisher'));
 const HiggsfieldConnector = lazy(() => import('@/components/higgsfield-connector'));
+const LanguagePickerDialog = lazy(() => import('@/components/language-picker-dialog'));
+const InAppCameraModal = lazy(() => import('@/components/in-app-camera-modal'));
+const ConnectorsHubModal = lazy(() => import('@/components/connectors-hub-modal'));
 
 function StoryTabFallback({ error, resetError }: ErrorFallbackProps) {
   const { t } = useTranslation();
@@ -187,6 +189,8 @@ function StoryTabLoading() {
   return <div className="factory-empty" role="status" aria-busy="true">{t('stories.loading')}</div>;
 }
 
+let sessionActiveSection: AppSection | null = null;
+
 function Home() {
   const { t, i18n } = useTranslation();
   const { user } = useAuth();
@@ -210,8 +214,14 @@ function Home() {
     ) {
       return 'chat';
     }
+    if (sessionActiveSection) {
+      return sessionActiveSection;
+    }
     return readDefaultAppSection();
   });
+  useEffect(() => {
+    sessionActiveSection = activeSection;
+  }, [activeSection]);
   const lastNonChatSectionRef = useRef<Exclude<AppSection, 'chat'>>(
     (() => {
       const def = readDefaultAppSection();
@@ -325,17 +335,22 @@ function Home() {
   );
 
   useEffect(() => {
-    void registerYFactoryServiceWorker();
+    const cancelIdle = scheduleIdleWork(() => {
+      void registerYFactoryServiceWorker();
+    }, 2000);
     setNotifState(getNotificationUiState());
-    if (!('serviceWorker' in navigator)) return;
+    if (!('serviceWorker' in navigator)) return cancelIdle;
     const onSwMessage = (event: MessageEvent) => {
       const data = event.data as { type?: string; section?: string } | null;
       if (data?.type === 'yfactory:navigate' && data.section) {
-        setActiveSection(normalizeAppSection(data.section));
+        startTransition(() => {
+          setActiveSection(normalizeAppSection(data.section));
+        });
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
     return () => {
+      cancelIdle();
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
     };
   }, []);
@@ -465,15 +480,10 @@ function Home() {
     if (section !== 'chat') {
       lastNonChatSectionRef.current = section;
     }
-    setActiveSection(section);
-    setNoticeKey('');
-    setImageError('');
-    requestAnimationFrame(() => {
-      tabButtonRefs.current[section]?.scrollIntoView({
-        behavior: 'smooth',
-        inline: 'center',
-        block: 'nearest',
-      });
+    startTransition(() => {
+      setActiveSection(section);
+      setNoticeKey('');
+      setImageError('');
     });
   }, []);
 
@@ -1159,61 +1169,26 @@ function Home() {
       </header>
 
       <main className="main">
-        <nav
-          className="tabs tabs-three"
-          role="tablist"
-          aria-label={t('labels.tabs')}
-          data-testid="media-tabs"
+        <div
+          className="yf-tab-pane"
+          hidden={!chatOpen}
+          aria-hidden={!chatOpen}
+          {...(!chatOpen ? ({ inert: '' } as Record<string, string>) : {})}
         >
-          <button
-            ref={(el) => { tabButtonRefs.current.image = el; }}
-            type="button"
-            role="tab"
-            aria-selected={activeSection === 'image'}
-            className={`tab${activeSection === 'image' ? ' active' : ''}`}
-            onClick={chooseImageTab}
-            data-testid="tab-image"
-          >
-            <ImageIcon size={20} />
-            <span>{t('tabs.image')}</span>
-          </button>
-          <button
-            ref={(el) => { tabButtonRefs.current.chat = el; }}
-            type="button"
-            role="tab"
-            aria-selected={activeSection === 'chat'}
-            className={`tab${activeSection === 'chat' ? ' active' : ''}`}
-            onClick={() => selectSection('chat')}
-            data-testid="tab-chat"
-          >
-            <MessageCircle size={19} />
-            <span>{t('tabs.chat')}</span>
-          </button>
-          <button
-            ref={(el) => { tabButtonRefs.current.stories = el; }}
-            type="button"
-            role="tab"
-            aria-selected={activeSection === 'stories'}
-            className={`tab${activeSection === 'stories' ? ' active' : ''}`}
-            onClick={() => selectSection('stories')}
-            data-testid="tab-stories"
-          >
-            <BookOpen size={19} />
-            <span>{t('tabs.stories')}</span>
-          </button>
-        </nav>
-
         {(chatOpen || visitedSections.has('chat')) && (
-          <div className="yf-tab-pane" hidden={!chatOpen}>
           <ChatScreen
             onBack={() => selectSection(lastNonChatSectionRef.current)}
             getIdToken={getUserIdToken}
+            onOpenSettings={() => {
+              setLocation('/settings');
+            }}
+            onOpenSkills={() => {
+              setLocation('/settings?view=skills');
+            }}
             onOpenSecrets={() => {
-              selectSection(lastNonChatSectionRef.current);
               setLocation('/settings?view=api-keys');
             }}
             onOpenModels={(key) => {
-              selectSection(lastNonChatSectionRef.current);
               setLocation(
                 `/settings?view=api-keys&modelsProvider=${encodeURIComponent(key.provider)}&modelsKeyId=${encodeURIComponent(key.id)}`,
               );
@@ -1230,11 +1205,16 @@ function Home() {
             initialPromptSeed={chatPromptSeed}
             onConsumePromptSeed={() => setChatPromptSeed(null)}
           />
-          </div>
         )}
+        </div>
 
         {(storiesOpen || visitedSections.has('stories')) && user && (
-          <div className="yf-tab-pane" hidden={!storiesOpen}>
+          <div
+            className="yf-tab-pane"
+            hidden={!storiesOpen}
+            aria-hidden={!storiesOpen}
+            {...(!storiesOpen ? ({ inert: '' } as Record<string, string>) : {})}
+          >
           <ErrorBoundary FallbackComponent={StoryTabFallback}>
             <div className="stories-subnav" role="tablist" aria-label={t('tabs.stories')}>
               <button
@@ -1242,7 +1222,7 @@ function Home() {
                 role="tab"
                 aria-selected={storiesMode === 'factory'}
                 className={`stories-subnav-btn${storiesMode === 'factory' ? ' is-active' : ''}`}
-                onClick={() => setStoriesMode('factory')}
+                onClick={() => startTransition(() => setStoriesMode('factory'))}
                 data-testid="stories-subtab-factory"
               >
                 <BookOpen size={15} aria-hidden="true" />
@@ -1253,7 +1233,7 @@ function Home() {
                 role="tab"
                 aria-selected={storiesMode === 'book'}
                 className={`stories-subnav-btn${storiesMode === 'book' ? ' is-active' : ''}`}
-                onClick={() => setStoriesMode('book')}
+                onClick={() => startTransition(() => setStoriesMode('book'))}
                 data-testid="stories-subtab-book"
               >
                 <BookMarked size={15} aria-hidden="true" />
@@ -1264,7 +1244,7 @@ function Home() {
                 role="tab"
                 aria-selected={storiesMode === 'higgsfield'}
                 className={`stories-subnav-btn${storiesMode === 'higgsfield' ? ' is-active' : ''}`}
-                onClick={() => setStoriesMode('higgsfield')}
+                onClick={() => startTransition(() => setStoriesMode('higgsfield'))}
                 data-testid="stories-subtab-higgsfield"
               >
                 <Clapperboard size={15} aria-hidden="true" />
@@ -1322,71 +1302,133 @@ function Home() {
         )}
 
         {(activeSection === 'image' || visitedSections.has('image')) && (
-          <div className="yf-tab-pane" hidden={activeSection !== 'image'}>
+          <div
+            className="yf-tab-pane"
+            hidden={activeSection !== 'image'}
+            aria-hidden={activeSection !== 'image'}
+            {...(activeSection !== 'image' ? ({ inert: '' } as Record<string, string>) : {})}
+          >
           <ErrorBoundary FallbackComponent={MediaTabFallback}>
-            <ImageStudioPanel
-              locale={locale}
-              isRtl={isRtl}
-              prompt={prompt}
-              onPromptChange={(value) => {
-                setPrompt(value);
-                setNoticeKey('');
-                setImageError('');
-              }}
-              generatorSettings={generatorSettings}
-              onSettingsChange={setGeneratorSettings}
-              isImageGenerating={isImageGenerating}
-              onGenerate={() => void handleGenerate()}
-              imageError={imageError}
-              statusMessage={statusMessage}
-              imageEditFile={imageEditFile}
-              imageEditPreviewUrl={imageEditPreviewUrl}
-              imageEditPrompt={imageEditPrompt}
-              onImageEditPromptChange={(value) => {
-                setImageEditPrompt(value);
-                setImageEditError('');
-              }}
-              onSelectEditFile={handleImageEditFile}
-              onOpenCamera={() => setImageEditCameraOpen(true)}
-              isImageEditing={isImageEditing}
-              onGenerateEdit={() => void handleImageEdit()}
-              imageEditError={imageEditError}
-              onDownloadRecord={(rec, url) => void handleDownloadStudioRecord(rec, url)}
-              downloadingRecordId={downloadingRecordId}
-              highlightedImageId={highlightedImageId}
-              onClearHighlightedImage={() => setHighlightedImageId(null)}
-              onOpenChat={openChatFromImageStudio}
-            />
+            <Suspense fallback={<div className="factory-empty" role="status" aria-busy="true" />}>
+              <ImageStudioPanel
+                locale={locale}
+                isRtl={isRtl}
+                prompt={prompt}
+                onPromptChange={(value) => {
+                  setPrompt(value);
+                  setNoticeKey('');
+                  setImageError('');
+                }}
+                generatorSettings={generatorSettings}
+                onSettingsChange={setGeneratorSettings}
+                isImageGenerating={isImageGenerating}
+                onGenerate={() => void handleGenerate()}
+                imageError={imageError}
+                statusMessage={statusMessage}
+                imageEditFile={imageEditFile}
+                imageEditPreviewUrl={imageEditPreviewUrl}
+                imageEditPrompt={imageEditPrompt}
+                onImageEditPromptChange={(value) => {
+                  setImageEditPrompt(value);
+                  setImageEditError('');
+                }}
+                onSelectEditFile={handleImageEditFile}
+                onOpenCamera={() => setImageEditCameraOpen(true)}
+                isImageEditing={isImageEditing}
+                onGenerateEdit={() => void handleImageEdit()}
+                imageEditError={imageEditError}
+                onDownloadRecord={(rec, url) => void handleDownloadStudioRecord(rec, url)}
+                downloadingRecordId={downloadingRecordId}
+                highlightedImageId={highlightedImageId}
+                onClearHighlightedImage={() => setHighlightedImageId(null)}
+                onOpenChat={openChatFromImageStudio}
+              />
+            </Suspense>
           </ErrorBoundary>
           </div>
         )}
       </main>
-      <LanguagePickerDialog
-        open={languagePickerOpen}
-        currentCode={currentLanguage.code}
-        onClose={() => setLanguagePickerOpen(false)}
-        onSelect={(lang) => {
-          changeAppLanguage(lang.code);
-          setNoticeKey('');
-        }}
-      />
-      <InAppCameraModal
-        open={imageEditCameraOpen}
-        locale={locale}
-        mode="photo"
-        onClose={() => setImageEditCameraOpen(false)}
-        onCapture={(file) => handleImageEditFile(file)}
-      />
-      <ConnectorsHubModal
-        open={connectorsOpen}
-        locale={locale}
-        getIdToken={user ? getUserIdToken : undefined}
-        initialPresetId={connectorsInitialPreset}
-        onClose={() => {
-          setConnectorsOpen(false);
-          setConnectorsInitialPreset(null);
-        }}
-      />
+      <nav
+        className="tabs tabs-three yf-bottom-tabs"
+        role="tablist"
+        aria-label={t('labels.tabs')}
+        data-testid="media-tabs"
+      >
+        <button
+          ref={(el) => { tabButtonRefs.current.image = el; }}
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'image'}
+          className={`tab${activeSection === 'image' ? ' active' : ''}`}
+          onClick={chooseImageTab}
+          data-testid="tab-image"
+        >
+          <ImageIcon size={18} aria-hidden="true" />
+          <span>{t('tabs.image')}</span>
+        </button>
+        <button
+          ref={(el) => { tabButtonRefs.current.chat = el; }}
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'chat'}
+          className={`tab${activeSection === 'chat' ? ' active' : ''}`}
+          onClick={() => selectSection('chat')}
+          data-testid="tab-chat"
+        >
+          <MessageCircle size={18} aria-hidden="true" />
+          <span>{t('tabs.chat')}</span>
+        </button>
+        <button
+          ref={(el) => { tabButtonRefs.current.stories = el; }}
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'stories'}
+          className={`tab${activeSection === 'stories' ? ' active' : ''}`}
+          onClick={() => selectSection('stories')}
+          data-testid="tab-stories"
+        >
+          <BookOpen size={18} aria-hidden="true" />
+          <span>{t('tabs.stories')}</span>
+        </button>
+      </nav>
+      {languagePickerOpen && (
+        <Suspense fallback={null}>
+          <LanguagePickerDialog
+            open={languagePickerOpen}
+            currentCode={currentLanguage.code}
+            onClose={() => setLanguagePickerOpen(false)}
+            onSelect={(lang) => {
+              changeAppLanguage(lang.code);
+              setNoticeKey('');
+            }}
+          />
+        </Suspense>
+      )}
+      {imageEditCameraOpen && (
+        <Suspense fallback={null}>
+          <InAppCameraModal
+            open={imageEditCameraOpen}
+            locale={locale}
+            mode="photo"
+            onClose={() => setImageEditCameraOpen(false)}
+            onCapture={(file) => handleImageEditFile(file)}
+          />
+        </Suspense>
+      )}
+      {connectorsOpen && (
+        <Suspense fallback={null}>
+          <ConnectorsHubModal
+            open={connectorsOpen}
+            locale={locale}
+            getIdToken={user ? getUserIdToken : undefined}
+            initialPresetId={connectorsInitialPreset}
+            onClose={() => {
+              setConnectorsOpen(false);
+              setConnectorsInitialPreset(null);
+            }}
+          />
+        </Suspense>
+      )}
       {namePromptOpen && (
         <div
           className="lang-picker-backdrop"
@@ -1633,28 +1675,30 @@ function ProtectedSettings() {
   };
 
   return (
-    <SettingsPage
-      user={{
-        uid: user?.uid ?? null,
-        displayName: user?.displayName ?? null,
-        email: user?.email ?? null,
-        photoURL: resolveUserPhotoUrl(user),
-        providerData: user?.providerData ?? null,
-      }}
-      getIdToken={getIdToken}
-      initialSubview={initialSubview}
-      initialSkillScope={initialSkillScope}
-      activeSkillCount={activeSkillIds.length}
-      initialModelTarget={(() => {
-        const params = new URLSearchParams(window.location.search);
-        const provider = params.get('modelsProvider');
-        const id = params.get('modelsKeyId');
-        return provider && id ? { provider, id } : null;
-      })()}
-      onBack={() => setLocation('/')}
-      onLogout={handleLogout}
-      onDeleteAccount={handleDeleteAccount}
-    />
+    <Suspense fallback={<AuthResolutionSkeleton />}>
+      <SettingsPage
+        user={{
+          uid: user?.uid ?? null,
+          displayName: user?.displayName ?? null,
+          email: user?.email ?? null,
+          photoURL: resolveUserPhotoUrl(user),
+          providerData: user?.providerData ?? null,
+        }}
+        getIdToken={getIdToken}
+        initialSubview={initialSubview}
+        initialSkillScope={initialSkillScope}
+        activeSkillCount={activeSkillIds.length}
+        initialModelTarget={(() => {
+          const params = new URLSearchParams(window.location.search);
+          const provider = params.get('modelsProvider');
+          const id = params.get('modelsKeyId');
+          return provider && id ? { provider, id } : null;
+        })()}
+        onBack={() => setLocation('/')}
+        onLogout={handleLogout}
+        onDeleteAccount={handleDeleteAccount}
+      />
+    </Suspense>
   );
 }
 

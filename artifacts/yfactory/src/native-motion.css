@@ -10,9 +10,24 @@
   --yf-exit-ms: 220ms;
 }
 
-/* ---- Keep-alive tab panes ---- */
-.yf-tab-pane { display: contents; }
-.yf-tab-pane[hidden] { display: none; }
+/* ---- Keep-alive tab panes (instant switch via content-visibility caching) ---- */
+.yf-tab-pane {
+  display: contents;
+}
+.yf-tab-pane[hidden] {
+  display: none;
+}
+@supports (content-visibility: hidden) {
+  .yf-tab-pane[hidden] {
+    display: block;
+    content-visibility: hidden;
+    position: absolute;
+    width: 100%;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+}
 
 /* ---- Touch polish ---- */
 html {
