@@ -1,13 +1,13 @@
-/* Claude-Style GPU-Accelerated Slide-Out Navigation Drawer */
+/* Claude-Style GPU-Accelerated Push-Slide Navigation Drawer */
 
 .yf-nav-drawer-backdrop {
   position: fixed;
   inset: 0;
   z-index: 1080;
-  background: rgba(0, 0, 0, 0.56);
+  background: rgba(0, 0, 0, 0.55);
   opacity: 0;
   transition-property: opacity;
-  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   overscroll-behavior: contain;
   touch-action: none;
 }
@@ -21,10 +21,10 @@
   top: 0;
   bottom: 0;
   inset-inline-start: 0;
-  width: min(312px, 84vw);
+  width: min(320px, 82vw);
   max-width: 100%;
   height: 100dvh;
-  background: var(--chat-panel, #18181b);
+  background: var(--chat-panel, #141416);
   color: var(--chat-text, #f4f4f5);
   border-inline-end: 1px solid var(--chat-line, rgba(255, 255, 255, 0.09));
   display: flex;
@@ -34,7 +34,7 @@
   overscroll-behavior: contain;
   will-change: transform;
   transition-property: transform;
-  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   padding-top: var(--yf-safe-top, env(safe-area-inset-top, 0px));
 }
 
@@ -313,6 +313,8 @@
   cursor: pointer;
   min-width: 0;
   color: var(--chat-text, #e4e4e7);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 
 .yf-drawer-conv-row:hover {
@@ -507,4 +509,54 @@
 
 :root[data-theme="light"] .yf-drawer-new-btn {
   color: #ffffff;
+}
+
+.yf-drawer-top-cta-wrap {
+  padding: 0 12px 8px;
+  flex-shrink: 0;
+}
+
+.yf-drawer-footer-links {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.yf-drawer-footer-link {
+  min-height: 40px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--chat-line, rgba(255, 255, 255, 0.08));
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--chat-text, #e4e4e7);
+  font-size: 11px;
+  font-weight: 600;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.yf-drawer-footer-link span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yf-drawer-footer-link:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+:root[data-theme="light"] .yf-drawer-footer-link {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #15161b;
+}
+
+:root[data-theme="light"] .yf-drawer-footer-link:hover {
+  background: rgba(15, 23, 42, 0.08);
 }

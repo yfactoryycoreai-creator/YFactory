@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import { ChevronRight } from "lucide-react";
 import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
 import { SourceFavicon } from "@/components/chat/SourceActionSheet";
@@ -14,22 +14,18 @@ export type SourcesListSheetProps = {
   onSelectSource: (source: TurnSource) => void;
 };
 
-function SourceRow({
+const SourceRow = memo(function SourceRow({
   source,
-  locale,
+  officialLabel,
   onSelect,
 }: {
   source: TurnSource;
-  locale: string;
+  officialLabel: string;
   onSelect: (source: TurnSource) => void;
 }) {
   const timerRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
-  const lower = locale.toLowerCase();
-  const isAr = lower.startsWith("ar");
-  const isFr = lower.startsWith("fr");
-  const officialLabel = isAr ? "رسمي" : isFr ? "Officiel" : "Official";
   const dateLabel = source.updatedDate || source.publishedDate || "";
 
   const clearTimer = () => {
@@ -87,7 +83,7 @@ function SourceRow({
       <ChevronRight size={16} className="yf-src-list-chevron rtl:rotate-180" aria-hidden="true" />
     </button>
   );
-}
+});
 
 export default function SourcesListSheet({
   open,
@@ -101,10 +97,21 @@ export default function SourcesListSheet({
   const isAr = lower.startsWith("ar");
   const isFr = lower.startsWith("fr");
   const tr = (ar: string, fr: string, en: string) => (isAr ? ar : isFr ? fr : en);
+  const officialLabel = isAr ? "رسمي" : isFr ? "Officiel" : "Official";
 
-  const cited = sources.filter((s) => s.citedInText);
-  const explored = sources.filter((s) => !s.citedInText);
-  const showSections = cited.length > 0 && explored.length > 0;
+  const { cited, explored, showSections } = useMemo(() => {
+    const citedList: TurnSource[] = [];
+    const exploredList: TurnSource[] = [];
+    for (const s of sources) {
+      if (s.citedInText) citedList.push(s);
+      else exploredList.push(s);
+    }
+    return {
+      cited: citedList,
+      explored: exploredList,
+      showSections: citedList.length > 0 && exploredList.length > 0,
+    };
+  }, [sources]);
 
   return (
     <SmoothBottomSheet
@@ -129,7 +136,7 @@ export default function SourcesListSheet({
             </h3>
             <div className="yf-src-list-rows">
               {cited.map((src, idx) => (
-                <SourceRow key={`${src.id}_c_${idx}`} source={src} onSelect={onSelectSource} locale={locale} />
+                <SourceRow key={`${src.id}_c_${idx}`} source={src} onSelect={onSelectSource} officialLabel={officialLabel} />
               ))}
             </div>
           </div>
@@ -140,7 +147,7 @@ export default function SourcesListSheet({
             </h3>
             <div className="yf-src-list-rows">
               {explored.map((src, idx) => (
-                <SourceRow key={`${src.id}_e_${idx}`} source={src} onSelect={onSelectSource} locale={locale} />
+                <SourceRow key={`${src.id}_e_${idx}`} source={src} onSelect={onSelectSource} officialLabel={officialLabel} />
               ))}
             </div>
           </div>
@@ -148,7 +155,7 @@ export default function SourcesListSheet({
       ) : (
         <div className="yf-src-list-rows">
           {sources.map((src, idx) => (
-            <SourceRow key={`${src.id}_${idx}`} source={src} onSelect={onSelectSource} locale={locale} />
+            <SourceRow key={`${src.id}_${idx}`} source={src} onSelect={onSelectSource} officialLabel={officialLabel} />
           ))}
         </div>
       )}

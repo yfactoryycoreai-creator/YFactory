@@ -1,17 +1,20 @@
 import {
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
 import {
   ChevronDown,
   Clapperboard,
   FolderKanban,
+  KeyRound,
   LayoutGrid,
   MessageSquare,
   Mic,
@@ -19,6 +22,8 @@ import {
   Pin,
   Plus,
   Search,
+  Settings,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useModalHistory } from "@/hooks/use-modal-history";
@@ -53,15 +58,20 @@ export type ChatNavDrawerProps = {
   onSelectYApps?: () => void;
   onSelectYNotes?: () => void;
   onSelectYMotion?: () => void;
+  onOpenSettings?: () => void;
+  onOpenApiKeys?: () => void;
+  onOpenSkills?: () => void;
+  shellRef?: RefObject<HTMLElement | null>;
   onSelectConversation: (convId: string) => void;
   onOpenConvMenu: (e: ReactMouseEvent<HTMLButtonElement>, convId: string) => void;
   onNewConversation: () => void;
 };
 
-const OPEN_MS = 220;
-const CLOSE_MS = 190;
+const OPEN_MS = 240;
+const CLOSE_MS = 220;
 const DISMISS_DISTANCE_PX = 84;
 const DISMISS_VELOCITY_PX_MS = 0.42;
+const PUSH_FACTOR = 0.24;
 
 type DrawerConvRowProps = {
   conv: ChatConversationSummary;
@@ -148,6 +158,10 @@ export default function ChatNavDrawer({
   onSelectYApps,
   onSelectYNotes,
   onSelectYMotion,
+  onOpenSettings,
+  onOpenApiKeys,
+  onOpenSkills,
+  shellRef,
   onSelectConversation,
   onOpenConvMenu,
   onNewConversation,
@@ -166,6 +180,7 @@ export default function ChatNavDrawer({
     open ? "entering" : "closing",
   );
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
 
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -202,23 +217,45 @@ export default function ChatNavDrawer({
     }
   }, []);
 
+  const applyShellPush = useCallback(
+    (progressOpen: number, isDragging: boolean) => {
+      const shell = shellRef?.current;
+      if (!shell) return;
+      if (progressOpen <= 0.001) {
+        shell.style.transition = isDragging
+          ? "none"
+          : `transform ${CLOSE_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+        shell.style.transform = "";
+        return;
+      }
+      const width = panelRef.current?.offsetWidth || 300;
+      const pushPx = Math.round(width * PUSH_FACTOR * progressOpen * (isRtl ? -1 : 1));
+      shell.style.transition = isDragging
+        ? "none"
+        : `transform ${OPEN_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+      shell.style.transform = `translate3d(${pushPx}px, 0, 0)`;
+    },
+    [isRtl, shellRef],
+  );
+
   const applyDragTransform = useCallback(
     (offsetX: number, isDragging: boolean) => {
       const panel = panelRef.current;
       const backdrop = backdropRef.current;
+      const width = panel?.offsetWidth || 300;
+      const progress = Math.max(0, Math.min(1, Math.abs(offsetX) / width));
       if (panel) {
         panel.classList.toggle("is-dragging", isDragging);
         panel.style.transform = `translate3d(${Math.round(offsetX)}px, 0, 0)`;
       }
       if (backdrop && isDragging) {
-        const width = panel?.offsetWidth || 300;
-        const progress = Math.max(0, Math.min(1, Math.abs(offsetX) / width));
-        backdrop.style.opacity = String(1 - progress * 0.7);
+        backdrop.style.opacity = String(1 - progress * 0.72);
       } else if (backdrop && !isDragging) {
         backdrop.style.opacity = "";
       }
+      applyShellPush(1 - progress, isDragging);
     },
-    [],
+    [applyShellPush],
   );
 
   const requestClose = useCallback(() => {
@@ -236,13 +273,19 @@ export default function ChatNavDrawer({
     if (backdrop) {
       backdrop.style.opacity = "0";
     }
+    applyShellPush(0, false);
 
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
+      const shell = shellRef?.current;
+      if (shell) {
+        shell.style.transition = "";
+        shell.style.transform = "";
+      }
       setRendered(false);
       onCloseRef.current();
     }, CLOSE_MS);
-  }, [clearTimers, closedTransform]);
+  }, [applyShellPush, clearTimers, closedTransform, shellRef]);
 
   useModalHistory(open, requestClose, { priority: BACK_PRIORITY.drawer, kind: "drawer" });
 
@@ -267,6 +310,7 @@ export default function ChatNavDrawer({
           if (backdrop) {
             backdrop.style.opacity = "1";
           }
+          applyShellPush(1, false);
         });
       });
     } else if (rendered && !closingRef.current) {
@@ -282,12 +326,18 @@ export default function ChatNavDrawer({
       if (backdrop) {
         backdrop.style.opacity = "0";
       }
+      applyShellPush(0, false);
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null;
+        const shell = shellRef?.current;
+        if (shell) {
+          shell.style.transition = "";
+          shell.style.transform = "";
+        }
         setRendered(false);
       }, CLOSE_MS);
     }
-  }, [open, rendered, clearTimers, closedTransform]);
+  }, [open, rendered, applyShellPush, clearTimers, closedTransform, shellRef]);
 
   useEffect(() => {
     if (!rendered) return;
@@ -392,7 +442,7 @@ export default function ChatNavDrawer({
   };
 
   const filteredConvs = useMemo(() => {
-    const q = searchQuery.trim().toLocaleLowerCase();
+    const q = deferredSearchQuery.trim().toLocaleLowerCase();
     if (!q) return conversations;
     return conversations.filter(
       (c) =>
@@ -400,7 +450,7 @@ export default function ChatNavDrawer({
         c.lastMessagePreview.toLocaleLowerCase().includes(q) ||
         (c.projectName ?? "").toLocaleLowerCase().includes(q),
     );
-  }, [conversations, searchQuery]);
+  }, [conversations, deferredSearchQuery]);
 
   const pinnedConvs = useMemo(
     () => filteredConvs.filter((c) => c.pinned),
@@ -469,6 +519,23 @@ export default function ChatNavDrawer({
             data-testid="button-close-nav-drawer"
           >
             <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="yf-drawer-top-cta-wrap">
+          <button
+            type="button"
+            className="yf-drawer-new-btn"
+            onClick={() => {
+              onNewConversation();
+              requestClose();
+            }}
+            data-testid="button-drawer-new-conversation"
+          >
+            <Plus size={17} aria-hidden="true" />
+            <span>
+              {tr("محادثة جديدة", "Nouvelle discussion", "New chat")}
+            </span>
           </button>
         </div>
 
@@ -670,6 +737,57 @@ export default function ChatNavDrawer({
         </div>
 
         <footer className="yf-drawer-footer">
+          {(onOpenSettings || onOpenApiKeys || onOpenSkills) && (
+            <div
+              className="yf-drawer-footer-links"
+              role="group"
+              aria-label={tr("الإعدادات والأدوات", "Paramètres et outils", "Settings and tools")}
+            >
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  className="yf-drawer-footer-link"
+                  onClick={() => {
+                    onOpenSettings();
+                    requestClose();
+                  }}
+                  data-testid="drawer-footer-settings"
+                >
+                  <Settings size={15} aria-hidden="true" />
+                  <span>{tr("الإعدادات", "Paramètres", "Settings")}</span>
+                </button>
+              )}
+              {onOpenApiKeys && (
+                <button
+                  type="button"
+                  className="yf-drawer-footer-link"
+                  onClick={() => {
+                    onOpenApiKeys();
+                    requestClose();
+                  }}
+                  data-testid="drawer-footer-apikeys"
+                >
+                  <KeyRound size={15} aria-hidden="true" />
+                  <span>{tr("مفاتيح API", "Clés API", "API Keys")}</span>
+                </button>
+              )}
+              {onOpenSkills && (
+                <button
+                  type="button"
+                  className="yf-drawer-footer-link"
+                  onClick={() => {
+                    onOpenSkills();
+                    requestClose();
+                  }}
+                  data-testid="drawer-footer-skills"
+                >
+                  <Sparkles size={15} aria-hidden="true" />
+                  <span>{tr("المهارات", "Skills", "Skills")}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="yf-drawer-user">
             <UserAvatar
               photoURL={userPhotoUrl}
@@ -683,21 +801,6 @@ export default function ChatNavDrawer({
               {userEmail && <small dir="ltr">{userEmail}</small>}
             </div>
           </div>
-
-          <button
-            type="button"
-            className="yf-drawer-new-btn"
-            onClick={() => {
-              onNewConversation();
-              requestClose();
-            }}
-            data-testid="button-drawer-new-conversation"
-          >
-            <Plus size={18} aria-hidden="true" />
-            <span>
-              {tr("محادثة جديدة", "Nouvelle conversation", "New conversation")}
-            </span>
-          </button>
         </footer>
       </aside>
     </div>

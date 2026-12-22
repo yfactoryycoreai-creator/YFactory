@@ -774,10 +774,6 @@
   display: none;
 }
 
-.workspace.chat-open .tabs {
-  display: none;
-}
-
 .workspace.chat-open .main {
   width: 100%;
   max-width: none;
@@ -6292,6 +6288,245 @@
   [dir="rtl"] .yf-drill-panel {
     animation: none;
   }
+}
+
+/* === Batch 15: Claude/Copilot 1-Row Header, Compact Pill Strip & 60fps List Virtualization === */
+
+.chat-header.is-compact-single-row {
+  min-height: calc(48px + var(--yf-safe-top, env(safe-area-inset-top, 0px)));
+  padding: calc(4px + var(--yf-safe-top, env(safe-area-inset-top, 0px))) 8px 4px;
+  gap: 0;
+  border-bottom: 1px solid var(--chat-line, rgba(255, 255, 255, 0.08));
+  background: var(--chat-bg, #0e0e10);
+}
+
+.chat-header.is-compact-single-row .chat-header-top {
+  min-height: 40px;
+  height: 40px;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.chat-header.is-compact-single-row .chat-icon-button {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  flex-shrink: 0;
+}
+
+.chat-header.is-compact-single-row .chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.chat-header-model-pill {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  height: 34px;
+  min-height: 34px;
+  margin-inline: auto;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--chat-line, rgba(255, 255, 255, 0.11));
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--chat-text, #f4f4f5);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.chat-header-model-pill:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.chat-header-model-pill:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.chat-header-model-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #4cc38a;
+}
+
+.chat-header-model-dot.is-cooldown,
+.chat-header-model-dot.is-locked {
+  background: #f0b24a;
+}
+
+.chat-header-model-dot.is-missing,
+.chat-header-model-dot.is-failing {
+  background: #ff5c5c;
+}
+
+.chat-header-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.chat-header-model-chevron {
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.chat-header-dot-badge {
+  position: absolute;
+  top: 8px;
+  inset-inline-end: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--chat-amber, #f0b24a);
+  pointer-events: none;
+}
+
+:root[data-theme="light"] .chat-header.is-compact-single-row {
+  background: rgba(245, 245, 247, 0.98);
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="light"] .chat-header-model-pill {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #15161b;
+}
+
+/* Single tight horizontal action row merging Off|Web|Deep + tool toggles */
+.chat-mode-pills.is-single-compact-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 2px 2px 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.chat-mode-pills.is-single-compact-row::-webkit-scrollbar {
+  display: none;
+}
+
+.chat-mode-pills.is-single-compact-row .chat-mode-pill {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.chat-ysearch-segmented {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 30px;
+  padding: 2px;
+  gap: 1px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.chat-ysearch-segmented.is-active {
+  border-color: rgba(240, 178, 74, 0.55);
+}
+
+.chat-ysearch-seg-btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  color: inherit;
+  background: transparent;
+  opacity: 0.72;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.chat-ysearch-seg-btn.is-active {
+  opacity: 1;
+  font-weight: 650;
+  background: rgba(240, 178, 74, 0.22);
+  color: var(--chat-amber, #f0b24a);
+}
+
+.chat-ysearch-seg-btn.is-off.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--chat-text, #f4f4f5);
+}
+
+:root[data-theme="light"] .chat-ysearch-segmented {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme="light"] .chat-ysearch-seg-btn.is-off.is-active {
+  background: rgba(15, 23, 42, 0.11);
+  color: #15161b;
+}
+
+/* Slimmer bottom composer capsule when tabs are visible */
+.chat-composer {
+  min-height: 44px;
+  padding: 4px 6px;
+}
+
+.chat-composer-row {
+  min-height: 44px;
+}
+
+/* 60fps Android WebView list virtualization (skip layout/paint for off-screen rows) */
+.chat-message,
+.yf-src-list-row,
+.chat-model-option-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+
+/* Remove heavy multi-layer shadows on repeated composer/list items */
+.chat-composer {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+.chat-composer:focus-within {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-amber) 40%, transparent);
+}
+
+/* Smooth GPU push-slide support for main chat shell */
+.chat-screen {
+  will-change: transform;
 }
 
 

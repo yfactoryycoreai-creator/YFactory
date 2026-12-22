@@ -74,10 +74,9 @@ export function AppUpdateBanner() {
         gap: '10px',
         padding: '10px 12px',
         borderRadius: '14px',
-        background: 'rgba(20, 20, 24, 0.96)',
+        background: 'rgba(17, 17, 19, 0.96)',
         border: '1px solid rgba(255, 255, 255, 0.14)',
-        boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
-        backdropFilter: 'blur(12px)',
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
         color: '#f4f4f5',
       }}
     >

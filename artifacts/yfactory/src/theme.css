@@ -2444,3 +2444,105 @@ body {
     height: 0 !important;
   }
 }
+
+/* === Batch 15: Claude/Copilot Ultra-Compact Unified Bottom Tabs === */
+:root {
+  --yf-bottom-tab-h: 48px;
+}
+
+.workspace {
+  padding-bottom: calc(var(--yf-bottom-tab-h) + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+.workspace.chat-open {
+  padding-bottom: 0;
+}
+
+.tabs.tabs-three.yf-bottom-tabs {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 60;
+  height: calc(var(--yf-bottom-tab-h) + var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  min-height: var(--yf-bottom-tab-h);
+  margin: 0;
+  padding: 4px 10px var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px));
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-top: 1px solid var(--app-separator, rgba(255, 255, 255, 0.08));
+  border-radius: 0;
+  background: rgba(17, 17, 19, 0.96);
+  box-shadow: none;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-theme="light"] .tabs.tabs-three.yf-bottom-tabs {
+  background: rgba(255, 255, 255, 0.98);
+  border-top-color: rgba(15, 23, 42, 0.09);
+}
+
+.tabs.tabs-three.yf-bottom-tabs .tab {
+  min-height: 40px;
+  height: 40px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--app-secondary, #9a9aa3);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tabs.tabs-three.yf-bottom-tabs .tab svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.tabs.tabs-three.yf-bottom-tabs .tab span {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+}
+
+.tabs.tabs-three.yf-bottom-tabs .tab.active {
+  background: color-mix(in srgb, var(--app-accent) 16%, transparent);
+  color: var(--app-accent, #f0b24a);
+  box-shadow: none;
+}
+
+:root[data-theme="light"] .tabs.tabs-three.yf-bottom-tabs .tab.active {
+  background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+  color: var(--app-accent-text, #b4730c);
+}
+
+/* Hide bottom tab bar smoothly while virtual keyboard is open so composer sits flush above IME */
+html[data-ime-open="1"] .tabs.tabs-three.yf-bottom-tabs {
+  display: none;
+}
+
+/* Chat viewport fits snugly above compact bottom tab bar (and expands fully when keyboard opens) */
+.workspace.chat-open .chat-screen {
+  height: calc(var(--app-vh, 100dvh) - var(--yf-bottom-tab-h) - var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  max-height: calc(var(--app-vh, 100dvh) - var(--yf-bottom-tab-h) - var(--yf-safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+html[data-ime-open="1"] .workspace.chat-open .chat-screen {
+  height: var(--app-vh, 100dvh);
+  max-height: var(--app-vh, 100dvh);
+}
+
+.workspace.chat-open .chat-composer-dock,
+.workspace.chat-open .chat-dock {
+  padding-bottom: 8px;
+}

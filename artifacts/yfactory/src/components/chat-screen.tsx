@@ -1,6 +1,10 @@
 import {
+  lazy,
   memo,
+  startTransition,
+  Suspense,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -60,6 +64,7 @@ import {
   Layers,
   ListChecks,
   LoaderCircle,
+  Menu,
   MessageSquare,
   LayoutGrid,
   Mic,
@@ -178,15 +183,24 @@ import {
   type MiniAppRecord,
   type MiniAppToolEvent,
 } from "@/lib/miniapps";
-import { MiniAppRunnerModal, MiniAppsShelf } from "@/components/miniapps";
+const MiniAppsShelf = lazy(() =>
+  import("@/components/miniapps").then((m) => ({ default: m.MiniAppsShelf })),
+);
+const MiniAppRunnerModal = lazy(() =>
+  import("@/components/miniapps").then((m) => ({ default: m.MiniAppRunnerModal })),
+);
 import {
   formatNoteContextForChat,
   listVoiceNotes,
   type VoiceNoteRecord,
 } from "@/lib/notes";
-import { VoiceNotesStudio } from "@/components/notes";
+const VoiceNotesStudio = lazy(() =>
+  import("@/components/notes").then((m) => ({ default: m.VoiceNotesStudio })),
+);
 import { listYMotionProjects } from "@/lib/ymotion";
-import { YMotionStudio } from "@/components/ymotion";
+const YMotionStudio = lazy(() =>
+  import("@/components/ymotion").then((m) => ({ default: m.YMotionStudio })),
+);
 import {
   buildAttachedMediaMetadataContext,
   buildProjectFromAiEditPlan,
@@ -209,7 +223,7 @@ import SourcesListSheet from "@/components/chat/SourcesListSheet";
 import { BrokenRingLoader, OrbitPairLoader } from "@/components/ui/ActivityLoaders";
 import ChatNavDrawer, { type ChatNavView } from "@/components/chat-nav-drawer";
 import { resolveUserPhotoUrl } from "@/components/user-avatar";
-import ProjectsWorkspace from "@/components/projects-workspace";
+const ProjectsWorkspace = lazy(() => import("@/components/projects-workspace"));
 import ProjectPickerSheet from "@/components/project-picker-sheet";
 import {
   buildProjectSystemContext,
@@ -224,16 +238,16 @@ import { useModalHistory } from "@/hooks/use-modal-history";
 import { useBackEntry } from "@/hooks/use-back-entry";
 import { BACK_PRIORITY } from "@/lib/platform/backStack";
 import PastedContentModal from "@/components/pasted-content-modal";
-import ChatVoiceOverlay from "@/components/chat-voice-overlay";
+const ChatVoiceOverlay = lazy(() => import("@/components/chat-voice-overlay"));
 import {
   createAndPersistChatFile,
   triggerFileDownload,
 } from "@/lib/chatFileCreator";
 import { consumeSharedTargetPayload } from "@/lib/shareTarget";
 import ChatStoryPicker from "@/components/chat-story-picker";
-import AgentTaskDrawer from "@/components/agent-task-drawer";
-import InAppCameraModal from "@/components/in-app-camera-modal";
-import ConnectorsHubModal from "@/components/connectors-hub-modal";
+const AgentTaskDrawer = lazy(() => import("@/components/agent-task-drawer"));
+const InAppCameraModal = lazy(() => import("@/components/in-app-camera-modal"));
+const ConnectorsHubModal = lazy(() => import("@/components/connectors-hub-modal"));
 import { callMcpServerToolApi } from "@/lib/mcpApi";
 import {
   buildMcpChatSystemContext,
@@ -299,6 +313,7 @@ import {
   ChatStreamAbortedError,
   createChatConversation,
   deleteChatConversation,
+  getCachedChatConversation,
   getChatConversation,
   listChatConversations,
   loadChatModelsWithVault,
@@ -320,6 +335,12 @@ import {
   type StoredGeneratedFileRef,
   type StoredGeneratedImageRef,
 } from "@/lib/chatApi";
+import {
+  getSessionActiveConvId,
+  loadPersistedSearchMode,
+  savePersistedSearchMode,
+  setSessionActiveConvId,
+} from "@/lib/perfCache";
 import {
   E2EE_VAULT_UPDATED_EVENT,
   getBrowserVaultStatus,
@@ -399,6 +420,8 @@ import {
 type ChatScreenProps = {
   onBack: () => void;
   getIdToken?: () => Promise<string>;
+  onOpenSettings?: () => void;
+  onOpenSkills?: () => void;
   onOpenSecrets: () => void;
   onOpenModels: (key: Pick<VaultKey, "provider" | "id">) => void;
   onExecuteImageAgent?: (
@@ -571,6 +594,47 @@ const MemoMessageRow = memo(function MemoMessageRow({
   renderRef,
 }: MemoMessageRowProps) {
   return <>{renderRef.current(msg, isStreaming, isEditing)}</>;
+});
+
+type ModelPickerItemProps = {
+  entry: ChatModelOption;
+  keyCount: number;
+  selected: boolean;
+  keysLabel: string;
+  onSelect: (entry: ChatModelOption) => void;
+};
+
+const ModelPickerItem = memo(function ModelPickerItem({
+  entry,
+  keyCount,
+  selected,
+  keysLabel,
+  onSelect,
+}: ModelPickerItemProps) {
+  return (
+    <button
+      type="button"
+      className={`chat-model-option-row ${selected ? "is-selected" : ""}`}
+      onClick={() => onSelect(entry)}
+      role="radio"
+      aria-checked={selected}
+    >
+      <span className="chat-model-option-main">
+        <span className="chat-model-option-name" dir="ltr">
+          {entry.modelName}
+        </span>
+        {keyCount > 1 && (
+          <span className="chat-model-keys-pill">{keysLabel}</span>
+        )}
+      </span>
+      <span
+        className={`chat-model-radio ${selected ? "is-selected" : ""}`}
+        aria-hidden="true"
+      >
+        <span />
+      </span>
+    </button>
+  );
 });
 
 function modelKey(entry: ChatModelOption): string {
@@ -1015,6 +1079,8 @@ function formatThoughtDurationLabel(
 export default function ChatScreen({
   onBack,
   getIdToken,
+  onOpenSettings,
+  onOpenSkills,
   onOpenSecrets,
   onOpenModels,
   onExecuteImageAgent,
@@ -1147,6 +1213,8 @@ export default function ChatScreen({
   const [readinessTick, setReadinessTick] = useState(0);
   const [selModelKey, setSelModelKey] = useState("");
   const [modelPickerSearch, setModelPickerSearch] = useState("");
+  const deferredModelPickerSearch = useDeferredValue(modelPickerSearch);
+  const chatShellRef = useRef<HTMLDivElement>(null);
   const [setupKey, setSetupKey] = useState<
     Pick<VaultKey, "provider" | "id"> | null
   >(null);
@@ -1526,17 +1594,15 @@ export default function ChatScreen({
       setStreamId(null);
       setSummarySheet(null);
       setExpandedSummaryStep({});
-      setSwitching(true);
       setMenu(null);
       setEditId(null);
       setFailCode("");
       setCustomErr("");
-      try {
-        const auth = tokOverride ?? (await getIdToken!());
-        const d = await getChatConversation(auth, convId);
-        if (convSessionRef.current !== openSession) return;
+
+      const applyConvDetail = (d: Awaited<ReturnType<typeof getChatConversation>>) => {
         setActiveConvId(d.id);
         activeIdRef.current = d.id;
+        setSessionActiveConvId(d.id);
         setConvTitle(d.title);
         setConvPinned(d.pinned);
         setConvProjectId(d.projectId ?? null);
@@ -1622,8 +1688,23 @@ export default function ChatScreen({
             threadRef.current.scrollTop = threadRef.current.scrollHeight;
           }
         });
+      };
+
+      const cached = getCachedChatConversation(convId);
+      if (cached) {
+        applyConvDetail(cached);
+        setSwitching(false);
+      } else {
+        setSwitching(true);
+      }
+
+      try {
+        const auth = tokOverride ?? (await getIdToken!());
+        const d = await getChatConversation(auth, convId);
+        if (convSessionRef.current !== openSession) return;
+        applyConvDetail(d);
       } catch {
-        if (convSessionRef.current === openSession) {
+        if (!cached && convSessionRef.current === openSession) {
           showToast(ui.saveErr);
         }
       } finally {
@@ -1651,12 +1732,19 @@ export default function ChatScreen({
   const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
   const [ysearchMode, setYsearchMode] = useState<YSearchComposerMode>(() => {
     const def = loadYSearchPreferences().defaultMode;
-    return def === "deep" ? "deep" : def === "web" ? "web" : "off";
+    const prefFallback: YSearchComposerMode =
+      def === "deep" ? "deep" : def === "web" ? "web" : "off";
+    return loadPersistedSearchMode(prefFallback);
   });
   const ysearchModeRef = useRef<YSearchComposerMode>(ysearchMode);
   useEffect(() => {
     ysearchModeRef.current = ysearchMode;
   }, [ysearchMode]);
+  useEffect(() => {
+    if (activeConvId) {
+      setSessionActiveConvId(activeConvId);
+    }
+  }, [activeConvId]);
   const [expandedSourcesMsgIds, setExpandedSourcesMsgIds] = useState<Record<string, boolean>>({});
   const [unlockSheetOpen, setUnlockSheetOpen] = useState(false);
   const [saveSheetKey, setSaveSheetKey] = useState<string | null>(null);
@@ -1738,8 +1826,10 @@ export default function ChatScreen({
         let savedM = "";
         try {
           savedM = window.localStorage.getItem(MODEL_STORE_KEY) ?? "";
-          // Always open on a clean new chat on return; previous chats stay safe in History.
-          window.localStorage.removeItem(CONV_STORE_KEY);
+          if (!getSessionActiveConvId()) {
+            // Cold app boot: open cleanly on a fresh New Chat; previous chats stay safe in History.
+            window.localStorage.removeItem(CONV_STORE_KEY);
+          }
         } catch {
           savedM = "";
         }
@@ -1759,6 +1849,10 @@ export default function ChatScreen({
         }
         setSetupKey(sk ? { provider: sk.provider, id: sk.id } : null);
         setFailCode("");
+        const sessionConvId = getSessionActiveConvId();
+        if (sessionConvId && active) {
+          void openConv(sessionConvId, nextModels, tok);
+        }
       } catch (err) {
         if (active) {
           setModels([]);
@@ -1786,6 +1880,12 @@ export default function ChatScreen({
       if (nextHeight > 120) {
         root.style.setProperty("--app-vh", `${nextHeight}px`);
       }
+      const imeOpen = Boolean(vv && window.innerHeight - vv.height > 140);
+      if (imeOpen) {
+        root.dataset.imeOpen = "1";
+      } else {
+        delete root.dataset.imeOpen;
+      }
       if (vv && vv.offsetTop > 0) {
         window.scrollTo(0, 0);
       }
@@ -1800,6 +1900,7 @@ export default function ChatScreen({
       vv?.removeEventListener("scroll", syncViewportHeight);
       window.removeEventListener("resize", syncViewportHeight);
       root.style.removeProperty("--app-vh");
+      delete root.dataset.imeOpen;
     };
   }, []);
 
@@ -1876,7 +1977,7 @@ export default function ChatScreen({
   }, [selModelReadiness.readiness, selModelReadiness.retryAfterSec]);
 
   const byProvider = useMemo(() => {
-    const q = modelPickerSearch.trim().toLowerCase();
+    const q = deferredModelPickerSearch.trim().toLowerCase();
     const providerMap = new Map<
       string,
       Map<string, { entry: ChatModelOption; keyCount: number }>
@@ -1913,7 +2014,7 @@ export default function ChatScreen({
     return [...providerMap.entries()].map(
       ([prov, modelMap]) => [prov, [...modelMap.values()]] as const,
     );
-  }, [models, modelPickerSearch, selModelKey]);
+  }, [models, deferredModelPickerSearch, selModelKey]);
 
   const persistMsgs = useCallback(
     async (
@@ -2346,6 +2447,7 @@ export default function ChatScreen({
     }
     setActiveConvId(null);
     activeIdRef.current = null;
+    setSessionActiveConvId(null);
     setConvTitle("");
     setConvPinned(false);
     const nextProjId = projectOverride?.id ?? null;
@@ -5869,6 +5971,7 @@ ${candidate}` : candidate));
 
   return (
     <section
+      ref={chatShellRef}
       className="chat-screen"
       dir={isRtl ? "rtl" : "ltr"}
       aria-label={t("chat:title")}
@@ -5928,137 +6031,162 @@ ${candidate}` : candidate));
       />
 
       {chatView === "yapps" ? (
-        <MiniAppsShelf
-          locale={locale}
-          refreshSignal={miniAppsRefreshSeq}
-          onBack={() => setChatView("chat")}
-          onLaunchApp={(app) => setActiveMiniApp(app)}
-          onEditAppWithAi={handleEditMiniAppWithAi}
-          onCreateWithPrompt={handleStartMiniAppFromPrompt}
-        />
+        <Suspense fallback={<div className="factory-empty" role="status" aria-busy="true" />}>
+          <MiniAppsShelf
+            locale={locale}
+            refreshSignal={miniAppsRefreshSeq}
+            onBack={() => setChatView("chat")}
+            onLaunchApp={(app) => setActiveMiniApp(app)}
+            onEditAppWithAi={handleEditMiniAppWithAi}
+            onCreateWithPrompt={handleStartMiniAppFromPrompt}
+          />
+        </Suspense>
       ) : chatView === "ynotes" ? (
-        <VoiceNotesStudio
-          locale={locale}
-          refreshSignal={notesRefreshSeq}
-          activeModelHint={
-            selModel
-              ? {
-                  providerId: selModel.provider,
-                  modelName: selModel.modelName,
-                  keyId: selModel.id,
-                }
-              : undefined
-          }
-          onBack={() => setChatView("chat")}
-          onAskAiWithNote={handleAskAiWithNote}
-          onOpenProviderCenter={
-            onOpenProviderCenter ? () => onOpenProviderCenter() : undefined
-          }
-          onNotesChanged={(count) => setNotesCount(count)}
-        />
+        <Suspense fallback={<div className="factory-empty" role="status" aria-busy="true" />}>
+          <VoiceNotesStudio
+            locale={locale}
+            refreshSignal={notesRefreshSeq}
+            activeModelHint={
+              selModel
+                ? {
+                    providerId: selModel.provider,
+                    modelName: selModel.modelName,
+                    keyId: selModel.id,
+                  }
+                : undefined
+            }
+            onBack={() => setChatView("chat")}
+            onAskAiWithNote={handleAskAiWithNote}
+            onOpenProviderCenter={
+              onOpenProviderCenter ? () => onOpenProviderCenter() : undefined
+            }
+            onNotesChanged={(count) => setNotesCount(count)}
+          />
+        </Suspense>
       ) : chatView === "ymotion" ? (
-        <YMotionStudio
-          locale={locale}
-          refreshSignal={ymotionRefreshSeq}
-          activeModelHint={
-            selModel
-              ? {
-                  providerId: selModel.provider,
-                  modelName: selModel.modelName,
-                  keyId: selModel.id,
-                }
-              : undefined
-          }
-          onBack={() => setChatView("chat")}
-          onProjectsChanged={(count) => setYMotionCount(count)}
-          onSendPromptToChat={(prompt) => {
-            setChatView("chat");
-            setDraft(prompt);
-          }}
-        />
+        <Suspense fallback={<div className="factory-empty" role="status" aria-busy="true" />}>
+          <YMotionStudio
+            locale={locale}
+            refreshSignal={ymotionRefreshSeq}
+            activeModelHint={
+              selModel
+                ? {
+                    providerId: selModel.provider,
+                    modelName: selModel.modelName,
+                    keyId: selModel.id,
+                  }
+                : undefined
+            }
+            onBack={() => setChatView("chat")}
+            onProjectsChanged={(count) => setYMotionCount(count)}
+            onSendPromptToChat={(prompt) => {
+              setChatView("chat");
+              setDraft(prompt);
+            }}
+          />
+        </Suspense>
       ) : chatView === "projects" ? (
-        <ProjectsWorkspace
-          dir={isRtl ? "rtl" : "ltr"}
-          locale={locale}
-          projects={projects}
-          activeProjectId={activeProjectHubId}
-          conversations={convs}
-          selectedModel={selModel ?? null}
-          formatRelTime={(ts) => relTime(ts, ui)}
-          onOpenDrawer={() => {
-            setMenu(null);
-            setNavDrawerOpen(true);
-            void refreshConvs();
-          }}
-          onSelectProject={(projectId) => setActiveProjectHubId(projectId)}
-          onCreateProject={handleCreateProject}
-          onUpdateProject={handleUpdateProject}
-          onDeleteProject={handleDeleteProject}
-          onOpenConversation={(convId) => {
-            setChatView("chat");
-            void openConv(convId, modelsRef.current);
-          }}
-          onOpenConvMenu={handleOpenConvMenuStable}
-          moreOptsLabel={ui.moreOpts}
-          onStartProjectConversation={handleStartProjectConversation}
-          onOpenModelPicker={() => setPickerOpen(true)}
-        />
+        <Suspense fallback={<div className="factory-empty" role="status" aria-busy="true" />}>
+          <ProjectsWorkspace
+            dir={isRtl ? "rtl" : "ltr"}
+            locale={locale}
+            projects={projects}
+            activeProjectId={activeProjectHubId}
+            conversations={convs}
+            selectedModel={selModel ?? null}
+            formatRelTime={(ts) => relTime(ts, ui)}
+            onOpenDrawer={() => {
+              setMenu(null);
+              setNavDrawerOpen(true);
+              void refreshConvs();
+            }}
+            onSelectProject={(projectId) => setActiveProjectHubId(projectId)}
+            onCreateProject={handleCreateProject}
+            onUpdateProject={handleUpdateProject}
+            onDeleteProject={handleDeleteProject}
+            onOpenConversation={(convId) => {
+              setChatView("chat");
+              void openConv(convId, modelsRef.current);
+            }}
+            onOpenConvMenu={handleOpenConvMenuStable}
+            moreOptsLabel={ui.moreOpts}
+            onStartProjectConversation={handleStartProjectConversation}
+            onOpenModelPicker={() => setPickerOpen(true)}
+          />
+        </Suspense>
       ) : (
         <>
-      <header className="chat-header">
+      <header className="chat-header is-compact-single-row">
         <div className="chat-header-top">
-          <button
-            type="button"
-            className="chat-icon-button chat-back"
-            onClick={() => {
-              if (convsOpen) setConvsOpen(false);
-              else onBack();
-            }}
-            aria-label={t("chat:back")}
-            data-testid="button-chat-back"
-          >
-            <ArrowLeft aria-hidden="true" />
-          </button>
-
-          <div className="chat-header-title-wrap">
-            <h1
-              key={convsOpen ? "__convs__" : headerTitle}
-              className="yf-title-fade"
-              data-testid="text-chat-title"
+          {convsOpen ? (
+            <button
+              type="button"
+              className="chat-icon-button chat-back"
+              onClick={() => setConvsOpen(false)}
+              aria-label={t("chat:back")}
+              data-testid="button-chat-back"
             >
-              {convsOpen ? ui.convsTitle : headerTitle}
-            </h1>
-            {!convsOpen && (convPinned || convProject) && (
-              <div className="chat-header-badges">
-                {convPinned && (
-                  <span className="chat-header-badge">
-                    <Pin size={10} aria-hidden="true" />
-                    {ui.pinned}
-                  </span>
-                )}
-                {convProject && (
-                  <button
-                    type="button"
-                    className="chat-header-badge is-clickable"
-                    onClick={() => {
-                      if (activeChatProject) {
-                        setActiveProjectHubId(activeChatProject.id);
-                        setChatView("projects");
-                      } else {
-                        setProjectPickerTarget({
-                          convId: activeConvId,
-                          currentProjectId: convProjectId,
-                        });
-                      }
-                    }}
-                  >
-                    <Folder size={10} aria-hidden="true" />
-                    {convProject}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+              <ArrowLeft aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="chat-icon-button chat-drawer-trigger"
+              onClick={() => {
+                setMenu(null);
+                setNavDrawerOpen(true);
+                void refreshConvs();
+              }}
+              aria-label={t("chat:history")}
+              title={ui.convsTitle}
+              data-testid="button-chat-history"
+            >
+              <Menu size={20} aria-hidden="true" />
+            </button>
+          )}
+
+          {convsOpen ? (
+            <div className="chat-header-title-wrap">
+              <h1 className="yf-title-fade" data-testid="text-chat-title">
+                {ui.convsTitle}
+              </h1>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="chat-header-model-pill"
+              onClick={() => {
+                setMenu(null);
+                setPickerOpen(true);
+              }}
+              disabled={sending}
+              aria-haspopup="dialog"
+              aria-expanded={pickerOpen}
+              data-testid="button-chat-model-picker"
+            >
+              {modelsBusy && !selModel ? (
+                <OrbitPairLoader size={12} color="#f5c451" speed={1.4} />
+              ) : (
+                <span
+                  className={`chat-header-model-dot ${statusCls}`}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="chat-header-model-name" dir="ltr">
+                {selModel
+                  ? selModel.modelName
+                  : modelsBusy
+                    ? cachedModelName ||
+                      (isArChat
+                        ? "تحميل..."
+                        : isFrChat
+                          ? "Modèle..."
+                          : "Model...")
+                    : t("chat:noUsableModel")}
+              </span>
+              <ChevronDown size={14} className="chat-header-model-chevron" aria-hidden="true" />
+            </button>
+          )}
 
           {!convsOpen && (
             <div className="chat-header-actions">
@@ -6070,102 +6198,26 @@ ${candidate}` : candidate));
                 title={ui.newChat}
                 data-testid="button-chat-new"
               >
-                <SquarePen aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="chat-icon-button"
-                style={{ position: "relative" }}
-                onClick={() => {
-                  setMenu(null);
-                  setTasksDrawerOpen(true);
-                  void refreshAgentTasks();
-                }}
-                aria-label={locale.startsWith("ar") ? "مهام الوكيل" : "Agent Tasks"}
-                title={locale.startsWith("ar") ? "مهام الوكيل الدائمة" : "Persistent Agent Tasks"}
-                data-testid="button-chat-tasks"
-              >
-                <ListChecks aria-hidden="true" />
-                {activeAgentTaskCount > 0 && (
-                  <span className="chat-tasks-badge">{activeAgentTaskCount}</span>
-                )}
-              </button>
-              <button
-                type="button"
-                className="chat-icon-button"
-                onClick={() => {
-                  setMenu(null);
-                  setNavDrawerOpen(true);
-                  void refreshConvs();
-                }}
-                aria-label={t("chat:history")}
-                title={ui.convsTitle}
-                data-testid="button-chat-history"
-              >
-                <History aria-hidden="true" />
+                <SquarePen size={18} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 className="chat-icon-button chat-overflow"
+                style={{ position: "relative" }}
                 onClick={openHeadMenu}
                 aria-label={t("chat:menu")}
                 aria-haspopup="menu"
                 aria-expanded={menu?.kind === "header"}
                 data-testid="button-chat-menu"
               >
-                <MoreVertical aria-hidden="true" />
+                <MoreVertical size={18} aria-hidden="true" />
+                {activeAgentTaskCount > 0 && (
+                  <span className="chat-header-dot-badge" aria-hidden="true" />
+                )}
               </button>
             </div>
           )}
         </div>
-
-        {!convsOpen && (
-          <div className="chat-model-bar">
-            <button
-              type="button"
-              className="chat-model-picker-trigger"
-              onClick={() => {
-                setMenu(null);
-                setPickerOpen(true);
-              }}
-              disabled={sending}
-              aria-haspopup="dialog"
-              aria-expanded={pickerOpen}
-              data-testid="button-chat-model-picker"
-            >
-              <span className="chat-model-trigger-left">
-                {modelsBusy && !selModel ? (
-                  <OrbitPairLoader size={14} color="#f5c451" speed={1.4} />
-                ) : (
-                  <Layers
-                    size={15}
-                    className="chat-model-trigger-icon"
-                    aria-hidden="true"
-                  />
-                )}
-                <span className="chat-model-trigger-name" dir="ltr">
-                  {selModel
-                    ? selModel.modelName
-                    : modelsBusy
-                      ? cachedModelName ||
-                        (isArChat
-                          ? "جارٍ تحميل النموذج..."
-                          : isFrChat
-                            ? "Chargement du modèle..."
-                            : "Loading model...")
-                      : t("chat:noUsableModel")}
-                </span>
-              </span>
-              <span className="chat-model-trigger-right">
-                <span className={`chat-model-status ${statusCls}`}>
-                  <i aria-hidden="true" />
-                  {statusLbl}
-                </span>
-                <ChevronDown size={15} aria-hidden="true" />
-              </span>
-            </button>
-          </div>
-        )}
       </header>
 
       {convsOpen ? (
@@ -6888,12 +6940,9 @@ ${candidate}` : candidate));
                                         }}
                                       >
                                         {isRunning ? (
-                                          <LoaderCircle
-                                            size={14}
-                                            className="loading-spinner"
-                                            aria-hidden="true"
-                                            style={{ flexShrink: 0 }}
-                                          />
+                                          <div className="inline-flex animate-spin" aria-hidden="true" style={{ flexShrink: 0 }}>
+                                            <LoaderCircle size={14} />
+                                          </div>
                                         ) : isErr ? (
                                           <AlertCircle
                                             size={14}
@@ -8022,7 +8071,9 @@ ${candidate}` : candidate));
                     onClick={() => void handleApproveChatMcp()}
                   >
                     {chatMcpBusy ? (
-                      <LoaderCircle className="loading-spinner" size={14} />
+                      <div className="inline-flex animate-spin" aria-hidden="true">
+                        <LoaderCircle size={14} />
+                      </div>
                     ) : (
                       <Check size={14} />
                     )}
@@ -8042,7 +8093,7 @@ ${candidate}` : candidate));
             )}
 
             <div
-              className="chat-mode-pills"
+              className="chat-mode-pills is-single-compact-row"
               role="group"
               aria-label={
                 isArChat
@@ -8052,6 +8103,39 @@ ${candidate}` : candidate));
                     : "Tool permissions"
               }
             >
+              <div
+                className={`chat-ysearch-segmented${ysearchMode !== "off" ? " is-active" : ""}`}
+                role="group"
+                aria-label="YSearch"
+                data-testid="ysearch-composer-toggle"
+              >
+                {(
+                  [
+                    { id: "off", label: isArChat ? "إيقاف" : "Off" },
+                    { id: "web", label: isArChat ? "ويب" : "Web" },
+                    { id: "deep", label: isArChat ? "عميق" : "Deep" },
+                  ] as ReadonlyArray<{ id: YSearchComposerMode; label: string }>
+                ).map((opt) => {
+                  const active = ysearchMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`chat-ysearch-seg-btn${active ? " is-active" : ""}${opt.id === "off" ? " is-off" : ""}`}
+                      onClick={() => {
+                        ysearchModeRef.current = opt.id;
+                        savePersistedSearchMode(opt.id);
+                        setYsearchMode(opt.id);
+                      }}
+                      aria-pressed={active}
+                      data-testid={`button-composer-ysearch-${opt.id}`}
+                    >
+                      {opt.id === "web" && <Globe size={11} aria-hidden="true" />}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
               <button
                 type="button"
                 className={`chat-mode-pill is-master-pill ${permissions.agent ? "is-active" : ""}`}
@@ -8251,82 +8335,6 @@ ${candidate}` : candidate));
                 </div>
               )}
 
-              <div
-                className="chat-ysearch-pill-bar"
-                role="group"
-                aria-label="YSearch"
-                data-testid="ysearch-composer-toggle"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  flexWrap: "wrap",
-                  paddingInline: 8,
-                  paddingTop: 4,
-                  paddingBottom: 2,
-                }}
-              >
-                <div
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    borderRadius: 999,
-                    border:
-                      ysearchMode !== "off"
-                        ? "1px solid rgba(212, 175, 55, 0.55)"
-                        : "1px solid rgba(255, 255, 255, 0.12)",
-                    background: "rgba(255, 255, 255, 0.04)",
-                    padding: 2,
-                    gap: 2,
-                  }}
-                >
-                  {(
-                    [
-                      { id: "off", label: isArChat ? "إيقاف" : "Off" },
-                      { id: "web", label: isArChat ? "ويب" : "Web" },
-                      { id: "deep", label: isArChat ? "عميق" : "Deep" },
-                    ] as ReadonlyArray<{ id: YSearchComposerMode; label: string }>
-                  ).map((opt) => {
-                    const active = ysearchMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          ysearchModeRef.current = opt.id;
-                          setYsearchMode(opt.id);
-                        }}
-                        aria-pressed={active}
-                        data-testid={`button-composer-ysearch-${opt.id}`}
-                        style={{
-                          minHeight: 32,
-                          padding: "0 10px",
-                          borderRadius: 999,
-                          border: 0,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          fontSize: 12,
-                          fontWeight: active ? 600 : 500,
-                          cursor: "pointer",
-                          touchAction: "manipulation",
-                          color: "inherit",
-                          opacity: active ? 1 : 0.72,
-                          background: active
-                            ? opt.id === "off"
-                              ? "rgba(255, 255, 255, 0.12)"
-                              : "rgba(212, 175, 55, 0.22)"
-                            : "transparent",
-                        }}
-                      >
-                        {opt.id === "web" && <Globe size={12} aria-hidden="true" />}
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
               <div className="chat-composer-row">
                 <button
                   type="button"
@@ -8510,15 +8518,19 @@ ${candidate}` : candidate));
         onClose={() => setPreviewPastedItem(null)}
       />
 
-      <ChatVoiceOverlay
-        open={voiceOverlayOpen}
-        locale={locale}
-        modelName={selModel?.modelName ?? null}
-        hasModel={Boolean(selModel) && models.length > 0}
-        onClose={() => setVoiceOverlayOpen(false)}
-        onStopGeneration={stopGen}
-        onSendVoicePrompt={handleSendVoicePrompt}
-      />
+      {voiceOverlayOpen && (
+        <Suspense fallback={null}>
+          <ChatVoiceOverlay
+            open={voiceOverlayOpen}
+            locale={locale}
+            modelName={selModel?.modelName ?? null}
+            hasModel={Boolean(selModel) && models.length > 0}
+            onClose={() => setVoiceOverlayOpen(false)}
+            onStopGeneration={stopGen}
+            onSendVoicePrompt={handleSendVoicePrompt}
+          />
+        </Suspense>
+      )}
 
       {lightboxUrl && (
         <div
@@ -8665,42 +8677,20 @@ ${candidate}` : candidate));
                           entry.modelName.trim().toLowerCase(),
                     );
                     return (
-                      <button
-                        type="button"
+                      <ModelPickerItem
                         key={dedupeKey}
-                        className={`chat-model-option-row ${
-                          on ? "is-selected" : ""
-                        }`}
-                        onClick={() => handleModelSelect(entry)}
-                        role="radio"
-                        aria-checked={on}
-                      >
-                        <span className="chat-model-option-main">
-                          <span
-                            className="chat-model-option-name"
-                            dir="ltr"
-                          >
-                            {entry.modelName}
-                          </span>
-                          {keyCount > 1 && (
-                            <span className="chat-model-keys-pill">
-                              {isArChat
-                                ? `${keyCount} مفاتيح`
-                                : isFrChat
-                                  ? `${keyCount} clés`
-                                  : `${keyCount} keys`}
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          className={`chat-model-radio ${
-                            on ? "is-selected" : ""
-                          }`}
-                          aria-hidden="true"
-                        >
-                          <span />
-                        </span>
-                      </button>
+                        entry={entry}
+                        keyCount={keyCount}
+                        selected={on}
+                        keysLabel={
+                          isArChat
+                            ? `${keyCount} مفاتيح`
+                            : isFrChat
+                              ? `${keyCount} clés`
+                              : `${keyCount} keys`
+                        }
+                        onSelect={handleModelSelect}
+                      />
                     );
                   })}
                 </div>
@@ -8829,6 +8819,26 @@ ${candidate}` : candidate));
 
           {renderMenu.kind === "header" && (
             <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  setTasksDrawerOpen(true);
+                  void refreshAgentTasks();
+                }}
+                data-testid="button-chat-tasks"
+              >
+                <ListChecks size={16} aria-hidden="true" />
+                <span>
+                  {isArChat
+                    ? "مهام الوكيل"
+                    : isFrChat
+                      ? "Tâches de l’agent"
+                      : "Agent Tasks"}
+                  {activeAgentTaskCount > 0 ? ` (${activeAgentTaskCount})` : ""}
+                </span>
+              </button>
               {activeConvId && (
                 <button
                   type="button"
@@ -9148,11 +9158,9 @@ ${candidate}` : candidate));
                 onClick={() => void confirmDeleteAction()}
               >
                 {delBusy && (
-                  <LoaderCircle
-                    className="loading-spinner"
-                    size={14}
-                    aria-hidden="true"
-                  />
+                  <div className="inline-flex animate-spin" aria-hidden="true">
+                    <LoaderCircle size={14} />
+                  </div>
                 )}
                 <span>{ui.confirmDel}</span>
               </button>
@@ -9585,60 +9593,70 @@ ${candidate}` : candidate));
         </div>
       )}
 
-      <AgentTaskDrawer
-        open={tasksDrawerOpen}
-        locale={locale}
-        tasks={agentTasks}
-        loading={tasksLoading}
-        busyTaskId={taskBusyId}
-        onClose={() => setTasksDrawerOpen(false)}
-        onRefresh={() => void refreshAgentTasks()}
-        onCancelTask={(id) => void handleCancelAgentTask(id)}
-        onRetryTask={(task) => void handleRetryAgentTask(task)}
-        onDeleteTask={(id) => void handleDeleteAgentTask(id)}
-        onClearFinished={() => void handleClearFinishedTasks()}
-        onOpenSection={handleOpenTaskSection}
-      />
-      <InAppCameraModal
-        open={cameraMode !== null}
-        locale={locale}
-        mode={cameraMode ?? "photo"}
-        onClose={() => setCameraMode(null)}
-        onCapture={(file) => enqueueFiles([file], "image")}
-        onCaptureVideoFrames={(files, durationSec, recordedVideoFile) => {
-          if (videoSupported && files.length > 0) {
-            const bundle = recordedVideoFile
-              ? [recordedVideoFile, ...files.slice(0, 3)]
-              : files;
-            enqueueFiles(bundle);
-            setDraft((cur) =>
-              cur.trim()
-                ? cur
-                : locale.startsWith("ar")
-                  ? `حلّل هذا الفيديو المسجّل (${durationSec} ثانية) واشرح ما يظهر فيه:`
-                  : `Analyze this recorded video (${durationSec}s) and explain what happens:`,
-            );
-          } else if (recordedVideoFile) {
-            enqueueFiles([recordedVideoFile], "video");
-            showToast(
-              locale.startsWith("ar")
-                ? "تم إرفاق الفيديو للمعاينة. النموذج الحالي نصي فقط ولا يحلّل الفيديو مباشرة."
-                : "Video clip attached for preview. The selected model is text-only and cannot analyze video directly.",
-            );
-          } else if (files.length > 0) {
-            enqueueFiles(files, "image");
-          }
-        }}
-      />
+      {tasksDrawerOpen && (
+        <Suspense fallback={null}>
+          <AgentTaskDrawer
+            open={tasksDrawerOpen}
+            locale={locale}
+            tasks={agentTasks}
+            loading={tasksLoading}
+            busyTaskId={taskBusyId}
+            onClose={() => setTasksDrawerOpen(false)}
+            onRefresh={() => void refreshAgentTasks()}
+            onCancelTask={(id) => void handleCancelAgentTask(id)}
+            onRetryTask={(task) => void handleRetryAgentTask(task)}
+            onDeleteTask={(id) => void handleDeleteAgentTask(id)}
+            onClearFinished={() => void handleClearFinishedTasks()}
+            onOpenSection={handleOpenTaskSection}
+          />
+        </Suspense>
+      )}
+      {cameraMode !== null && (
+        <Suspense fallback={null}>
+          <InAppCameraModal
+            open={cameraMode !== null}
+            locale={locale}
+            mode={cameraMode ?? "photo"}
+            onClose={() => setCameraMode(null)}
+            onCapture={(file) => enqueueFiles([file], "image")}
+            onCaptureVideoFrames={(files, durationSec, recordedVideoFile) => {
+              if (videoSupported && files.length > 0) {
+                const bundle = recordedVideoFile
+                  ? [recordedVideoFile, ...files.slice(0, 3)]
+                  : files;
+                enqueueFiles(bundle);
+                setDraft((cur) =>
+                  cur.trim()
+                    ? cur
+                    : locale.startsWith("ar")
+                      ? `حلّل هذا الفيديو المسجّل (${durationSec} ثانية) واشرح ما يظهر فيه:`
+                      : `Analyze this recorded video (${durationSec}s) and explain what happens:`,
+                );
+              } else if (recordedVideoFile) {
+                enqueueFiles([recordedVideoFile], "video");
+                showToast(
+                  locale.startsWith("ar")
+                    ? "تم إرفاق الفيديو للمعاينة. النموذج الحالي نصي فقط ولا يحلّل الفيديو مباشرة."
+                    : "Video clip attached for preview. The selected model is text-only and cannot analyze video directly.",
+                );
+              } else if (files.length > 0) {
+                enqueueFiles(files, "image");
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      {!onOpenConnectors && (
-        <ConnectorsHubModal
-          open={localConnectorsOpen}
-          locale={locale}
-          getIdToken={getIdToken}
-          onClose={() => setLocalConnectorsOpen(false)}
-          onOpenCodeTab={onOpenCodePage}
-        />
+      {!onOpenConnectors && localConnectorsOpen && (
+        <Suspense fallback={null}>
+          <ConnectorsHubModal
+            open={localConnectorsOpen}
+            locale={locale}
+            getIdToken={getIdToken}
+            onClose={() => setLocalConnectorsOpen(false)}
+            onOpenCodeTab={onOpenCodePage}
+          />
+        </Suspense>
       )}
 
       <ChatNavDrawer
@@ -9658,6 +9676,10 @@ ${candidate}` : candidate));
         userEmail={user?.email ?? ""}
         userPhotoUrl={resolveUserPhotoUrl(user)}
         formatRelTime={(ts) => relTime(ts, ui)}
+        shellRef={chatShellRef}
+        onOpenSettings={onOpenSettings}
+        onOpenApiKeys={onOpenSecrets}
+        onOpenSkills={onOpenSkills}
         onClose={() => setNavDrawerOpen(false)}
         onSelectConversations={() => {
           setChatView("chat");
@@ -9734,17 +9756,21 @@ ${candidate}` : candidate));
         onClose={() => setSaveSheetKey(null)}
       />
 
-      <MiniAppRunnerModal
-        app={activeMiniApp}
-        locale={locale}
-        onClose={() => setActiveMiniApp(null)}
-        onAppUpdated={(updated) => {
-          setActiveMiniApp(updated);
-          setMiniAppsRefreshSeq((n) => n + 1);
-        }}
-        onEditWithAi={handleEditMiniAppWithAi}
-        onToast={(msg) => showToast(msg)}
-      />
+      {activeMiniApp && (
+        <Suspense fallback={null}>
+          <MiniAppRunnerModal
+            app={activeMiniApp}
+            locale={locale}
+            onClose={() => setActiveMiniApp(null)}
+            onAppUpdated={(updated) => {
+              setActiveMiniApp(updated);
+              setMiniAppsRefreshSeq((n) => n + 1);
+            }}
+            onEditWithAi={handleEditMiniAppWithAi}
+            onToast={(msg) => showToast(msg)}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

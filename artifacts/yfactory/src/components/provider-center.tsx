@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -29,6 +36,7 @@ import {
   fetchProviderCatalog,
   fetchProviderDetails,
   fetchProviderLiveModels,
+  getCachedProviderCatalog,
   ProviderCenterApiError,
   removeProviderKeyModel,
   setDefaultProviderKey,
@@ -521,11 +529,17 @@ export default function ProviderCenter({
   const [syncAllNotice, setSyncAllNotice] = useState('');
   const [, setDiscoveryTick] = useState(0);
   const [mode, setMode] = useState<'basic' | 'advanced'>('basic');
-  const [providers, setProviders] = useState<ProviderSummaryItem[]>([]);
-  const [audit, setAudit] = useState<CatalogAuditSummary | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedCatalog = useMemo(() => getCachedProviderCatalog(), []);
+  const [providers, setProviders] = useState<ProviderSummaryItem[]>(
+    () => cachedCatalog?.providers ?? [],
+  );
+  const [audit, setAudit] = useState<CatalogAuditSummary | null>(
+    () => cachedCatalog?.auditSummary ?? null,
+  );
+  const [loading, setLoading] = useState(() => !cachedCatalog);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [filter, setFilter] = useState<FilterTab>('all');
 
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -545,6 +559,7 @@ export default function ProviderCenter({
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveError, setLiveError] = useState('');
   const [modelSearch, setModelSearch] = useState('');
+  const deferredModelSearch = useDeferredValue(modelSearch);
   const [modelFilter, setModelFilter] = useState<ModelFilterTab>('all');
   const [manualModelId, setManualModelId] = useState('');
   const [modelBusyId, setModelBusyId] = useState<string | null>(null);
@@ -575,7 +590,9 @@ export default function ProviderCenter({
 
   const loadCatalog = useCallback(async () => {
     if (!getIdToken) return;
-    setLoading(true);
+    if (!getCachedProviderCatalog()) {
+      setLoading(true);
+    }
     setError('');
     try {
       const token = await getIdToken();
@@ -583,11 +600,13 @@ export default function ProviderCenter({
       setProviders(data.providers);
       setAudit(data.auditSummary);
     } catch (err) {
-      setError(
-        err instanceof ProviderCenterApiError
-          ? err.message
-          : 'Could not load Provider Center.',
-      );
+      if (!getCachedProviderCatalog()) {
+        setError(
+          err instanceof ProviderCenterApiError
+            ? err.message
+            : 'Could not load Provider Center.',
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -751,7 +770,7 @@ export default function ProviderCenter({
   }, [initialModelTarget?.provider, openProvider]);
 
   const filteredProviders = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return providers.filter((p) => {
       if (filter === 'connected' && p.connectionStatus !== 'connected') return false;
       if (filter === 'chat' && !p.capabilities.includes('chat')) return false;
@@ -793,7 +812,7 @@ export default function ProviderCenter({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [providers, search, filter]);
+  }, [providers, deferredSearch, filter]);
 
   const connectedCount = useMemo(
     () => providers.filter((p) => p.connectionStatus === 'connected').length,
@@ -869,7 +888,7 @@ export default function ProviderCenter({
       });
     }
 
-    const q = modelSearch.trim().toLowerCase();
+    const q = deferredModelSearch.trim().toLowerCase();
     return list.filter((item) => {
       if (modelFilter === 'free' && item.pricingTier !== 'free') return false;
       if (modelFilter === 'paid' && item.pricingTier !== 'paid') return false;
@@ -880,7 +899,7 @@ export default function ProviderCenter({
         item.modelName.toLowerCase().includes(q)
       );
     });
-  }, [liveModels, activeKey, detail, modelSearch, modelFilter, enabledModelSet]);
+  }, [liveModels, activeKey, detail, deferredModelSearch, modelFilter, enabledModelSet]);
 
   const resolveNewKeyValue = (): string => {
     const pid = detail?.provider.id;
@@ -1932,10 +1951,9 @@ export default function ProviderCenter({
                     onClick={() => void loadLiveModels(p.id, activeKey.id)}
                     data-testid="button-pc-refresh-models"
                   >
-                    <RefreshCw
-                      size={14}
-                      className={liveLoading ? 'loading-spinner' : ''}
-                    />
+                    <div className={liveLoading ? 'inline-flex animate-spin' : 'inline-flex'} aria-hidden="true">
+                      <RefreshCw size={14} />
+                    </div>
                     <span>{ui.refreshLive}</span>
                   </button>
                 )}

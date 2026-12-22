@@ -64,8 +64,21 @@ import {
   type AutoSwitchEvent,
 } from "@/lib/providers/autoSwitch";
 import type { TurnActivityStep } from "@/lib/ysearch/citations";
+import { LruCache } from "@/lib/perfCache";
 
 export type { AutoSwitchEvent };
+
+const conversationDetailCache = new LruCache<string, ChatConversationDetail>(10);
+
+export function getCachedChatConversation(
+  conversationId: string,
+): ChatConversationDetail | null {
+  return conversationDetailCache.get(conversationId) ?? null;
+}
+
+export function clearChatConversationCache(): void {
+  conversationDetailCache.clear();
+}
 
 export type ChatModelOption = {
   provider: string;
@@ -1125,10 +1138,12 @@ export async function getChatConversation(
   const uid = requireSignedInUid();
   const snap = await getDoc(doc(conversationsCollection(uid), conversationId));
   if (!snap.exists()) {
+    conversationDetailCache.delete(conversationId);
     throw new ChatApiError("bad_prompt");
   }
   const detail = detailFromData(snap.id, snap.data());
   detail.messages = await rehydrateMessagesPastedContents(detail.messages);
+  conversationDetailCache.set(conversationId, detail);
   return detail;
 }
 
@@ -1173,10 +1188,12 @@ export async function createChatConversation(
   };
 
   await setDoc(docRef, payload);
-  return {
+  const detail: ChatConversationDetail = {
     ...detailFromData(docRef.id, payload),
     messages: rawMessages,
   };
+  conversationDetailCache.set(detail.id, detail);
+  return detail;
 }
 
 export async function updateChatConversation(
@@ -1197,6 +1214,7 @@ export async function updateChatConversation(
   const docRef = doc(conversationsCollection(uid), conversationId);
   const existing = await getDoc(docRef);
   if (!existing.exists()) {
+    conversationDetailCache.delete(conversationId);
     throw new ChatApiError("bad_prompt");
   }
 
@@ -1236,6 +1254,7 @@ export async function updateChatConversation(
   if (!refreshed.exists()) throw new ChatApiError("bad_prompt");
   const detail = detailFromData(refreshed.id, refreshed.data());
   detail.messages = rawMessages ?? (await rehydrateMessagesPastedContents(detail.messages));
+  conversationDetailCache.set(detail.id, detail);
   return detail;
 }
 
@@ -1244,5 +1263,6 @@ export async function deleteChatConversation(
   conversationId: string,
 ): Promise<void> {
   const uid = requireSignedInUid();
+  conversationDetailCache.delete(conversationId);
   await deleteDoc(doc(conversationsCollection(uid), conversationId));
 }
