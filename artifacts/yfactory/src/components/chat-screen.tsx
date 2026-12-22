@@ -69,6 +69,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Printer,
   Puzzle,
   RefreshCw,
   RotateCcw,
@@ -139,23 +140,30 @@ import {
 import McpMediaPreview from "@/components/mcp/mcp-media-preview";
 import {
   buildFaviconUrl,
+  buildResearchMemoryBackgroundContext,
   buildTurnSources,
   buildYSearchSystemPrompt,
+  downloadResearchReportMarkdown,
   executeYSearchTool,
   extractCleanSearchQuery,
+  extractFollowUpsAndCleanText,
   formatActivitySummaryHeadline,
   formatYSearchFallbackContext,
   formatYSearchZeroSourcesWarning,
   isYSearchTool,
   loadYSearchPreferences,
   normalizeStoredSources,
+  openPrintableResearchReport,
   runMultiSourceSearch,
   sanitizeExternalUrl,
+  saveConversationResearchMemory,
   YSEARCH_TOOLS,
+  type PriorCachedPage,
   type TurnActivitySearchResult,
   type TurnActivityStep,
   type TurnSource,
   type YSearchComposerMode,
+  type YSearchResponse,
   type YSearchResult,
 } from "@/lib/ysearch";
 import {
@@ -437,6 +445,8 @@ type ChatMessage = {
   sources?: StoredChatSource[];
   progressSteps?: ChatProgressStep[];
   activitySteps?: TurnActivityStep[];
+  followUps?: string[];
+  searchModeUsed?: "web" | "deep";
   thinkingDurationMs?: number;
   agentAction?: ChatAgentCardState;
   memoryEvents?: MemoryToolEvent[];
@@ -3303,7 +3313,7 @@ ${candidate}` : candidate));
     imgs?: ChatImageAttachment[],
     fileSuffix?: string,
     projectOverride?: ProjectRecord | null,
-    opts?: { allowCooldownFallback?: boolean },
+    opts?: { allowCooldownFallback?: boolean; ysearchModeOverride?: YSearchComposerMode },
   ): Promise<string | null> => {
     if (sending) return null;
     if (models.length === 0 || !selModel) {
@@ -3364,6 +3374,10 @@ ${candidate}` : candidate));
     let liveSteps: ChatProgressStep[] = [];
     let liveActivity: TurnActivityStep[] = [];
     const collectedYSearchSources: YSearchResult[] = [];
+    const collectedYSearchResponses: YSearchResponse[] = [];
+    let activeSearchModeUsed: "web" | "deep" | undefined = undefined;
+    let priorResearchPages: PriorCachedPage[] = [];
+    let priorResearchSummary = "";
     let liveReasoningText = "";
 
     const commitLiveSteps = (
@@ -3386,7 +3400,7 @@ ${candidate}` : candidate));
       if (idx >= 0) {
         liveActivity = liveActivity.slice();
         liveActivity[idx] = { ...liveActivity[idx]!, ...step };
-      } else if (liveActivity.length < 24) {
+      } else if (liveActivity.length < 32) {
         liveActivity = [...liveActivity, { ...step, timestamp: step.timestamp ?? Date.now() }];
       } else {
         return;
@@ -3477,10 +3491,30 @@ ${candidate}` : candidate));
         ? listAllEnabledMcpTools(readMcpStore().servers)
         : { definitions: [] as UnifiedToolDefinition[], routeMap: new Map() };
 
-      const activeYSearchMode: YSearchComposerMode = ysearchModeRef.current;
+      const activeYSearchMode: YSearchComposerMode =
+        opts?.ysearchModeOverride ?? ysearchModeRef.current;
+      activeSearchModeUsed =
+        activeYSearchMode === "web" || activeYSearchMode === "deep"
+          ? activeYSearchMode
+          : undefined;
       const modelNoTools = isModelToolsUnsupported(selModel.provider, selModel.modelName);
       const shouldPrefetchYSearch =
         activeYSearchMode === "deep" || (activeYSearchMode === "web" && modelNoTools);
+
+      // Load isolated local conversation Research Memory for smart follow-up continuity
+      if (activeYSearchMode !== "off" && pinnedConvId) {
+        try {
+          const mem = await buildResearchMemoryBackgroundContext(
+            pinnedConvId,
+            lastUserText || "",
+            3_200,
+          );
+          priorResearchPages = mem.cachedPages;
+          priorResearchSummary = mem.summaryContext;
+        } catch {
+          // Never block search if local research memory lookup errors
+        }
+      }
 
       const activeTools: UnifiedToolDefinition[] = [
         ...(autoLearnEnabled ? LOCAL_MEMORY_TOOLS : []),
@@ -3525,9 +3559,9 @@ ${candidate}` : candidate));
             query: cleanQuery,
             label: isDeepMode
               ? tr(
-                  `بحث عميق عن «${cleanQuery.slice(0, 60)}»`,
-                  `Recherche approfondie « ${cleanQuery.slice(0, 60)} »`,
-                  `Deep research «${cleanQuery.slice(0, 60)}»`,
+                  `بحث عميق (3 موجات) عن «${cleanQuery.slice(0, 50)}»`,
+                  `Recherche approfondie (3 vagues) « ${cleanQuery.slice(0, 50)} »`,
+                  `Deep research (3 waves) «${cleanQuery.slice(0, 50)}»`,
                 )
               : tr(
                   `البحث عن «${cleanQuery.slice(0, 60)}»`,
@@ -3538,7 +3572,9 @@ ${candidate}` : candidate));
           try {
             const prefetched = await runMultiSourceSearch(cleanSearchQuery, {
               mode: isDeepMode ? "deep" : "auto",
-              maxResults: isDeepMode ? 18 : 6,
+              maxResults: isDeepMode ? 50 : 8,
+              priorCachedPages: priorResearchPages,
+              priorMemorySummary: priorResearchSummary,
               signal: ctrl.signal,
               onStatus: (statusLabel) => {
                 upsertActivity({
@@ -3551,6 +3587,9 @@ ${candidate}` : candidate));
               },
             });
             collectedYSearchSources.push(...prefetched.results);
+            if (prefetched.results.length > 0 || prefetched.pages.length > 0) {
+              collectedYSearchResponses.push(prefetched);
+            }
             const mappedResults: TurnActivitySearchResult[] = prefetched.results
               .map((r) => {
                 const safe = sanitizeExternalUrl(r.url);
@@ -3561,6 +3600,9 @@ ${candidate}` : candidate));
                   domain: r.domain,
                   ...(r.snippet ? { snippet: r.snippet.slice(0, 260) } : {}),
                   ...(buildFaviconUrl(r.domain) ? { faviconUrl: buildFaviconUrl(r.domain) } : {}),
+                  ...(r.publishedDate ? { publishedDate: r.publishedDate } : {}),
+                  ...(r.updatedDate ? { updatedDate: r.updatedDate } : {}),
+                  ...(r.isOfficial ? { isOfficial: true } : {}),
                 } as TurnActivitySearchResult;
               })
               .filter((x): x is TurnActivitySearchResult => x !== null);
@@ -3571,7 +3613,7 @@ ${candidate}` : candidate));
             );
             if (prefetched.results.length === 0) {
               const diagReason = prefetched.diagnostics
-                .filter((d) => !d.ok && d.error)
+                .filter((d) => !d.ok && !d.silent && d.error)
                 .map((d) => `${d.source}: ${d.error}`)
                 .slice(0, 2)
                 .join("; ")
@@ -3603,9 +3645,9 @@ ${candidate}` : candidate));
                 query: resolvedLabelQuery || cleanQuery,
                 label: isDeepMode
                   ? tr(
-                      `بحث عميق «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}» (${mappedResults.length})`,
-                      `Recherche approfondie « ${(resolvedLabelQuery || cleanQuery).slice(0, 60)} » (${mappedResults.length})`,
-                      `Deep searched «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}» (${mappedResults.length})`,
+                      `بحث عميق «${(resolvedLabelQuery || cleanQuery).slice(0, 50)}» (${mappedResults.length})`,
+                      `Recherche approfondie « ${(resolvedLabelQuery || cleanQuery).slice(0, 50)} » (${mappedResults.length})`,
+                      `Deep searched «${(resolvedLabelQuery || cleanQuery).slice(0, 50)}» (${mappedResults.length})`,
                     )
                   : tr(
                       `البحث عن «${(resolvedLabelQuery || cleanQuery).slice(0, 60)}»`,
@@ -3640,11 +3682,14 @@ ${candidate}` : candidate));
               });
             });
             if (isDeepMode && prefetched.results.length > 0) {
+              const conflictCount = prefetched.conflicts?.length ?? 0;
               upsertActivity({
                 id: "ysearch_writing",
                 type: "thinking",
                 status: "running",
-                label: `Writing cited report from ${prefetched.results.length} sources...`,
+                label: conflictCount > 0
+                  ? `Writing cited report (${prefetched.results.length} sources, ${prefetched.pages.length} pages, ${conflictCount} conflict${conflictCount === 1 ? "" : "s"})...`
+                  : `Writing cited report from ${prefetched.results.length} sources (${prefetched.pages.length} deep-read)...`,
               });
             }
             const fallbackCtx =
@@ -3694,7 +3739,10 @@ ${candidate}` : candidate));
                 : [{ role: "system", content: zeroWarn }, ...finalReqMsgs];
           }
         } else {
-          const ysearchDirective = buildYSearchSystemPrompt(activeYSearchMode);
+          const ysearchDirective = [
+            buildYSearchSystemPrompt(activeYSearchMode),
+            ...(priorResearchSummary ? [priorResearchSummary] : []),
+          ].join("\n\n");
           finalReqMsgs =
             finalReqMsgs[0]?.role === "system"
               ? [
@@ -3992,6 +4040,13 @@ ${candidate}` : candidate));
 
             const { result, sources, query: resolvedQuery, pages, plannedQueries } = await executeYSearchTool(tc, {
               signal: ctrl.signal,
+              priorCachedPages: priorResearchPages,
+              priorMemorySummary: priorResearchSummary,
+              onResponse: (yRes) => {
+                if (yRes.results.length > 0 || yRes.pages.length > 0) {
+                  collectedYSearchResponses.push(yRes);
+                }
+              },
               onStatus: (statusLabel) => {
                 upsertActivity({
                   id: actId,
@@ -4037,6 +4092,9 @@ ${candidate}` : candidate));
                     domain: r.domain,
                     ...(r.snippet ? { snippet: r.snippet.slice(0, 260) } : {}),
                     ...(buildFaviconUrl(r.domain) ? { faviconUrl: buildFaviconUrl(r.domain) } : {}),
+                    ...(r.publishedDate ? { publishedDate: r.publishedDate } : {}),
+                    ...(r.updatedDate ? { updatedDate: r.updatedDate } : {}),
+                    ...(r.isOfficial ? { isOfficial: true } : {}),
                   } as TurnActivitySearchResult;
                 })
                 .filter((x): x is TurnActivitySearchResult => x !== null);
@@ -4438,10 +4496,12 @@ ${candidate}` : candidate));
               `Created ${builtFileRefs.length} file(s) as requested. You can preview or download below.`,
             )
           : "");
-      const finalVisibleText =
+      const rawCodeNormalizedText =
         effectiveAtSend.canCodeVideo && rawVisibleText
           ? normalizeCodeVideoFences(rawVisibleText)
           : rawVisibleText;
+      const { cleanText: finalVisibleText, followUps: parsedFollowUps } =
+        extractFollowUpsAndCleanText(rawCodeNormalizedText);
 
       const thinkingDurationMs = Math.max(
         1000,
@@ -4453,6 +4513,12 @@ ${candidate}` : candidate));
         textSources,
         finalVisibleText,
       );
+      const researchThreadId = pinnedConvId || activeIdRef.current;
+      if (researchThreadId && collectedYSearchResponses.length > 0) {
+        for (const yRes of collectedYSearchResponses) {
+          void saveConversationResearchMemory(researchThreadId, yRes).catch(() => {});
+        }
+      }
       // Settle any lingering running activity entries cleanly
       liveActivity = liveActivity.map((s) =>
         s.status === "running" ? { ...s, status: "done" as const } : s,
@@ -4466,6 +4532,8 @@ ${candidate}` : candidate));
           text: finalVisibleText,
           modelName: modelLabel,
           ...(realSources.length > 0 ? { sources: realSources } : {}),
+          ...(parsedFollowUps.length > 0 ? { followUps: parsedFollowUps } : {}),
+          ...(activeSearchModeUsed ? { searchModeUsed: activeSearchModeUsed } : {}),
           ...(builtFileRefs.length > 0 ? { generatedFiles: builtFileRefs } : {}),
           ...(collectedMemoryEvents.length > 0
             ? { memoryEvents: collectedMemoryEvents }
@@ -5282,6 +5350,45 @@ ${candidate}` : candidate));
     await runStream(base, undefined, undefined, undefined, {
       allowCooldownFallback: true,
     });
+  };
+
+  const handleDeepenFromMessage = async (aid: string) => {
+    if (sending) return;
+    const idx = messages.findIndex((m) => m.id === aid);
+    if (idx <= 0) return;
+    let userIdx = -1;
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "user") {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return;
+    const base = messages.slice(0, userIdx + 1);
+    const prevUser = base[base.length - 1];
+    if (!prevUser || prevUser.role !== "user") return;
+    await runStream(base, undefined, undefined, undefined, {
+      allowCooldownFallback: true,
+      ysearchModeOverride: "deep",
+    });
+  };
+
+  const handleSendFollowUp = async (question: string) => {
+    const clean = question.trim();
+    if (!clean || sending) return;
+    if (models.length === 0 || !selModel) {
+      setFailCode("missing_key");
+      return;
+    }
+    const uMsg: ChatMessage = {
+      id: makeMsgId(),
+      role: "user",
+      text: clean,
+      createdAt: Date.now(),
+    };
+    setEditId(null);
+    setMenu(null);
+    await runStream([...messages, uMsg]);
   };
 
   const retryLast = async () => {
@@ -7427,28 +7534,129 @@ ${candidate}` : candidate));
                               <ThumbsDown size={15} />
                             </button>
 
-                            <button
-                              type="button"
-                              className="chat-msg-action-btn"
-                              disabled={sending}
-                              onClick={() => void regenerateMsg(msg.id)}
-                              aria-label={ui.regenerate}
-                              title={ui.regenerate}
-                            >
-                              <RefreshCw size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              className="chat-msg-action-btn"
-                              disabled={sending}
-                              onClick={(e) => openAsstMenu(e, msg)}
-                              aria-haspopup="menu"
-                              aria-label={ui.moreOpts}
-                              title={ui.moreOpts}
-                            >
-                              <MoreVertical size={15} />
-                            </button>
+                              <button
+                                type="button"
+                                className="chat-msg-action-btn"
+                                disabled={sending}
+                                onClick={() => void regenerateMsg(msg.id)}
+                                aria-label={ui.regenerate}
+                                title={ui.regenerate}
+                              >
+                                <RefreshCw size={15} />
+                              </button>
+                              {msg.searchModeUsed === "deep" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="chat-msg-action-btn"
+                                    onClick={() => {
+                                      const titleHint =
+                                        msg.text.split("\n").find((l) => l.trim().length > 4)?.replace(/^#+\s*/, "").slice(0, 60) ||
+                                        "YSearch Deep Research Report";
+                                      void downloadResearchReportMarkdown(msg.text, turnSources, titleHint)
+                                        .then(() =>
+                                          showToast(
+                                            isArChat
+                                              ? "تم تصدير التقرير بصيغة Markdown"
+                                              : isFrChat
+                                                ? "Rapport exporté en Markdown"
+                                                : "Report exported as Markdown",
+                                          ),
+                                        )
+                                        .catch(() => {});
+                                    }}
+                                    aria-label={isArChat ? "تصدير Markdown" : isFrChat ? "Exporter en Markdown" : "Export Markdown"}
+                                    title={isArChat ? "تصدير Markdown" : isFrChat ? "Exporter en Markdown" : "Export Markdown"}
+                                    data-testid={`button-export-md-${msg.id}`}
+                                  >
+                                    <Download size={15} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="chat-msg-action-btn"
+                                    onClick={() => {
+                                      const titleHint =
+                                        msg.text.split("\n").find((l) => l.trim().length > 4)?.replace(/^#+\s*/, "").slice(0, 60) ||
+                                        "YSearch Deep Research Report";
+                                      void openPrintableResearchReport(
+                                        msg.text,
+                                        turnSources,
+                                        titleHint,
+                                        isArChat ? "rtl" : "ltr",
+                                      ).catch(() => {});
+                                    }}
+                                    aria-label={isArChat ? "طباعة / حفظ كـ PDF" : isFrChat ? "Imprimer / Enregistrer PDF" : "Print / Save as PDF"}
+                                    title={isArChat ? "طباعة / حفظ كـ PDF" : isFrChat ? "Imprimer / Enregistrer PDF" : "Print / Save as PDF"}
+                                    data-testid={`button-export-pdf-${msg.id}`}
+                                  >
+                                    <Printer size={15} />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                className="chat-msg-action-btn"
+                                disabled={sending}
+                                onClick={(e) => openAsstMenu(e, msg)}
+                                aria-haspopup="menu"
+                                aria-label={ui.moreOpts}
+                                title={ui.moreOpts}
+                              >
+                                <MoreVertical size={15} />
+                              </button>
                             </div>
+                            {msg.searchModeUsed === "web" && (
+                              <div className="yf-deepen-row">
+                                <button
+                                  type="button"
+                                  className="yf-deepen-btn"
+                                  disabled={sending}
+                                  onClick={() => void handleDeepenFromMessage(msg.id)}
+                                  data-testid={`button-deepen-${msg.id}`}
+                                >
+                                  <Search size={13} aria-hidden="true" />
+                                  <span>
+                                    {isArChat
+                                      ? "بحث أعمق"
+                                      : isFrChat
+                                        ? "Approfondir"
+                                        : "Deepen"}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
+                            {msg.followUps && msg.followUps.length > 0 && (
+                              <div
+                                className="yf-followup-chips"
+                                role="group"
+                                aria-label={
+                                  isArChat
+                                    ? "أسئلة متابعة مقترحة"
+                                    : isFrChat
+                                      ? "Questions de suivi suggérées"
+                                      : "Suggested follow-up questions"
+                                }
+                                data-testid={`followup-chips-${msg.id}`}
+                              >
+                                {msg.followUps.slice(0, 3).map((q, qIdx) => (
+                                  <button
+                                    key={`${msg.id}_fu_${qIdx}`}
+                                    type="button"
+                                    className="yf-followup-chip"
+                                    disabled={sending}
+                                    onClick={() => void handleSendFollowUp(q)}
+                                    dir="auto"
+                                  >
+                                    <span className="yf-followup-chip-text">{q}</span>
+                                    <ChevronRight
+                                      size={14}
+                                      className="yf-followup-chip-icon rtl:rotate-180"
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </>
                         );
                       })()}

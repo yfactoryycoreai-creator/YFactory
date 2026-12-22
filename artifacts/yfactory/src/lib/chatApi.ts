@@ -144,6 +144,9 @@ export type StoredChatSource = {
   publisherLabel?: string;
   snippet?: string;
   faviconUrl?: string;
+  publishedDate?: string;
+  updatedDate?: string;
+  isOfficial?: boolean;
   citedInText?: boolean;
 };
 
@@ -172,6 +175,8 @@ export type StoredChatMessage = {
   sources?: StoredChatSource[];
   progressSteps?: StoredChatProgressStep[];
   activitySteps?: TurnActivityStep[];
+  followUps?: string[];
+  searchModeUsed?: "web" | "deep";
   thinkingDurationMs?: number;
   createdAt: number;
 };
@@ -799,7 +804,19 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
       msg.generatedFiles = stripUndefined(m.generatedFiles.slice(0, 6)) as StoredGeneratedFileRef[];
     }
     if (Array.isArray(m.sources)) {
-      msg.sources = stripUndefined(m.sources.slice(0, 24)) as StoredChatSource[];
+      msg.sources = stripUndefined(m.sources.slice(0, 50)) as StoredChatSource[];
+    }
+    if (Array.isArray(m.followUps)) {
+      const cleanedFollowUps = m.followUps
+        .map((q) => (typeof q === "string" ? q.replace(/\s+/g, " ").trim().slice(0, 220) : ""))
+        .filter((q) => q.length >= 4)
+        .slice(0, 3);
+      if (cleanedFollowUps.length > 0) {
+        msg.followUps = cleanedFollowUps;
+      }
+    }
+    if (m.searchModeUsed === "web" || m.searchModeUsed === "deep") {
+      msg.searchModeUsed = m.searchModeUsed;
     }
     if (Array.isArray(m.progressSteps)) {
       msg.progressSteps = stripUndefined(m.progressSteps.slice(0, 24)) as StoredChatProgressStep[];
@@ -830,12 +847,15 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
         if (typeof s.detail === "string" && s.detail.trim()) next.detail = s.detail.trim().slice(0, 4000);
         if (typeof s.timestamp === "number" && Number.isFinite(s.timestamp)) next.timestamp = Math.round(s.timestamp);
         if (Array.isArray(s.results) && s.results.length > 0) {
-          next.results = s.results.slice(0, 12).map((r) => stripUndefined({
+          next.results = s.results.slice(0, 50).map((r) => stripUndefined({
             title: typeof r?.title === "string" ? r.title.slice(0, 200) : "",
             url: typeof r?.url === "string" ? r.url.slice(0, 1024) : "",
             domain: typeof r?.domain === "string" ? r.domain.slice(0, 120) : "",
             snippet: typeof r?.snippet === "string" ? r.snippet.slice(0, 320) : undefined,
             faviconUrl: typeof r?.faviconUrl === "string" ? r.faviconUrl.slice(0, 320) : undefined,
+            publishedDate: typeof r?.publishedDate === "string" ? r.publishedDate.slice(0, 24) : undefined,
+            updatedDate: typeof r?.updatedDate === "string" ? r.updatedDate.slice(0, 24) : undefined,
+            isOfficial: r?.isOfficial === true ? true : undefined,
           }));
         }
         return stripUndefined(next) as TurnActivityStep;

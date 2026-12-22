@@ -94,7 +94,10 @@ test("buildDeterministicQueryPlan generates dedicated per-entity queries capped 
     "deep",
   );
   assert.equal(deep.tier, "deep");
-  assert.ok(deep.subQueries.length >= 4 && deep.subQueries.length <= 6);
+  assert.ok(
+    deep.subQueries.length >= 6 && deep.subQueries.length <= 8,
+    `Expected 6-8 v3 deep queries, got ${deep.subQueries.length}: ${JSON.stringify(deep.subQueries)}`,
+  );
   for (const entity of ["Cloudflare", "Vercel", "Render", "Supabase"]) {
     assert.ok(
       deep.subQueries.some((q) => q.toLowerCase().includes(entity.toLowerCase())),

@@ -10,6 +10,7 @@ export {
   nativeSearchGet,
   sanitizePublicSearchUrl,
   validatePublicSearchUrl,
+  WIKIPEDIA_USER_AGENT,
   type NativeSearchFetchOptions,
   type NativeSearchFetchResponse,
 } from "./nativeSearchFetch";
@@ -43,16 +44,24 @@ export {
 export {
   decodeDuckDuckGoUrl,
   detectMissingEntities,
+  DISCOVERY_WAVE_CONCURRENCY,
+  DISCOVERY_WAVE_SPACING_MS,
   discoverSources,
+  isOfficialSourceUrl,
   mapWithConcurrency,
+  mapWithStaggeredWaves,
   matchEntitiesInCandidate,
   normalizeCanonicalUrl,
+  normalizeShortIsoDate,
   parseBingRss,
   parseDuckDuckGoHtml,
   parseDuckDuckGoLite,
   parseGoogleNewsRss,
   rankAndDiversifyCandidates,
   scoreCandidateAuthority,
+  sleepWithAbort,
+  WIKIPEDIA_MAX_QUERIES_DEEP,
+  WIKIPEDIA_MIN_SPACING_MS,
   type ByokPostHandler,
   type DiscoveryByokKeys,
   type DiscoveryCandidate,
@@ -68,14 +77,48 @@ export {
   DEEP_READ_MAX_HTML_BYTES,
   DEEP_READ_TOTAL_EVIDENCE_BUDGET,
   deepReadPages,
+  extractDatesFromHtml,
   extractStructuredTextFromHtml,
+  JINA_FALLBACK_TIMEOUT_MS,
   normalizeBm25Text,
   rankPassagesWithBm25,
   selectDeepReadTargets,
+  stripJinaBoilerplate,
   tokenizeBm25,
   type DeepReadPageResult,
   type RankedPassage,
 } from "./deepReader";
+
+export {
+  auditEvidenceDossier,
+  type EvidenceAuditResult,
+  type EvidenceConflict,
+  type EvidenceGap,
+} from "./evidenceAudit";
+
+export {
+  buildResearchMemoryBackgroundContext,
+  loadConversationResearchMemory,
+  RESEARCH_DB_NAME,
+  RESEARCH_MAX_CONVERSATIONS,
+  resetResearchMemoryCache,
+  saveConversationResearchMemory,
+  type ConversationResearchRecord,
+  type ResearchMemoryPage,
+  type ResearchMemorySource,
+} from "./researchMemory";
+
+export {
+  extractFollowUpsAndCleanText,
+  stripFollowUpMarkerStreaming,
+} from "./followUps";
+
+export {
+  buildResearchReportMarkdown,
+  buildSafePrintableReportHtml,
+  downloadResearchReportMarkdown,
+  openPrintableResearchReport,
+} from "./reportExport";
 
 export {
   readWebPage,
@@ -84,14 +127,18 @@ export {
 } from "./pageReader";
 
 export {
+  DEEP_RESEARCH_BUDGET_MS,
   normalizeUrlForDedup,
   runMultiSourceSearch,
+  WEB_SEARCH_BUDGET_MS,
+  type PriorCachedPage,
   type RunMultiSourceSearchOptions,
   type YSearchMode,
   type YSearchResponse,
   type YSearchResult,
   type YSearchSourceDiagnostic,
   type YSearchSourceId,
+  type YSearchWaveStats,
 } from "./sources";
 
 export {

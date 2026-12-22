@@ -11,6 +11,9 @@ export type YSearchPageContent = {
   markdown: string;
   charCount: number;
   fetchedAt: number;
+  publishedDate?: string;
+  updatedDate?: string;
+  isOfficial?: boolean;
 };
 
 export type ReadWebPageOptions = {

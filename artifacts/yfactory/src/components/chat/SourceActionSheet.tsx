@@ -156,7 +156,19 @@ export default function SourceActionSheet({
               <SourceFavicon faviconUrl={active.faviconUrl} domain={active.domain} size={28} />
               <div className="yf-src-action-meta-text">
                 <strong dir="auto">{active.title}</strong>
-                <span dir="ltr">{active.domain}</span>
+                <span className="yf-src-list-meta-line">
+                  <span dir="ltr">{active.domain}</span>
+                  {active.isOfficial && (
+                    <span className="yf-src-official-badge">
+                      {tr("رسمي", "Officiel", "Official")}
+                    </span>
+                  )}
+                  {(active.updatedDate || active.publishedDate) && (
+                    <span className="yf-src-date-badge" dir="ltr">
+                      {active.updatedDate || active.publishedDate}
+                    </span>
+                  )}
+                </span>
               </div>
             </div>
             {active.snippet && (

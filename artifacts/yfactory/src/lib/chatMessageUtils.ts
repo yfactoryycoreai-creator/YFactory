@@ -1,5 +1,6 @@
 import type { StoredChatProgressStep, StoredChatSource } from './chatApi';
 import type { UnifiedToolCall } from './ai/toolProtocol';
+import { stripFollowUpMarkerStreaming } from './ysearch/followUps';
 
 export type ChatProgressStepStatus = StoredChatProgressStep['status'];
 export type ChatProgressStepKind = NonNullable<StoredChatProgressStep['kind']>;
@@ -121,6 +122,7 @@ export function stripStreamingActionBlocks(raw: string): string {
   if (partialTagIdx >= 0) {
     out = out.slice(0, partialTagIdx);
   }
+  out = stripFollowUpMarkerStreaming(out);
   return out.trim();
 }
 

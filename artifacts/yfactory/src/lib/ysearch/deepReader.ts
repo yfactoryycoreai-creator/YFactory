@@ -12,16 +12,18 @@ import {
   nativeSearchGet,
 } from "./nativeSearchFetch";
 import {
-  mapWithConcurrency,
+  isOfficialSourceUrl,
+  mapWithStaggeredWaves,
   matchEntitiesInCandidate,
   normalizeCanonicalUrl,
+  normalizeShortIsoDate,
   type DiscoveryCandidate,
 } from "./sourceDiscovery";
 
 export const DEEP_READ_MAX_HTML_BYTES = 350_000;
 export const DEEP_READ_CHUNK_SIZE = 700;
 export const DEEP_READ_CHUNK_OVERLAP = 100;
-export const DEEP_READ_TOTAL_EVIDENCE_BUDGET = 16_000;
+export const DEEP_READ_TOTAL_EVIDENCE_BUDGET = 26_000;
 
 export type RankedPassage = {
   text: string;
@@ -38,6 +40,9 @@ export type DeepReadPageResult = {
   rawCharCount: number;
   fetchedAt: number;
   transport: "capacitor-http" | "web-fetch" | "jina-fallback";
+  publishedDate?: string;
+  updatedDate?: string;
+  isOfficial?: boolean;
 };
 
 const PRICING_OR_LIMITS_QUERY_RE =
@@ -54,7 +59,7 @@ const SPA_OR_CHALLENGE_RE =
 
 const NEXT_DATA_RE = /__NEXT_DATA__/i;
 
-export const JINA_FALLBACK_TIMEOUT_MS = 9_000;
+export const JINA_FALLBACK_TIMEOUT_MS = 12_000;
 
 export function isPricingOrLimitsQuery(query: string): boolean {
   return PRICING_OR_LIMITS_QUERY_RE.test(query);
@@ -74,10 +79,16 @@ export function countNumericPricingEvidence(text: string): number {
 
 /**
  * Strips Jina Reader boilerplate headers (`Title:`, `URL Source:`, `Published Time:`, `Markdown Content:`).
+ * Captures `Published Time:` so deep-read metadata retains publication dates.
  */
-export function stripJinaBoilerplate(raw: string): { title?: string; content: string } {
+export function stripJinaBoilerplate(raw: string): {
+  title?: string;
+  publishedDate?: string;
+  content: string;
+} {
   if (!raw) return { content: "" };
   let title: string | undefined;
+  let publishedDate: string | undefined;
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   let idx = 0;
 
@@ -93,7 +104,13 @@ export function stripJinaBoilerplate(raw: string): { title?: string; content: st
       idx += 1;
       continue;
     }
-    if (/^(?:URL Source|Published Time|Warning|Target URL):\s*/i.test(line)) {
+    if (/^Published Time:\s*/i.test(line)) {
+      const parsed = line.replace(/^Published Time:\s*/i, "").trim();
+      publishedDate = normalizeShortIsoDate(parsed);
+      idx += 1;
+      continue;
+    }
+    if (/^(?:URL Source|Warning|Target URL):\s*/i.test(line)) {
       idx += 1;
       continue;
     }
@@ -110,7 +127,86 @@ export function stripJinaBoilerplate(raw: string): { title?: string; content: st
 
   return {
     ...(title ? { title } : {}),
+    ...(publishedDate ? { publishedDate } : {}),
     content: lines.slice(idx).join("\n").trim(),
+  };
+}
+
+/**
+ * Extracts `publishedDate` and `updatedDate` (YYYY-MM-DD) from raw HTML using
+ * OpenGraph/meta tags, JSON-LD `datePublished`/`dateModified`, `<time datetime>`,
+ * and visible header/update labels. Pure TS, bounded scan for mobile RAM safety.
+ */
+export function extractDatesFromHtml(
+  rawHtml: string,
+  visibleText = "",
+): { publishedDate?: string; updatedDate?: string } {
+  const sample = rawHtml.slice(0, 140_000);
+  let publishedDate: string | undefined;
+  let updatedDate: string | undefined;
+
+  const pickMeta = (attrPattern: string): string | undefined => {
+    const re1 = new RegExp(
+      `<meta[^>]+(?:property|name|itemprop)=["'](?:${attrPattern})["'][^>]+content=["']([^"']+)["'][^>]*>`,
+      "i",
+    );
+    const re2 = new RegExp(
+      `<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name|itemprop)=["'](?:${attrPattern})["'][^>]*>`,
+      "i",
+    );
+    const m = re1.exec(sample) || re2.exec(sample);
+    return m?.[1] ? normalizeShortIsoDate(m[1]) : undefined;
+  };
+
+  publishedDate = pickMeta(
+    "article:published_time|og:published_time|pubdate|publishdate|date|DC\\.date\\.issued|datePublished",
+  );
+  updatedDate = pickMeta(
+    "article:modified_time|og:updated_time|last-modified|revised|DC\\.date\\.modified|dateModified",
+  );
+
+  // JSON-LD datePublished / dateModified
+  if (!publishedDate) {
+    const ldPub = /"datePublished"\s*:\s*"([^"]+)"/i.exec(sample);
+    if (ldPub?.[1]) publishedDate = normalizeShortIsoDate(ldPub[1]);
+  }
+  if (!updatedDate) {
+    const ldMod = /"dateModified"\s*:\s*"([^"]+)"/i.exec(sample);
+    if (ldMod?.[1]) updatedDate = normalizeShortIsoDate(ldMod[1]);
+  }
+
+  // <time datetime="...">
+  if (!publishedDate && !updatedDate) {
+    const timeMatch = /<time\b[^>]*datetime=["']([^"']+)["'][^>]*>/i.exec(sample);
+    if (timeMatch?.[1]) {
+      publishedDate = normalizeShortIsoDate(timeMatch[1]);
+    }
+  }
+
+  // Visible header/lead text patterns ("Last updated: March 2026", "Updated 2026-04-02")
+  const textSample = (visibleText || "").slice(0, 2_000);
+  if (!updatedDate && textSample) {
+    const updMatch =
+      /(?:last\s+updated|updated(?:\s+on)?|mis\s+[aà]\s+jour(?:\s+le)?|آخر\s+تحديث)[:\s]+([A-Za-z0-9,.\-/ ]{6,28})/i.exec(
+        textSample,
+      );
+    if (updMatch?.[1]) {
+      updatedDate = normalizeShortIsoDate(updMatch[1].trim());
+    }
+  }
+  if (!publishedDate && textSample) {
+    const pubMatch =
+      /(?:published(?:\s+on)?|posted(?:\s+on)?|publi[eé](?:\s+le)?|نُشر(?:\s+في)?)[:\s]+([A-Za-z0-9,.\-/ ]{6,28})/i.exec(
+        textSample,
+      );
+    if (pubMatch?.[1]) {
+      publishedDate = normalizeShortIsoDate(pubMatch[1].trim());
+    }
+  }
+
+  return {
+    ...(publishedDate ? { publishedDate } : {}),
+    ...(updatedDate ? { updatedDate } : {}),
   };
 }
 
@@ -552,7 +648,7 @@ function candidateHasStructuredPricingSignal(c: DiscoveryCandidate): boolean {
 export function selectDeepReadTargets(
   candidates: ReadonlyArray<DiscoveryCandidate>,
   entities: ReadonlyArray<string>,
-  maxPages = 8,
+  maxPages = 12,
 ): DiscoveryCandidate[] {
   // Pre-read entity relevance filter: kill off-topic noise when entities are known
   const hasEntities = entities.length > 0;
@@ -662,8 +758,10 @@ function isJinaExtractionBetter(
 }
 
 /**
- * Deep-reads target pages in parallel (concurrency = 4), rescues sparse/SPA/price-missing
- * HTML pages automatically via `https://r.jina.ai/<url>`, and extracts top BM25 passages.
+ * Deep-reads target pages in calm staggered batches (concurrency = 3, spacing = 350ms)
+ * to protect mobile RAM and avoid IP rate-limits. Rescues sparse/SPA/price-missing HTML
+ * automatically via `https://r.jina.ai/<url>`, extracts publication/update dates, runs
+ * local BM25 passage extraction, and discards raw HTML strings immediately.
  */
 export async function deepReadPages(
   targets: ReadonlyArray<DiscoveryCandidate>,
@@ -674,6 +772,7 @@ export async function deepReadPages(
     totalBudgetChars?: number;
     timeoutMs?: number;
     concurrency?: number;
+    waveSpacingMs?: number;
     signal?: AbortSignal;
   } = {},
 ): Promise<DeepReadPageResult[]> {
@@ -697,9 +796,10 @@ export async function deepReadPages(
     "2026",
   ];
 
-  const settled = await mapWithConcurrency(
+  const settled = await mapWithStaggeredWaves(
     targets,
-    options.concurrency ?? 4,
+    options.concurrency ?? 3,
+    options.waveSpacingMs ?? 350,
     async (target) => {
       const res = await nativeSearchGet(target.url, {
         timeoutMs,
@@ -713,11 +813,14 @@ export async function deepReadPages(
       let resolvedTitle = target.title || target.domain;
       let resolvedText = "";
       let rawHtml = "";
+      let publishedDate = target.publishedDate || normalizeShortIsoDate(target.publishedAt);
+      let updatedDate = target.updatedDate;
 
       if (res.ok && res.text.trim()) {
         if (res.transport === "jina-fallback") {
           const cleaned = stripJinaBoilerplate(res.text);
           resolvedTitle = cleaned.title || resolvedTitle;
+          if (!publishedDate && cleaned.publishedDate) publishedDate = cleaned.publishedDate;
           resolvedText = cleaned.content.slice(0, DEEP_READ_MAX_HTML_BYTES);
         } else if (
           contentType.includes("text/plain") ||
@@ -727,9 +830,12 @@ export async function deepReadPages(
           resolvedText = res.text.slice(0, DEEP_READ_MAX_HTML_BYTES);
         } else {
           rawHtml = res.text;
-          const extracted = extractStructuredTextFromHtml(res.text, resolvedTitle);
+          const extracted = extractStructuredTextFromHtml(rawHtml, resolvedTitle);
           resolvedTitle = extracted.title || resolvedTitle;
           resolvedText = extracted.text;
+          const htmlDates = extractDatesFromHtml(rawHtml, resolvedText);
+          if (!publishedDate && htmlDates.publishedDate) publishedDate = htmlDates.publishedDate;
+          if (!updatedDate && htmlDates.updatedDate) updatedDate = htmlDates.updatedDate;
         }
       }
 
@@ -738,6 +844,9 @@ export async function deepReadPages(
         finalTransport !== "jina-fallback" &&
         !options.signal?.aborted &&
         (!res.ok || shouldTriggerJinaSpaFallback(rawHtml, resolvedText, query));
+
+      // Release raw HTML reference before Jina call if rescue isn't inspecting it anymore
+      rawHtml = "";
 
       if (needsJinaRescue) {
         try {
@@ -751,6 +860,9 @@ export async function deepReadPages(
           });
           if (jinaRes.ok && jinaRes.text.trim()) {
             const jinaCleaned = stripJinaBoilerplate(jinaRes.text);
+            if (!publishedDate && jinaCleaned.publishedDate) {
+              publishedDate = jinaCleaned.publishedDate;
+            }
             if (isJinaExtractionBetter(jinaCleaned.content, resolvedText, query)) {
               resolvedText = jinaCleaned.content.slice(0, DEEP_READ_MAX_HTML_BYTES);
               if (jinaCleaned.title && (!resolvedTitle || resolvedTitle === target.domain)) {
@@ -768,25 +880,45 @@ export async function deepReadPages(
         throw new Error(`HTTP ${res.status} extracted content too short`);
       }
 
+      // One last pass for visible update dates if Jina rescued the text
+      if (!updatedDate && !publishedDate) {
+        const textDates = extractDatesFromHtml("", resolvedText);
+        if (textDates.publishedDate) publishedDate = textDates.publishedDate;
+        if (textDates.updatedDate) updatedDate = textDates.updatedDate;
+      }
+
+      const rawCharCount = resolvedText.length;
       const passages = rankPassagesWithBm25(resolvedText, query, {
         maxPassages,
         maxCharsPerPage: perPageMaxChars,
         extraTerms,
       });
 
+      // Mobile RAM safety: discard full extracted text immediately after BM25 passage extraction
+      resolvedText = "";
+
       const evidenceText = passages.map((p) => p.text).join("\n\n[...]\n\n");
+      const domain = extractSearchDomain(target.url) || target.domain;
+      const isOfficial =
+        typeof target.isOfficial === "boolean"
+          ? target.isOfficial
+          : isOfficialSourceUrl(target.url, domain, options.entities ?? []);
 
       return {
         url: target.url,
-        domain: extractSearchDomain(target.url) || target.domain,
-        title: resolvedTitle || target.title || target.domain,
+        domain,
+        title: resolvedTitle || target.title || domain,
         passages,
         evidenceText,
-        rawCharCount: resolvedText.length,
+        rawCharCount,
         fetchedAt: Date.now(),
         transport: finalTransport,
+        ...(publishedDate ? { publishedDate } : {}),
+        ...(updatedDate ? { updatedDate } : {}),
+        isOfficial,
       } satisfies DeepReadPageResult;
     },
+    options.signal,
   );
 
   // Enforce total evidence budget cleanly

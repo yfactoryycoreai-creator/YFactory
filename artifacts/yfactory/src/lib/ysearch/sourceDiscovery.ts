@@ -19,8 +19,14 @@ import {
   NATIVE_SEARCH_TIMEOUT_MS,
   nativeSearchGet,
   sanitizePublicSearchUrl,
+  WIKIPEDIA_USER_AGENT,
 } from "./nativeSearchFetch";
 import type { QueryIntent } from "./queryPlanner";
+
+export const DISCOVERY_WAVE_CONCURRENCY = 3;
+export const DISCOVERY_WAVE_SPACING_MS = 350;
+export const WIKIPEDIA_MIN_SPACING_MS = 500;
+export const WIKIPEDIA_MAX_QUERIES_DEEP = 2;
 
 export type DiscoverySourceId =
   | "duckduckgo"
@@ -43,6 +49,9 @@ export type DiscoveryCandidate = {
   snippet: string;
   source: DiscoverySourceId;
   publishedAt?: string;
+  publishedDate?: string;
+  updatedDate?: string;
+  isOfficial?: boolean;
   score?: number;
   matchedEntities?: string[];
 };
@@ -53,6 +62,7 @@ export type DiscoveryDiagnostic = {
   count: number;
   latencyMs: number;
   error?: string;
+  silent?: boolean;
 };
 
 export type DiscoveryByokKeys = {
@@ -81,6 +91,10 @@ export type DiscoveryOptions = {
   byokKeys?: DiscoveryByokKeys;
   byokPost?: ByokPostHandler;
   concurrency?: number;
+  waveSpacingMs?: number;
+  maxPerDomain?: number;
+  skipWikipedia?: boolean;
+  wikipediaQueryBudget?: number;
   signal?: AbortSignal;
 };
 
@@ -373,6 +387,71 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
+export async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  if (signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Executes tasks in calm staggered waves (`concurrency` per wave, `waveSpacingMs` gap
+ * between wave starts) to prevent IP rate-limits on free search engines while halting
+ * immediately when `signal` aborts.
+ */
+export async function mapWithStaggeredWaves<T, R>(
+  items: ReadonlyArray<T>,
+  concurrency: number,
+  waveSpacingMs: number,
+  worker: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<PromiseSettledResult<R>[]> {
+  if (items.length === 0) return [];
+  const safeLimit = Math.max(1, Math.min(8, Math.floor(concurrency) || DISCOVERY_WAVE_CONCURRENCY));
+  const safeSpacing = Math.max(0, Math.floor(waveSpacingMs) || 0);
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+
+  for (let start = 0; start < items.length; start += safeLimit) {
+    if (signal?.aborted) break;
+    if (start > 0 && safeSpacing > 0) {
+      await sleepWithAbort(safeSpacing, signal);
+      if (signal?.aborted) break;
+    }
+    const end = Math.min(items.length, start + safeLimit);
+    const wavePromises: Promise<void>[] = [];
+    for (let idx = start; idx < end; idx += 1) {
+      wavePromises.push(
+        (async () => {
+          try {
+            const value = await worker(items[idx]!, idx);
+            results[idx] = { status: "fulfilled", value };
+          } catch (reason) {
+            results[idx] = { status: "rejected", reason };
+          }
+        })(),
+      );
+    }
+    await Promise.all(wavePromises);
+  }
+
+  // Fill any unstarted slots cleanly if aborted mid-run
+  for (let i = 0; i < results.length; i += 1) {
+    if (!results[i]) {
+      results[i] = { status: "rejected", reason: new Error("Aborted") };
+    }
+  }
+  return results;
+}
+
 /* ==================== FREE ZERO-KEY SEARCH ENGINES ==================== */
 
 async function searchDuckDuckGoWithFallback(
@@ -438,6 +517,30 @@ function extractXmlTagText(block: string, tagName: string): string {
   return decodeBasicEntities(unwrapCdata(match[1])).trim();
 }
 
+export function normalizeShortIsoDate(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return undefined;
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    if (year >= 2000 && year <= 2035) {
+      return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    }
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isFinite(parsed)) {
+    const d = new Date(parsed);
+    const year = d.getUTCFullYear();
+    if (year >= 2000 && year <= 2035) {
+      const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const day = String(d.getUTCDate()).padStart(2, "0");
+      return `${year}-${m}-${day}`;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Parses Bing Search RSS (`https://www.bing.com/search?format=rss&q=...`) XML items.
  * Zero-JS, zero-CAPTCHA, portable across Android WebView, browsers, and Node tests.
@@ -456,6 +559,7 @@ export function parseBingRss(xml: string, maxResults: number): DiscoveryCandidat
     const rawDesc = extractXmlTagText(body, "description");
     const snippet = cleanSnippet(stripInlineTags(rawDesc));
     const pubDate = extractXmlTagText(body, "pubDate") || undefined;
+    const publishedDate = normalizeShortIsoDate(pubDate);
     out.push({
       title,
       url: safeUrl,
@@ -463,6 +567,7 @@ export function parseBingRss(xml: string, maxResults: number): DiscoveryCandidat
       snippet,
       source: "bing_rss",
       ...(pubDate ? { publishedAt: pubDate } : {}),
+      ...(publishedDate ? { publishedDate } : {}),
       score: 1.05 - out.length * 0.03,
     });
   }
@@ -495,6 +600,7 @@ export function parseGoogleNewsRss(xml: string, maxResults: number): DiscoveryCa
         : rawSnippet || sourceLabel,
     );
     const pubDate = extractXmlTagText(body, "pubDate") || undefined;
+    const publishedDate = normalizeShortIsoDate(pubDate);
     out.push({
       title,
       url: safeUrl,
@@ -502,6 +608,7 @@ export function parseGoogleNewsRss(xml: string, maxResults: number): DiscoveryCa
       snippet,
       source: "google_news_rss",
       ...(pubDate ? { publishedAt: pubDate } : {}),
+      ...(publishedDate ? { publishedDate } : {}),
       score: 0.96 - out.length * 0.03,
     });
   }
@@ -545,6 +652,45 @@ async function searchGoogleNewsRss(
   return parseGoogleNewsRss(res.text, maxResults);
 }
 
+// Serialized Wikipedia rate limiter: max 1 concurrent call, min 500ms spacing between calls.
+let wikipediaQueueTail: Promise<unknown> = Promise.resolve();
+let wikipediaLastCallEndAt = 0;
+
+function runSerializedWikipedia<T>(
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+  minSpacingMs = WIKIPEDIA_MIN_SPACING_MS,
+): Promise<T> {
+  const task = wikipediaQueueTail
+    .catch(() => undefined)
+    .then(async () => {
+      if (signal?.aborted) throw new Error("Aborted");
+      const elapsed = Date.now() - wikipediaLastCallEndAt;
+      const waitMs = Math.max(0, minSpacingMs - elapsed);
+      if (waitMs > 0) {
+        await sleepWithAbort(waitMs, signal);
+        if (signal?.aborted) throw new Error("Aborted");
+      }
+      try {
+        return await fn();
+      } finally {
+        wikipediaLastCallEndAt = Date.now();
+      }
+    });
+  wikipediaQueueTail = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
+}
+
+class WikipediaRateLimitError extends Error {
+  constructor() {
+    super("Wikipedia HTTP 429");
+    this.name = "WikipediaRateLimitError";
+  }
+}
+
 async function searchWikipedia(
   query: string,
   maxResults: number,
@@ -557,11 +703,34 @@ async function searchWikipedia(
     query,
   )}&limit=${limit}&namespace=0&format=json&origin=*`;
 
-  const res = await nativeSearchGet(openSearchUrl, {
-    headers: { Accept: "application/json" },
-    timeoutMs: NATIVE_SEARCH_TIMEOUT_MS,
-    signal,
-  });
+  const wikiHeaders: Record<string, string> = {
+    Accept: "application/json",
+    "User-Agent": WIKIPEDIA_USER_AGENT,
+    "Api-User-Agent": WIKIPEDIA_USER_AGENT,
+  };
+
+  let res;
+  try {
+    res = await runSerializedWikipedia(
+      () =>
+        nativeSearchGet(openSearchUrl, {
+          headers: wikiHeaders,
+          timeoutMs: NATIVE_SEARCH_TIMEOUT_MS,
+          signal,
+          allowJinaFallback: false,
+        }),
+      signal,
+    );
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    console.debug("[YSearch] Wikipedia lookup degraded silently:", err instanceof Error ? err.message : err);
+    return [];
+  }
+
+  if (res.status === 429) {
+    console.debug("[YSearch] Wikipedia HTTP 429 — degrading silently without surfacing error.");
+    throw new WikipediaRateLimitError();
+  }
   if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
 
   const data = JSON.parse(res.text) as [string, string[], string[], string[]];
@@ -590,19 +759,31 @@ async function searchWikipedia(
       const summaryUrl = `${baseHost}/api/rest_v1/page/summary/${encodeURIComponent(
         topTitle.replace(/ /g, "_"),
       )}`;
-      const sumRes = await nativeSearchGet(summaryUrl, {
-        headers: { Accept: "application/json" },
-        timeoutMs: 5_000,
+      const sumRes = await runSerializedWikipedia(
+        () =>
+          nativeSearchGet(summaryUrl, {
+            headers: wikiHeaders,
+            timeoutMs: 6_000,
+            signal,
+            allowJinaFallback: false,
+          }),
         signal,
-      });
+      );
       if (sumRes.ok) {
-        const sumJson = JSON.parse(sumRes.text) as { extract?: string };
+        const sumJson = JSON.parse(sumRes.text) as { extract?: string; timestamp?: string };
         if (typeof sumJson.extract === "string" && sumJson.extract.trim()) {
           results[0].snippet = cleanSnippet(sumJson.extract, 420);
         }
+        const shortDate = normalizeShortIsoDate(sumJson.timestamp);
+        if (shortDate) {
+          results[0].updatedDate = shortDate;
+          results[0].publishedAt = sumJson.timestamp;
+        }
+      } else if (sumRes.status === 429) {
+        console.debug("[YSearch] Wikipedia summary HTTP 429 — keeping OpenSearch snippet silently.");
       }
     } catch {
-      // OpenSearch item already valid
+      // OpenSearch item already valid; degrade silently
     }
   }
 
@@ -1109,7 +1290,45 @@ export function scoreCandidateAuthority(
 }
 
 /**
+ * Determines whether a source URL represents primary/official vendor documentation,
+ * government/academic authority, or direct vendor pricing/spec pages.
+ */
+export function isOfficialSourceUrl(
+  rawUrl: string,
+  domain?: string,
+  entities: ReadonlyArray<string> = [],
+): boolean {
+  const host = (domain || extractSearchDomain(rawUrl)).toLowerCase();
+  if (!host) return false;
+  if (host.endsWith(".gov") || host.endsWith(".edu")) return true;
+  if (DIRECT_VENDOR_PRICING_DOMAIN_RE.test(host)) return true;
+
+  let path = "";
+  try {
+    path = new URL(rawUrl).pathname.toLowerCase();
+  } catch {
+    path = rawUrl.toLowerCase();
+  }
+
+  const hostCompact = host.replace(/[^a-z0-9]/g, "");
+  for (const ent of entities) {
+    const slug = ent.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (slug.length >= 3 && hostCompact.includes(slug)) {
+      if (OFFICIAL_SUBDOMAIN_RE.test(host) || OFFICIAL_PATH_RE.test(path)) return true;
+      // Direct root vendor domain (e.g. supabase.com, vercel.com, render.com)
+      const labels = host.split(".").filter(Boolean);
+      const primaryLabel = labels.length >= 2 ? labels[labels.length - 2] ?? "" : labels[0] ?? "";
+      if (primaryLabel.replace(/[^a-z0-9]/g, "") === slug) return true;
+    }
+  }
+
+  if (OFFICIAL_SUBDOMAIN_RE.test(host) && OFFICIAL_PATH_RE.test(path)) return true;
+  return false;
+}
+
+/**
  * Deduplicates canonically, ranks by authority, enforces domain diversity (max 2 per hostname),
+ * filters zero-relevance off-topic items when sufficient entity-matched hits exist,
  * and ensures every extracted entity receives fair representation when multiple entities exist.
  */
 export function rankAndDiversifyCandidates(
@@ -1119,6 +1338,7 @@ export function rankAndDiversifyCandidates(
     intent?: Partial<QueryIntent>;
     maxResults: number;
     maxPerDomain?: number;
+    dropZeroRelevanceWhenEntitiesPresent?: boolean;
   },
 ): DiscoveryCandidate[] {
   const entities = options.entities ?? [];
@@ -1145,6 +1365,12 @@ export function rankAndDiversifyCandidates(
       entities,
       options.intent,
     );
+    const publishedDate = item.publishedDate || normalizeShortIsoDate(item.publishedAt);
+    const updatedDate = item.updatedDate;
+    const isOfficial =
+      typeof item.isOfficial === "boolean"
+        ? item.isOfficial
+        : isOfficialSourceUrl(safeUrl, domain, entities);
 
     const existing = byKey.get(key);
     if (!existing) {
@@ -1152,6 +1378,9 @@ export function rankAndDiversifyCandidates(
         ...item,
         url: safeUrl,
         domain,
+        ...(publishedDate ? { publishedDate } : {}),
+        ...(updatedDate ? { updatedDate } : {}),
+        isOfficial,
         score: computedScore,
         matchedEntities,
         hitCount: 1,
@@ -1167,19 +1396,34 @@ export function rankAndDiversifyCandidates(
       new Set([...(existing.matchedEntities ?? []), ...matchedEntities]),
     );
     const baseBest = Math.max(existing.score ?? 0, computedScore);
+    const bestPublishedDate = publishedDate || existing.publishedDate;
+    const bestUpdatedDate = updatedDate || existing.updatedDate;
     byKey.set(key, {
       ...(computedScore > (existing.score ?? 0) ? item : existing),
       url: safeUrl,
       domain,
       title: bestTitle,
       snippet: bestSnippet,
+      ...(bestPublishedDate ? { publishedDate: bestPublishedDate } : {}),
+      ...(bestUpdatedDate ? { updatedDate: bestUpdatedDate } : {}),
+      isOfficial: Boolean(existing.isOfficial || isOfficial),
       matchedEntities: mergedEntities,
       hitCount: existing.hitCount + 1,
       score: baseBest + 0.08, // corroboration bonus
     });
   }
 
-  const sorted = Array.from(byKey.values()).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  let pool = Array.from(byKey.values()).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+
+  // Filter out clearly low-quality or zero-relevance off-topic domains when we have entity matches
+  if (entities.length > 0 && options.dropZeroRelevanceWhenEntitiesPresent) {
+    const relevant = pool.filter(
+      (c) => (c.matchedEntities ?? []).length > 0 && !LOW_QUALITY_DOMAIN_RE.test(c.url.toLowerCase()),
+    );
+    if (relevant.length >= Math.min(8, maxResults)) {
+      pool = relevant;
+    }
+  }
 
   const selected: DiscoveryCandidate[] = [];
   const selectedKeys = new Set<string>();
@@ -1197,7 +1441,10 @@ export function rankAndDiversifyCandidates(
       domain: host,
       snippet: cand.snippet,
       source: cand.source,
-      publishedAt: cand.publishedAt,
+      ...(cand.publishedAt ? { publishedAt: cand.publishedAt } : {}),
+      ...(cand.publishedDate ? { publishedDate: cand.publishedDate } : {}),
+      ...(cand.updatedDate ? { updatedDate: cand.updatedDate } : {}),
+      isOfficial: Boolean(cand.isOfficial),
       score: cand.score,
       matchedEntities: cand.matchedEntities,
     });
@@ -1206,12 +1453,13 @@ export function rankAndDiversifyCandidates(
     return true;
   };
 
-  // 2. Entity-balanced reservation: ensure every entity gets up to 2 top slots first
+  // 2. Entity-balanced reservation: ensure every entity gets up to 3 top slots first
   if (entities.length >= 2) {
-    for (let slot = 0; slot < 2; slot += 1) {
+    const slotsPerEntity = maxResults >= 24 ? 3 : 2;
+    for (let slot = 0; slot < slotsPerEntity; slot += 1) {
       for (const entity of entities) {
         if (selected.length >= maxResults) break;
-        const match = sorted.find(
+        const match = pool.find(
           (c) =>
             !selectedKeys.has(normalizeCanonicalUrl(c.url)) &&
             (c.matchedEntities ?? []).includes(entity) &&
@@ -1223,7 +1471,7 @@ export function rankAndDiversifyCandidates(
   }
 
   // 3. Fill remaining slots by authority score respecting domain diversity
-  for (const cand of sorted) {
+  for (const cand of pool) {
     if (selected.length >= maxResults) break;
     tryPick(cand);
   }
@@ -1257,7 +1505,7 @@ export function detectMissingEntities(
   return missing;
 }
 
-/* ==================== PARALLEL MULTI-ENGINE ORCHESTRATOR ==================== */
+/* ==================== STAGGERED MULTI-ENGINE ORCHESTRATOR ==================== */
 
 type SearchTask = {
   source: DiscoverySourceId;
@@ -1270,10 +1518,11 @@ export async function discoverSources(
 ): Promise<{
   results: DiscoveryCandidate[];
   diagnostics: DiscoveryDiagnostic[];
+  wikipediaQueriesUsed: number;
 }> {
   const queries = options.queries.map((q) => q.trim()).filter(Boolean);
   if (queries.length === 0) {
-    return { results: [], diagnostics: [] };
+    return { results: [], diagnostics: [], wikipediaQueriesUsed: 0 };
   }
 
   const entities = options.entities ?? [];
@@ -1282,12 +1531,13 @@ export async function discoverSources(
   );
   // Always keep hackernews active in Deep mode as zero-key developer reality-check signal
   const allowHn = freeSet.has("hackernews") || options.mode === "deep";
-  const perQueryLimit = options.mode === "deep" ? 8 : Math.max(4, Math.min(8, options.maxResults));
+  const perQueryLimit = options.mode === "deep" ? 10 : Math.max(4, Math.min(8, options.maxResults));
   const primaryQuery = queries[0]!;
   const byok = options.byokKeys ?? {};
   const tasks: SearchTask[] = [];
+  let wikipediaQueriesUsed = 0;
 
-  // 1. Prioritize BYOK Pro APIs when configured
+  // 1. Optional legacy BYOK hooks (NOT passed by Deep Research v3 — strictly zero-key!)
   for (const q of queries.slice(0, options.mode === "deep" ? 3 : 1)) {
     if (byok.tavily && options.byokPost) {
       const k = byok.tavily;
@@ -1362,7 +1612,9 @@ export async function discoverSources(
         ? entities.length >= 2
           ? [
               `${entities.slice(0, 2).join(" ")} 2025 2026`,
-              primaryQuery,
+              entities.length >= 4
+                ? `${entities.slice(2, 4).join(" ")} 2025 2026`
+                : primaryQuery,
             ]
           : [primaryQuery]
         : [primaryQuery];
@@ -1370,16 +1622,26 @@ export async function discoverSources(
       tasks.push({
         source: "google_news_rss",
         query: nq,
-        run: () => searchGoogleNewsRss(nq, options.mode === "deep" ? 6 : 4, options.signal),
+        run: () => searchGoogleNewsRss(nq, options.mode === "deep" ? 8 : 4, options.signal),
       });
     }
   }
 
-  // 3. Companion zero-key authority APIs (parallel, CORS-friendly everywhere!)
-  if (freeSet.has("wikipedia")) {
+  // 3. Companion zero-key authority APIs
+  // Wikipedia: strictly rate-limited (max 1 concurrent, >=500ms spacing, <=2 queries per Deep run)
+  const wikiBudget =
+    options.skipWikipedia
+      ? 0
+      : typeof options.wikipediaQueryBudget === "number"
+        ? Math.max(0, options.wikipediaQueryBudget)
+        : options.mode === "deep"
+          ? WIKIPEDIA_MAX_QUERIES_DEEP
+          : 1;
+
+  if (freeSet.has("wikipedia") && wikiBudget > 0) {
     if (options.mode === "deep" && entities.length > 0) {
-      // Wikipedia OpenSearch matches article titles by prefix — search exact entity names
-      for (const ent of entities.slice(0, 2)) {
+      for (const ent of entities.slice(0, Math.min(WIKIPEDIA_MAX_QUERIES_DEEP, wikiBudget))) {
+        wikipediaQueriesUsed += 1;
         tasks.push({
           source: "wikipedia",
           query: ent,
@@ -1387,10 +1649,11 @@ export async function discoverSources(
         });
       }
     } else {
+      wikipediaQueriesUsed += 1;
       tasks.push({
         source: "wikipedia",
         query: primaryQuery,
-        run: () => searchWikipedia(primaryQuery, options.mode === "deep" ? 4 : 3, options.signal),
+        run: () => searchWikipedia(primaryQuery, options.mode === "deep" ? 3 : 3, options.signal),
       });
     }
   }
@@ -1409,13 +1672,13 @@ export async function discoverSources(
     tasks.push({
       source: "hackernews",
       query: hnQuery,
-      run: () => searchHackerNews(hnQuery, options.mode === "deep" ? 5 : 3, options.signal),
+      run: () => searchHackerNews(hnQuery, options.mode === "deep" ? 6 : 3, options.signal),
     });
     if (options.mode === "deep" && entities.length >= 3) {
       tasks.push({
         source: "hackernews",
-        query: `${entities[2]} limits pricing`,
-        run: () => searchHackerNews(`${entities[2]} limits pricing`, 3, options.signal),
+        query: `${entities[2]} ${entities[3] ?? ""} limits pricing`.trim(),
+        run: () => searchHackerNews(`${entities[2]} ${entities[3] ?? ""} limits pricing`.trim(), 5, options.signal),
       });
     }
   }
@@ -1430,11 +1693,14 @@ export async function discoverSources(
 
   // Fallback: ensure at least one free engine runs even if user toggled off DDG
   if (tasks.length === 0) {
-    tasks.push({
-      source: "wikipedia",
-      query: primaryQuery,
-      run: () => searchWikipedia(primaryQuery, 4, options.signal),
-    });
+    if (!options.skipWikipedia) {
+      wikipediaQueriesUsed += 1;
+      tasks.push({
+        source: "wikipedia",
+        query: primaryQuery,
+        run: () => searchWikipedia(primaryQuery, 4, options.signal),
+      });
+    }
     tasks.push({
       source: "hackernews",
       query: primaryQuery,
@@ -1442,33 +1708,53 @@ export async function discoverSources(
     });
   }
 
-  const concurrency = options.concurrency ?? 4;
-  const settled = await mapWithConcurrency(tasks, concurrency, async (task) => {
-    const t0 = Date.now();
-    try {
-      const items = await task.run();
-      return {
-        diag: {
-          source: task.source,
-          ok: true,
-          count: items.length,
-          latencyMs: Date.now() - t0,
-        } satisfies DiscoveryDiagnostic,
-        items,
-      };
-    } catch (err) {
-      return {
-        diag: {
-          source: task.source,
-          ok: false,
-          count: 0,
-          latencyMs: Date.now() - t0,
-          error: err instanceof Error ? err.message : "Source request failed",
-        } satisfies DiscoveryDiagnostic,
-        items: [] as DiscoveryCandidate[],
-      };
-    }
-  });
+  const concurrency = options.concurrency ?? DISCOVERY_WAVE_CONCURRENCY;
+  const waveSpacingMs = options.waveSpacingMs ?? DISCOVERY_WAVE_SPACING_MS;
+  const settled = await mapWithStaggeredWaves(
+    tasks,
+    concurrency,
+    waveSpacingMs,
+    async (task) => {
+      const t0 = Date.now();
+      try {
+        const items = await task.run();
+        return {
+          diag: {
+            source: task.source,
+            ok: true,
+            count: items.length,
+            latencyMs: Date.now() - t0,
+          } satisfies DiscoveryDiagnostic,
+          items,
+        };
+      } catch (err) {
+        if (err instanceof WikipediaRateLimitError) {
+          // Silent degradation: never expose scary Wikipedia 429 banner to users.
+          return {
+            diag: {
+              source: task.source,
+              ok: false,
+              count: 0,
+              latencyMs: Date.now() - t0,
+              silent: true,
+            } satisfies DiscoveryDiagnostic,
+            items: [] as DiscoveryCandidate[],
+          };
+        }
+        return {
+          diag: {
+            source: task.source,
+            ok: false,
+            count: 0,
+            latencyMs: Date.now() - t0,
+            error: err instanceof Error ? err.message : "Source request failed",
+          } satisfies DiscoveryDiagnostic,
+          items: [] as DiscoveryCandidate[],
+        };
+      }
+    },
+    options.signal,
+  );
 
   const diagnostics: DiscoveryDiagnostic[] = [];
   const allItems: DiscoveryCandidate[] = [];
@@ -1483,8 +1769,9 @@ export async function discoverSources(
     entities,
     intent: options.intent,
     maxResults: options.maxResults,
-    maxPerDomain: 2,
+    maxPerDomain: options.maxPerDomain ?? (options.mode === "deep" ? 3 : 2),
+    dropZeroRelevanceWhenEntitiesPresent: options.mode === "deep",
   });
 
-  return { results, diagnostics };
+  return { results, diagnostics, wikipediaQueriesUsed };
 }

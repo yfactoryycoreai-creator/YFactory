@@ -383,34 +383,41 @@ export function buildDeterministicQueryPlan(
     };
   }
 
-  // Deep mode: 4 to 6 targeted sub-queries
+  // Deep Research v3: 6 to 8 targeted multi-angle sub-queries
   const candidates: string[] = [];
   const focusKeywords = buildEntityFocusKeywords(intent);
 
   if (entities.length >= 2) {
-    // 1. Dedicated English sub-query for EVERY detected entity (never drop any, up to 5 + 1 cross-entity)
-    const perEntityCap = entities.length >= 6 ? 6 : 5;
+    // 1. Dedicated English official pricing/docs/specs query for EVERY detected entity
+    const perEntityCap = Math.min(entities.length, 5);
     for (const entity of entities.slice(0, perEntityCap)) {
       candidates.push(`${entity} ${focusKeywords}`);
     }
-    // 2. Cross-entity 2026 comparison / changelog / traps query
+    // 2. 2025-2026 changelog / acquisition / deprecation query
     const pairLabel = entities.slice(0, 4).join(" vs ");
-    if (intent.traps) {
-      candidates.push(`${pairLabel} hidden limits gotchas changelog 2026`);
+    candidates.push(`${pairLabel} changelog updates deprecation acquisition 2025 2026`);
+    // 3. Real developer complaints / hidden limits / traps query
+    candidates.push(
+      intent.traps
+        ? `${entities.slice(0, 3).join(" ")} hidden limits gotchas developer complaints reddit hn 2026`
+        : `${entities.slice(0, 3).join(" ")} rate limits issues developer complaints 2025 2026`,
+    );
+    // 4. Preserve 1 query in user's original language when non-English (ar/fr)
+    if (language === "ar" || language === "fr") {
+      const nativeQuery = originalQuery.length > 140 ? originalQuery.slice(0, 140).trim() : originalQuery;
+      candidates.push(nativeQuery);
     } else if (intent.pricing) {
-      candidates.push(`${pairLabel} pricing comparison updates 2026`);
-    } else {
-      candidates.push(`${pairLabel} comparison changelog updates 2025 2026`);
+      candidates.push(`${pairLabel} official pricing table comparison 2026`);
     }
   } else {
-    // Single deep topic: 4–5 distinct investigative angles
+    // Single deep topic: 6–7 distinct investigative angles
     const anchor = entities[0] ? `${entities[0]} ${originalQuery}` : originalQuery;
     const baseTopic = originalQuery.length > 120 ? originalQuery.slice(0, 120).trim() : originalQuery;
     if (language === "ar" || language === "fr") {
       candidates.push(baseTopic);
     }
-    candidates.push(`${baseTopic} official documentation specs 2025 2026`);
-    candidates.push(`${baseTopic} changelog updates changes 2025 2026`);
+    candidates.push(`${baseTopic} official documentation specs 2026`);
+    candidates.push(`${baseTopic} changelog acquisition deprecation updates 2025 2026`);
     candidates.push(
       intent.traps || intent.limits
         ? `${baseTopic} hidden limits pitfalls developer complaints`
@@ -418,9 +425,11 @@ export function buildDeterministicQueryPlan(
     );
     candidates.push(
       intent.pricing
-        ? `${anchor.slice(0, 100)} pricing free tier quotas 2026`
+        ? `${anchor.slice(0, 100)} official pricing free tier quotas 2026`
         : `${baseTopic} architecture best practices case study`,
     );
+    candidates.push(`${baseTopic} comparison alternatives 2025 2026`);
+    candidates.push(`${baseTopic} developer review complaints reddit hacker news`);
   }
 
   return {
@@ -429,7 +438,7 @@ export function buildDeterministicQueryPlan(
     tier,
     entities,
     intent,
-    subQueries: dedupeQueries(candidates, 6),
+    subQueries: dedupeQueries(candidates, 8),
     plannerUsedLlm: false,
   };
 }
@@ -464,8 +473,8 @@ export async function planQueriesWithOptionalLlm(
     }
 
     // Keep all deterministic entity queries first so zero entities are dropped,
-    // then append non-duplicate LLM refinements up to the cap of 6.
-    const merged = dedupeQueries([...basePlan.subQueries, ...llmQueries], 6);
+    // then append non-duplicate LLM refinements up to the cap of 8.
+    const merged = dedupeQueries([...basePlan.subQueries, ...llmQueries], 8);
     return {
       ...basePlan,
       subQueries: merged,
