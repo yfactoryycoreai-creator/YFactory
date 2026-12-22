@@ -11,11 +11,20 @@
  */
 
 import {
+  countNumericPricingEvidence,
   deepReadPages,
   selectDeepReadTargets,
   type DeepReadPageResult,
 } from "./deepReader";
 import { auditEvidenceDossier, type EvidenceConflict } from "./evidenceAudit";
+import {
+  auditEvidenceWithLlm,
+  LLM_PLANNER_TIMEOUT_MS,
+  planResearchWithLlm,
+  type LlmGapAuditInputEntitySummary,
+  type LlmJsonCaller,
+  type LlmOfficialUrl,
+} from "./llmResearchPlanner";
 import type { YSearchPageContent } from "./pageReader";
 import {
   extractCleanSearchQuery,
@@ -26,6 +35,7 @@ import {
   DISCOVERY_WAVE_CONCURRENCY,
   DISCOVERY_WAVE_SPACING_MS,
   discoverSources,
+  matchEntitiesInCandidate,
   normalizeCanonicalUrl,
   rankAndDiversifyCandidates,
   WIKIPEDIA_MAX_QUERIES_DEEP,
@@ -33,6 +43,7 @@ import {
   type DiscoveryDiagnostic,
   type DiscoverySourceId,
 } from "./sourceDiscovery";
+import { extractSearchDomain, sanitizePublicSearchUrl } from "./nativeSearchFetch";
 import {
   loadYSearchPreferences,
   type YSearchByokSourceId,
@@ -51,6 +62,9 @@ export type YSearchWaveStats = {
   totalScannedSources: number;
   totalDeepReadPages: number;
   reusedMemoryPages: number;
+  plannerUsedLlm?: boolean;
+  auditorUsedLlm?: boolean;
+  officialUrlsSeeded?: number;
 };
 
 export type YSearchResult = {
@@ -76,6 +90,7 @@ export type YSearchResponse = {
   diagnostics: YSearchSourceDiagnostic[];
   totalLatencyMs: number;
   language?: QueryLanguage;
+  domainContext?: string;
   entities?: string[];
   plannedQueries?: string[];
   round2Triggered?: boolean;
@@ -101,19 +116,22 @@ export type RunMultiSourceSearchOptions = {
   enabledFreeSources?: ReadonlyArray<YSearchFreeSourceId>;
   signal?: AbortSignal;
   onStatus?: (message: string) => void;
+  /** Legacy optional query-only LLM hook. */
   llmPlanner?: (query: string, entities: string[]) => Promise<string[]>;
+  /** Batch 14.1: compact non-streaming JSON caller powered by the user's active chat model. */
+  llmJsonCaller?: LlmJsonCaller;
   /** Previously verified URLs/passages from earlier turns in the same conversation. */
   priorCachedPages?: ReadonlyArray<PriorCachedPage>;
   priorMemorySummary?: string;
 };
 
-export const DEEP_RESEARCH_BUDGET_MS = 90_000;
+export const DEEP_RESEARCH_BUDGET_MS = 120_000;
 export const WEB_SEARCH_BUDGET_MS = 15_000;
-const DEEP_WAVE1_MAX_SOURCES = 45;
+const DEEP_WAVE1_MAX_SOURCES = 48;
 const DEEP_FINAL_MAX_SOURCES = 50;
-const DEEP_WAVE2_MAX_PAGES = 12;
-const DEEP_WAVE3_MAX_PAGES = 5;
-const DEEP_TOTAL_EVIDENCE_BUDGET = 26_000;
+const DEEP_WAVE2_MAX_PAGES = 16;
+const DEEP_WAVE3_MAX_PAGES = 6;
+const DEEP_TOTAL_EVIDENCE_BUDGET = 28_000;
 const WAVE3_MIN_REMAINING_MS = 10_000;
 const PAGE_READ_TIMEOUT_MS = 12_000;
 
@@ -176,14 +194,73 @@ function createLinkedAbortController(
   };
 }
 
+function officialUrlsToCandidates(
+  officialUrls: ReadonlyArray<LlmOfficialUrl>,
+): DiscoveryCandidate[] {
+  const out: DiscoveryCandidate[] = [];
+  const seen = new Set<string>();
+  for (const entry of officialUrls) {
+    const safeUrl = sanitizePublicSearchUrl(entry.url);
+    if (!safeUrl) continue;
+    const key = normalizeCanonicalUrl(safeUrl);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const domain = extractSearchDomain(safeUrl);
+    const label = entry.entity || domain;
+    const isPricingOrLimits = /\/(pricing|price|plans|limits|quotas|rate-?limits|billing)(\/|$|\?|#)/i.test(safeUrl);
+    out.push({
+      title: `${label}${isPricingOrLimits ? " — Official Pricing & Limits" : " — Official Documentation"}`,
+      url: safeUrl,
+      domain,
+      snippet: `Direct official vendor page for ${label}.`,
+      source: "duckduckgo",
+      isOfficial: true,
+      score: isPricingOrLimits ? 1.95 : 1.75,
+      matchedEntities: entry.entity ? [entry.entity] : [],
+    });
+  }
+  return out;
+}
+
+function mergeSeededOfficialCandidates(
+  target: DiscoveryCandidate[],
+  seeded: ReadonlyArray<DiscoveryCandidate>,
+): number {
+  const existingIdxByKey = new Map<string, number>();
+  target.forEach((c, i) => existingIdxByKey.set(normalizeCanonicalUrl(c.url), i));
+  let addedOrPromoted = 0;
+  for (const s of seeded) {
+    const key = normalizeCanonicalUrl(s.url);
+    const idx = existingIdxByKey.get(key);
+    if (idx !== undefined) {
+      const prev = target[idx]!;
+      target[idx] = {
+        ...prev,
+        isOfficial: true,
+        score: Math.max(prev.score ?? 0, s.score ?? 1.75),
+        matchedEntities: Array.from(
+          new Set([...(prev.matchedEntities ?? []), ...(s.matchedEntities ?? [])]),
+        ),
+      };
+      addedOrPromoted += 1;
+    } else {
+      target.unshift(s);
+      existingIdxByKey.set(key, 0);
+      addedOrPromoted += 1;
+    }
+  }
+  return addedOrPromoted;
+}
+
 /**
- * Runs YSearch Deep Research Engine v3 (100% Zero-Key, Zero-Server):
+ * Runs YSearch Deep Research Engine v4 (Batch 14.1 — 100% Zero-Key, Zero-Server):
  *   - `web` / `quick`: fast 15s budget multi-source search (up to 8 results)
  *   - `auto` / `academic` / `code`: balanced search (up to 10 results)
- *   - `deep`: generous 90s budget 3-Wave iterative research:
- *       Wave 1: 6–8 multi-angle queries -> 25–45 deduplicated sources
- *       Wave 2: up to 12 deep-read pages in batches of 3 (date extraction + Jina rescue + RAM cleanup)
- *       Wave 3: gap & contradiction audit -> 2–4 verification queries + 3–5 extra pages (up to 12–16 total)
+ *   - `deep`: generous 120s budget 2-Stage LLM-Guided Deep Research Loop:
+ *       Wave 0: LLM Research Planner (domainContext, full entities, balanced queries, official /pricing URLs)
+ *       Wave 1: 6–12 equal per-entity queries -> up to 48 deduplicated, anti-homonym filtered sources
+ *       Wave 2: Direct official /pricing & /limits + up to 16 deep-read pages (equal round-robin per entity)
+ *       Wave 3: LLM Gap Auditor + deterministic conflict ledger -> surgical follow-up queries & missing official pages
  */
 export async function runMultiSourceSearch(
   rawQuery: string,
@@ -226,13 +303,45 @@ export async function runMultiSourceSearch(
   }
 
   try {
-    // Stage 0: Smart deterministic query fan-out (6–8 queries in Deep mode)
+    // ==================== WAVE 0: LLM Research Planner (+ Bulletproof Fallback) ====================
     const planTier = isDeep ? "deep" : mode === "web" ? "quick" : "balanced";
-    const plan = await planQueriesWithOptionalLlm(query, planTier, options.llmPlanner, 4_000);
-    const subQueries = plan.subQueries.length > 0 ? plan.subQueries : [query];
+    let domainContext = "";
+    let seededOfficialUrls: LlmOfficialUrl[] = [];
+    let plannerUsedLlm = false;
+    let auditorUsedLlm = false;
+    let officialUrlsSeeded = 0;
+
+    if (isDeep) {
+      options.onStatus?.("Wave 0: Planning balanced per-entity queries & official pricing URLs...");
+    }
+    const llmPlanned = isDeep
+      ? await planResearchWithLlm(query, options.llmJsonCaller, {
+          tier: "deep",
+          timeoutMs: Math.min(LLM_PLANNER_TIMEOUT_MS, Math.max(3_000, remainingBudgetMs() - 20_000)),
+          signal,
+        })
+      : null;
+
+    const plan = llmPlanned
+      ? llmPlanned.basePlan
+      : await planQueriesWithOptionalLlm(query, planTier, options.llmPlanner, 4_000);
+
+    if (llmPlanned) {
+      domainContext = llmPlanned.domainContext;
+      seededOfficialUrls = llmPlanned.officialUrls;
+      plannerUsedLlm = llmPlanned.usedLlm;
+    }
+
+    const subQueries =
+      llmPlanned && llmPlanned.wave1Queries.length > 0
+        ? llmPlanned.wave1Queries.map((q) => q.query)
+        : plan.subQueries.length > 0
+          ? plan.subQueries
+          : [query];
+
     options.onStatus?.(
       isDeep
-        ? `Wave 1: Planning ${subQueries.length} investigative queries...`
+        ? `Wave 1: Planning ${subQueries.length} balanced queries across ${plan.entities.length || 1} topic(s)${plannerUsedLlm ? " (LLM)" : ""}...`
         : `Planning ${subQueries.length} search quer${subQueries.length === 1 ? "y" : "ies"}...`,
     );
 
@@ -245,13 +354,14 @@ export async function runMultiSourceSearch(
         diagnostics: [],
         totalLatencyMs: Date.now() - startedAt,
         language: plan.language,
+        ...(domainContext ? { domainContext } : {}),
         entities: plan.entities,
         plannedQueries: subQueries,
         round2Triggered: false,
       };
     }
 
-    // ==================== WAVE 1: Broad Multi-Angle Discovery ====================
+    // ==================== WAVE 1: Broad Equal-Quota Multi-Angle Discovery ====================
     const discoveryMode =
       isDeep ? "deep" : mode === "academic" ? "academic" : mode === "code" ? "code" : mode === "web" ? "quick" : "balanced";
 
@@ -262,6 +372,7 @@ export async function runMultiSourceSearch(
       mode: discoveryMode,
       maxResults: isDeep ? DEEP_WAVE1_MAX_SOURCES : maxResults,
       enabledFreeSources,
+      domainContext,
       // 100% Zero-Key: never inject external/paid search API keys
       concurrency: DISCOVERY_WAVE_CONCURRENCY,
       waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
@@ -282,16 +393,27 @@ export async function runMultiSourceSearch(
     let reusedMemoryPages = 0;
     let conflicts: EvidenceConflict[] = [];
 
+    // Seed direct official /pricing & /limits URLs directly into candidate pool before Wave 2!
+    if (isDeep && seededOfficialUrls.length > 0) {
+      const seededCandidates = officialUrlsToCandidates(seededOfficialUrls);
+      officialUrlsSeeded = mergeSeededOfficialCandidates(combinedCandidates, seededCandidates);
+    }
+
     options.onStatus?.(
       isDeep
-        ? `Wave 1: Scanned ${combinedCandidates.length} sources...`
+        ? `Wave 1: Scanned ${combinedCandidates.length} sources${officialUrlsSeeded > 0 ? ` (+${officialUrlsSeeded} official /pricing pages)` : ""}...`
         : `Found ${combinedCandidates.length} source${combinedCandidates.length === 1 ? "" : "s"}...`,
     );
 
-    // ==================== WAVE 2: Deep Structured Reading ====================
+    // ==================== WAVE 2: Deep Structured Reading (Equal Per-Entity Quotas) ====================
     if (isDeep && combinedCandidates.length > 0 && !signal.aborted && remainingBudgetMs() > 8_000) {
       const readCount = Math.min(DEEP_WAVE2_MAX_PAGES, combinedCandidates.length);
-      const topTargets = selectDeepReadTargets(combinedCandidates, plan.entities, readCount);
+      const topTargets = selectDeepReadTargets(
+        combinedCandidates,
+        plan.entities,
+        readCount,
+        domainContext,
+      );
       const targetsToFetch: DiscoveryCandidate[] = [];
 
       // Reuse verified pages cached in conversation Research Memory when fresh & relevant
@@ -324,13 +446,13 @@ export async function runMultiSourceSearch(
 
       if (targetsToFetch.length > 0) {
         options.onStatus?.(
-          `Wave 2: Deep-reading ${targetsToFetch.length} page${targetsToFetch.length === 1 ? "" : "s"}${reusedMemoryPages > 0 ? ` (+${reusedMemoryPages} from memory)` : ""}...`,
+          `Wave 2: Deep-reading ${targetsToFetch.length} official & top page${targetsToFetch.length === 1 ? "" : "s"}${reusedMemoryPages > 0 ? ` (+${reusedMemoryPages} from memory)` : ""}...`,
         );
         const readResults = await deepReadPages(targetsToFetch, query, {
           entities: plan.entities,
           maxPassagesPerPage: 3,
-          totalBudgetChars: 20_000,
-          timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 12_000)),
+          totalBudgetChars: 22_000,
+          timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 14_000)),
           concurrency: 3,
           waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
           signal,
@@ -357,7 +479,7 @@ export async function runMultiSourceSearch(
         }
       }
 
-      // ==================== WAVE 3: Multi-Hop Gap & Contradiction Verification ====================
+      // ==================== WAVE 3: LLM Gap Auditor + Multi-Hop Verification ====================
       if (!signal.aborted && remainingBudgetMs() >= WAVE3_MIN_REMAINING_MS) {
         const audit = auditEvidenceDossier(
           plan.entities,
@@ -368,57 +490,135 @@ export async function runMultiSourceSearch(
         );
         conflicts = audit.conflicts;
 
-        if (audit.verificationQueries.length > 0) {
+        // Build compact per-entity digest for the Wave-3 LLM Gap Auditor
+        const entitySummaries: LlmGapAuditInputEntitySummary[] = plan.entities.map((entity) => {
+          const entityCands = combinedCandidates.filter(
+            (c) => matchEntitiesInCandidate(c, [entity], domainContext).length > 0,
+          );
+          const entityPages = deepPages.filter(
+            (p) =>
+              matchEntitiesInCandidate(
+                { title: p.title, url: p.url, domain: p.domain, snippet: p.evidenceText },
+                [entity],
+                domainContext,
+              ).length > 0,
+          );
+          const numericFigureCount = entityPages.reduce(
+            (sum, p) => sum + countNumericPricingEvidence(p.evidenceText),
+            0,
+          );
+          const hasFreshDate = entityPages.some((p) =>
+            /\b(2025|2026|2027)\b/.test(`${p.updatedDate ?? ""} ${p.publishedDate ?? ""} ${p.evidenceText}`),
+          );
+          return {
+            entity,
+            candidateCount: entityCands.length,
+            deepReadCount: entityPages.length,
+            numericFigureCount,
+            hasFreshDate,
+            readUrls: entityPages.map((p) => p.url).slice(0, 6),
+            excerptSample: entityPages[0]?.evidenceText.slice(0, 220) ?? "",
+          };
+        });
+
+        let llmAuditQueries: string[] = [];
+        let llmAuditOfficialUrls: LlmOfficialUrl[] = [];
+        if (options.llmJsonCaller && entitySummaries.length > 0 && remainingBudgetMs() >= 18_000) {
+          options.onStatus?.("Wave 3: Auditing per-entity evidence gaps (LLM)...");
+          const llmAudit = await auditEvidenceWithLlm({
+            originalQuery: query,
+            domainContext,
+            entitySummaries,
+            deterministicGaps: audit.gaps,
+            deterministicConflicts: audit.conflicts,
+            alreadyReadUrls: deepPages.map((p) => p.url),
+            caller: options.llmJsonCaller,
+            timeoutMs: Math.min(LLM_PLANNER_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 12_000)),
+            signal,
+          });
+          if (llmAudit.usedLlm) {
+            auditorUsedLlm = true;
+            llmAuditQueries = llmAudit.followUpQueries.map((q) => q.query);
+            llmAuditOfficialUrls = llmAudit.officialUrlsToRead;
+          }
+        }
+
+        // Merge LLM surgical queries first, then deterministic fallback queries (up to 6)
+        const mergedWave3Queries: string[] = [];
+        const seenW3Q = new Set<string>();
+        for (const q of [...llmAuditQueries, ...audit.verificationQueries]) {
+          const clean = q.replace(/\s+/g, " ").trim();
+          if (!clean) continue;
+          const k = clean.toLowerCase();
+          if (seenW3Q.has(k) || mergedWave3Queries.length >= 6) continue;
+          seenW3Q.add(k);
+          mergedWave3Queries.push(clean);
+        }
+
+        if (mergedWave3Queries.length > 0 || llmAuditOfficialUrls.length > 0) {
           round2Triggered = true;
-          wave3QueryCount = audit.verificationQueries.length;
-          executedQueries.push(...audit.verificationQueries);
+          wave3QueryCount = mergedWave3Queries.length;
+          executedQueries.push(...mergedWave3Queries);
           const wave3BudgetMs = Math.max(6_000, remainingBudgetMs() - 4_000);
           const { controller: w3Ctrl, cleanup: w3Cleanup } = createLinkedAbortController(
             signal,
             wave3BudgetMs,
           );
           try {
-            options.onStatus?.(
-              `Wave 3: Verifying ${audit.conflicts.length > 0 ? `${audit.conflicts.length} conflict(s) & ` : ""}gaps (${audit.verificationQueries.length} queries)...`,
-            );
-            const w3Discovery = await discoverSources({
-              queries: audit.verificationQueries,
-              entities: audit.missingEntities.length > 0 ? audit.missingEntities : plan.entities,
-              intent: plan.intent,
-              mode: "deep",
-              maxResults: 18,
-              enabledFreeSources,
-              // Zero-Key strictly; never re-hit Wikipedia if budget spent
-              skipWikipedia: wikiQueriesRemaining <= 0,
-              wikipediaQueryBudget: wikiQueriesRemaining,
-              concurrency: DISCOVERY_WAVE_CONCURRENCY,
-              waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
-              maxPerDomain: 3,
-              signal: w3Ctrl.signal,
-            });
-            wikiQueriesRemaining = Math.max(0, wikiQueriesRemaining - w3Discovery.wikipediaQueriesUsed);
-            diagnostics.push(...w3Discovery.diagnostics);
-            combinedCandidates.push(...w3Discovery.results);
+            let w3Results: DiscoveryCandidate[] = [];
+            if (mergedWave3Queries.length > 0) {
+              options.onStatus?.(
+                `Wave 3: Closing ${audit.conflicts.length > 0 ? `${audit.conflicts.length} conflict(s) & ` : ""}gaps (${mergedWave3Queries.length} queries${auditorUsedLlm ? ", LLM" : ""})...`,
+              );
+              const w3Discovery = await discoverSources({
+                queries: mergedWave3Queries,
+                entities: audit.missingEntities.length > 0 ? audit.missingEntities : plan.entities,
+                intent: plan.intent,
+                mode: "deep",
+                maxResults: 20,
+                enabledFreeSources,
+                domainContext,
+                // Zero-Key strictly; never re-hit Wikipedia if budget spent
+                skipWikipedia: wikiQueriesRemaining <= 0,
+                wikipediaQueryBudget: wikiQueriesRemaining,
+                concurrency: DISCOVERY_WAVE_CONCURRENCY,
+                waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
+                maxPerDomain: 3,
+                signal: w3Ctrl.signal,
+              });
+              wikiQueriesRemaining = Math.max(0, wikiQueriesRemaining - w3Discovery.wikipediaQueriesUsed);
+              diagnostics.push(...w3Discovery.diagnostics);
+              w3Results = [...w3Discovery.results];
+              combinedCandidates.push(...w3Discovery.results);
+            }
 
-            // Deep-read 3–5 additional distinct pages from Wave 3 (total deep reads up to 16!)
-            if (!w3Ctrl.signal.aborted && w3Discovery.results.length > 0 && remainingBudgetMs() >= 6_000) {
+            // Seed any unread official URLs proposed by the Wave-3 LLM Gap Auditor
+            if (llmAuditOfficialUrls.length > 0) {
+              const seededW3 = officialUrlsToCandidates(llmAuditOfficialUrls);
+              officialUrlsSeeded += mergeSeededOfficialCandidates(combinedCandidates, seededW3);
+              w3Results = [...seededW3, ...w3Results];
+            }
+
+            // Deep-read up to 6 additional distinct pages from Wave 3!
+            if (!w3Ctrl.signal.aborted && w3Results.length > 0 && remainingBudgetMs() >= 6_000) {
               const alreadyRead = new Set(deepPages.map((p) => normalizeCanonicalUrl(p.url)));
-              const unseenCandidates = w3Discovery.results.filter(
+              const unseenCandidates = w3Results.filter(
                 (c) => !alreadyRead.has(normalizeCanonicalUrl(c.url)) && !cachedByKey.has(normalizeCanonicalUrl(c.url)),
               );
               const w3Targets = selectDeepReadTargets(
                 unseenCandidates,
                 audit.missingEntities.length > 0 ? audit.missingEntities : plan.entities,
                 Math.min(DEEP_WAVE3_MAX_PAGES, unseenCandidates.length),
+                domainContext,
               );
               if (w3Targets.length > 0) {
                 options.onStatus?.(
-                  `Wave 3: Verifying gaps & conflicts (${w3Targets.length} page${w3Targets.length === 1 ? "" : "s"})...`,
+                  `Wave 3: Deep-reading ${w3Targets.length} gap-closing page${w3Targets.length === 1 ? "" : "s"}...`,
                 );
                 const w3Pages = await deepReadPages(w3Targets, query, {
                   entities: plan.entities,
                   maxPassagesPerPage: 2,
-                  totalBudgetChars: 8_000,
+                  totalBudgetChars: 10_000,
                   timeoutMs: Math.min(PAGE_READ_TIMEOUT_MS, Math.max(4_000, remainingBudgetMs() - 2_000)),
                   concurrency: 3,
                   waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
@@ -471,13 +671,13 @@ export async function runMultiSourceSearch(
           [
             query,
             ...plan.entities
-              .slice(0, 2)
+              .slice(0, 4)
               .map((ent) => `${ent} ${plan.intent.pricing ? "pricing limits" : "official docs"}`),
           ]
             .map((q) => q.trim())
             .filter(Boolean),
         ),
-      ).slice(0, 3);
+      ).slice(0, 4);
       if (safetyQueries.length > 0) {
         executedQueries.push(...safetyQueries);
         options.onStatus?.("Running web search fallback...");
@@ -493,6 +693,7 @@ export async function runMultiSourceSearch(
             mode: "quick",
             maxResults: 12,
             enabledFreeSources,
+            domainContext,
             skipWikipedia: wikiQueriesRemaining <= 0,
             concurrency: DISCOVERY_WAVE_CONCURRENCY,
             waveSpacingMs: DISCOVERY_WAVE_SPACING_MS,
@@ -508,17 +709,18 @@ export async function runMultiSourceSearch(
       }
     }
 
-    // Final canonical merge, authority ranking, and diversity cap (up to 50 scanned sources!)
+    // Final canonical merge, authority ranking, anti-homonym filter, and STRICT equal per-entity quota
     const finalCandidates = rankAndDiversifyCandidates(combinedCandidates, {
       entities: plan.entities,
       intent: plan.intent,
       maxResults,
       maxPerDomain: isDeep ? 3 : 2,
       dropZeroRelevanceWhenEntitiesPresent: isDeep,
+      domainContext,
     });
     const finalResults = finalCandidates.map(toYSearchResult);
 
-    // Align deep-read pages cleanly & enforce combined ~26k-28k evidence dossier budget
+    // Align deep-read pages cleanly & enforce combined ~28k evidence dossier budget
     const seenPageKeys = new Set<string>();
     const finalPages: YSearchPageContent[] = [];
     let evidenceChars = 0;
@@ -554,6 +756,9 @@ export async function runMultiSourceSearch(
       totalScannedSources: finalResults.length,
       totalDeepReadPages: finalPages.length,
       reusedMemoryPages,
+      plannerUsedLlm,
+      auditorUsedLlm,
+      officialUrlsSeeded,
     };
 
     return {
@@ -564,6 +769,7 @@ export async function runMultiSourceSearch(
       diagnostics,
       totalLatencyMs: Date.now() - startedAt,
       language: plan.language,
+      ...(domainContext ? { domainContext } : {}),
       entities: plan.entities,
       plannedQueries: Array.from(new Set(executedQueries)),
       round2Triggered,

@@ -63,7 +63,10 @@ type EntityAlias = {
  * This guarantees multi-entity comparisons never drop a platform even in Arabic/French prompts.
  */
 const KNOWN_ENTITIES: ReadonlyArray<EntityAlias> = [
-  { canonical: "Cloudflare", patterns: [/\bcloudflare(\s+(workers|pages|r2|d1|kv))?\b/i, /كلاود\s*فلير|كلاودفلير/i] },
+  { canonical: "Cloudflare D1", patterns: [/\bcloudflare\s+d1\b|\bd1\s+database\b/i, /كلاود\s*فلير\s*دي\s*1|كلاودفلير\s*دي\s*1|كلاود\s*فلير\s*d1/i] },
+  { canonical: "Cloudflare R2", patterns: [/\bcloudflare\s+r2\b/i, /كلاود\s*فلير\s*آر\s*2|كلاود\s*فلير\s*r2/i] },
+  { canonical: "Cloudflare KV", patterns: [/\bcloudflare\s+kv\b/i, /كلاود\s*فلير\s*kv/i] },
+  { canonical: "Cloudflare", patterns: [/\bcloudflare(\s+(workers|pages))?\b/i, /كلاود\s*فلير|كلاودفلير/i] },
   { canonical: "Vercel", patterns: [/\bvercel\b/i, /فيرسل|فيرسيل|فرسل/i] },
   { canonical: "Render", patterns: [/\brender(\.com)?\b/i, /ريندر|رندر/i] },
   { canonical: "Supabase", patterns: [/\bsupabase\b/i, /سوبابيس|سوبابيز|سوپابيس/i] },
@@ -72,7 +75,7 @@ const KNOWN_ENTITIES: ReadonlyArray<EntityAlias> = [
   { canonical: "Railway", patterns: [/\brailway(\.app)?\b/i, /ريلواي|رايلواي/i] },
   { canonical: "Fly.io", patterns: [/\bfly\.io\b/i, /فلاي\.آي\.أو|فلاي\s*آي\s*أو/i] },
   { canonical: "Heroku", patterns: [/\bheroku\b/i, /هيروكو/i] },
-  { canonical: "Neon", patterns: [/\bneon(\.tech|\s+postgres|\s+db)?\b/i, /نيون\s*(بوستجرس|داتابيس)?/i] },
+  { canonical: "Neon", patterns: [/\bneon(\.tech|\.com|\s+serverless\s+postgres|\s+postgres|\s+db)?\b/i, /نيون(\s*(بوستجرس|داتابيس|سيرفرليس))?/i] },
   { canonical: "PlanetScale", patterns: [/\bplanetscale\b/i, /بلانيت\s*سكيل/i] },
   { canonical: "Convex", patterns: [/\bconvex(\.dev)?\b/i, /كونفكس/i] },
   { canonical: "Appwrite", patterns: [/\bappwrite\b/i, /أب\s*رايت|اب\s*رايت/i] },
@@ -110,7 +113,7 @@ const KNOWN_ENTITIES: ReadonlyArray<EntityAlias> = [
   { canonical: "Deno", patterns: [/\bdeno(\s+deploy)?\b/i, /دينو/i] },
   { canonical: "Bun", patterns: [/\bbun(\.sh)?\b/i] },
   { canonical: "Node.js", patterns: [/\bnode(\.?js)?\b/i, /نود\s*جي\s*إس/i] },
-  { canonical: "Turso", patterns: [/\bturso\b|\blibsql\b/i, /تورسو/i] },
+  { canonical: "Turso", patterns: [/\bturso(\s+libsql)?\b|\blibsql\b/i, /تورسو|تورزو/i] },
   { canonical: "Cloudflare Workers", patterns: [/\bcloudflare\s+workers\b/i] },
   { canonical: "Perplexity", patterns: [/\bperplexity\b/i, /بيربلكسيتي/i] },
   { canonical: "Tavily", patterns: [/\btavily\b/i] },
@@ -128,6 +131,9 @@ const ENTITY_STOPWORDS = new Set([
   "gotchas", "latest", "update", "updates", "changes", "changelog", "summary", "report",
   "deep", "research", "search", "web", "official", "platform", "platforms", "service",
   "services", "list", "give", "make", "explain", "tell", "show", "need", "want",
+  "serverless", "cloud", "database", "databases", "db", "sql", "postgres", "sqlite",
+  "libsql", "storage", "compute", "bandwidth", "egress", "mau", "cu-hour", "cu", "hour",
+  "rows", "row", "read", "write", "reads", "writes", "monthly", "daily", "annual", "table",
   "les", "des", "une", "pour", "avec", "dans", "sur", "prix", "tarifs", "limites", "gratuit",
 ]);
 
@@ -149,7 +155,7 @@ const INLINE_PASTED_PREFIX_RE = /---\s*(?:End\s+)?[Pp]asted\s+content(?:\s*#\d+)
 export function extractCleanSearchQuery(
   userText: string,
   pastedAttachments?: ReadonlyArray<{ content?: string | null }>,
-  maxLength = 280,
+  maxLength = 900,
 ): string {
   const parts: string[] = [];
   const rawUser = String(userText ?? "");
@@ -224,13 +230,35 @@ export function extractQueryEntities(query: string, maxEntities = 6): string[] {
   const clean = query.trim();
   if (!clean) return [];
 
-  const found: Array<{ name: string; pos: number }> = [];
+  const found: Array<{ name: string; pos: number; priority: number }> = [];
   const seenLower = new Set<string>();
 
-  // 1. Curated canonical entity recognition (covers AR transliterations & known platforms)
+  // 1. Curated canonical entity recognition (highest priority — NEVER evicted by regex noise!)
   for (const alias of KNOWN_ENTITIES) {
-    // Skip redundant "Cloudflare Workers" if "Cloudflare" already matched tightly
-    if (alias.canonical === "Cloudflare Workers" && seenLower.has("cloudflare")) continue;
+    // Skip generic "Cloudflare" if a specific Cloudflare product (D1/R2/KV) already matched
+    if (
+      alias.canonical === "Cloudflare" &&
+      (seenLower.has("cloudflare d1") ||
+        seenLower.has("cloudflare r2") ||
+        seenLower.has("cloudflare kv"))
+    ) {
+      continue;
+    }
+    // Skip redundant "Cloudflare Workers" if "Cloudflare" or "Cloudflare D1" already matched
+    if (
+      alias.canonical === "Cloudflare Workers" &&
+      (seenLower.has("cloudflare") || seenLower.has("cloudflare d1"))
+    ) {
+      continue;
+    }
+    // Skip generic "PostgreSQL" if Neon is already matched alongside "postgres"
+    if (
+      alias.canonical === "PostgreSQL" &&
+      seenLower.has("neon") &&
+      !/\bpostgresql\b.*\bvs\b|\bvs\b.*\bpostgresql\b/i.test(clean)
+    ) {
+      continue;
+    }
     let firstPos = -1;
     for (const pat of alias.patterns) {
       const m = pat.exec(clean);
@@ -242,7 +270,7 @@ export function extractQueryEntities(query: string, maxEntities = 6): string[] {
       const key = alias.canonical.toLowerCase();
       if (!seenLower.has(key)) {
         seenLower.add(key);
-        found.push({ name: alias.canonical, pos: firstPos });
+        found.push({ name: alias.canonical, pos: firstPos, priority: 0 });
       }
     }
   }
@@ -255,7 +283,7 @@ export function extractQueryEntities(query: string, maxEntities = 6): string[] {
     const key = token.toLowerCase();
     if (token.length >= 2 && !ENTITY_STOPWORDS.has(key) && !seenLower.has(key)) {
       seenLower.add(key);
-      found.push({ name: token, pos: bm.index });
+      found.push({ name: token, pos: bm.index, priority: 1 });
     }
   }
 
@@ -270,7 +298,7 @@ export function extractQueryEntities(query: string, maxEntities = 6): string[] {
     // Avoid picking single generic words at index 0 unless they are clearly PascalCase/CamelCase/domain
     const isTechnicalShape = /[a-z][A-Z]|\.[a-z]{2,}|[A-Z]{2,}/.test(raw);
     if (cm.index === 0 && !isTechnicalShape && !COMPARISON_RE.test(clean)) continue;
-    // Filter out phrases where first word is a stopword (e.g. "Compare Render")
+    // Filter out phrases where any word is a stopword (e.g. "Compare Render", "Serverless Cloud")
     const parts = raw.split(/\s+/);
     if (parts.some((p) => ENTITY_STOPWORDS.has(p.toLowerCase()))) continue;
     // Avoid duplicating a substring of an already matched canonical entity
@@ -278,13 +306,15 @@ export function extractQueryEntities(query: string, maxEntities = 6): string[] {
       continue;
     }
     seenLower.add(key);
-    found.push({ name: raw, pos: cm.index });
+    found.push({ name: raw, pos: cm.index, priority: 2 });
   }
 
+  // Sort by priority first (canonical KNOWN_ENTITIES first!), then position in prompt
   return found
+    .sort((a, b) => a.priority - b.priority || a.pos - b.pos)
+    .slice(0, maxEntities)
     .sort((a, b) => a.pos - b.pos)
-    .map((f) => f.name)
-    .slice(0, maxEntities);
+    .map((f) => f.name);
 }
 
 function buildEntityFocusKeywords(intent: QueryIntent): string {
@@ -388,10 +418,11 @@ export function buildDeterministicQueryPlan(
   const focusKeywords = buildEntityFocusKeywords(intent);
 
   if (entities.length >= 2) {
-    // 1. Dedicated English official pricing/docs/specs query for EVERY detected entity
-    const perEntityCap = Math.min(entities.length, 5);
+    // 1. Dedicated English official pricing/docs/specs query for EVERY detected entity (up to 6)
+    const perEntityCap = Math.min(entities.length, 6);
     for (const entity of entities.slice(0, perEntityCap)) {
-      candidates.push(`${entity} ${focusKeywords}`);
+      const safeEntity = /^neon$/i.test(entity) ? "Neon Postgres" : entity;
+      candidates.push(`${safeEntity} ${focusKeywords}`);
     }
     // 2. 2025-2026 changelog / acquisition / deprecation query
     const pairLabel = entities.slice(0, 4).join(" vs ");
@@ -399,8 +430,8 @@ export function buildDeterministicQueryPlan(
     // 3. Real developer complaints / hidden limits / traps query
     candidates.push(
       intent.traps
-        ? `${entities.slice(0, 3).join(" ")} hidden limits gotchas developer complaints reddit hn 2026`
-        : `${entities.slice(0, 3).join(" ")} rate limits issues developer complaints 2025 2026`,
+        ? `${entities.slice(0, 4).join(" ")} hidden limits gotchas developer complaints reddit hn 2026`
+        : `${entities.slice(0, 4).join(" ")} rate limits issues developer complaints 2025 2026`,
     );
     // 4. Preserve 1 query in user's original language when non-English (ar/fr)
     if (language === "ar" || language === "fr") {

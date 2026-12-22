@@ -95,6 +95,7 @@ export type DiscoveryOptions = {
   maxPerDomain?: number;
   skipWikipedia?: boolean;
   wikipediaQueryBudget?: number;
+  domainContext?: string;
   signal?: AbortSignal;
 };
 
@@ -1162,20 +1163,125 @@ async function searchFirecrawlByok(
 
 /* ==================== AUTHORITY RANKING & DIVERSITY ==================== */
 
+const TECH_DOMAIN_RE =
+  /\b(database|db|sql|postgres|sqlite|libsql|serverless|cloud|api|sdk|hosting|deploy|llm|ai|model|framework|runtime|developer|saas|infra|infrastructure|backend|platform|compute|storage|cdn|edge|vector|auth|billing|tokens?)\b/i;
+
+const RETAIL_HOMONYM_NOISE_RE =
+  /\b(sneakers?|shoes?|footwear|apparel|clothing|hoodie|t-?shirt|jacket|jeans|boots|sandals|dress|jewelry|necklace|earrings?|boutique|add to cart|free shipping|size chart|checkout|myshopify|menswear|womenswear|streetwear|fashion|cosmetics?|lipstick|perfume|tattoo|signage|neon sign|led sign|neon lights?|neon tube|bar sign|cocktail|nightclub|casino|aquarium|fish|tetra)\b/i;
+
+const RETAIL_DOMAIN_RE =
+  /(shopify|etsy|ebay|poshmark|depop|stockx|goat\.com|grailed|farfetch|ssense|zalando|asos|nike|adidas|footlocker|neon\.ca|shopneon|shoes|apparel|fashion|sneaker|boutique|clothing)/i;
+
+/**
+ * Detects retail/fashion/lighting/fish homonym pages (e.g., a Canadian sneaker store
+ * named "NEON" selling $96.99 shoes) when researching software/cloud/database/AI topics.
+ */
+export function isLikelyOffTopicHomonym(
+  candidate: Pick<DiscoveryCandidate, "title" | "url" | "domain" | "snippet">,
+  domainContext?: string,
+): boolean {
+  const ctx = (domainContext ?? "").trim();
+  const isTechContext = ctx ? TECH_DOMAIN_RE.test(ctx) : false;
+  // Also auto-detect obvious tech homonym traps even when domainContext wasn't provided
+  const hay = `${candidate.domain} ${candidate.url} ${candidate.title} ${candidate.snippet}`.toLowerCase();
+  const urlLower = candidate.url.toLowerCase();
+  const domainLower = (candidate.domain || "").toLowerCase();
+  const looksRetail =
+    RETAIL_DOMAIN_RE.test(domainLower) ||
+    RETAIL_DOMAIN_RE.test(urlLower) ||
+    RETAIL_HOMONYM_NOISE_RE.test(hay);
+  if (!looksRetail) return false;
+  // If user is explicitly researching fashion/retail/signs, never filter them out
+  if (ctx && RETAIL_HOMONYM_NOISE_RE.test(ctx)) return false;
+  // If tech context is active (or snippet has zero tech words), reject retail noise
+  if (isTechContext) return true;
+  return !TECH_DOMAIN_RE.test(hay);
+}
+
+const ENTITY_GENERIC_QUALIFIERS = new Set([
+  "serverless", "cloud", "database", "db", "platform", "api", "service", "inc", "ai", "app", "hq",
+]);
+
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasWordBoundaryMatch(haystack: string, token: string): boolean {
+  const clean = token.trim().toLowerCase();
+  if (!clean || clean.length < 2) return false;
+  // Use word boundaries for alphanumeric tokens so "d1" doesn't match "pd10" and "neon" stays clean
+  const pattern = `(?:^|[^a-z0-9])${escapeRegexLiteral(clean)}(?:$|[^a-z0-9])`;
+  return new RegExp(pattern, "i").test(haystack);
+}
+
 export function matchEntitiesInCandidate(
   candidate: Pick<DiscoveryCandidate, "title" | "url" | "domain" | "snippet">,
   entities: ReadonlyArray<string>,
+  domainContext?: string,
 ): string[] {
   if (!entities || entities.length === 0) return [];
+  if (isLikelyOffTopicHomonym(candidate, domainContext)) return [];
+
   const haystack = `${candidate.domain} ${candidate.url} ${candidate.title} ${candidate.snippet}`.toLowerCase();
+  const domainLower = (candidate.domain || "").toLowerCase();
   const matched: string[] = [];
+
   for (const entity of entities) {
     const clean = entity.trim().toLowerCase();
     if (!clean) continue;
-    // Match full entity or stripped domain token (e.g. "fly.io" -> "fly")
+
+    // 1. Direct full-phrase match (e.g. "cloudflare d1", "neon serverless postgres", "turso libsql")
     if (haystack.includes(clean)) {
       matched.push(entity);
-    } else if (clean.includes(".") && haystack.includes(clean.split(".")[0]!)) {
+      continue;
+    }
+
+    // 2. Dotted domain brand match (e.g. "fly.io" -> "fly")
+    if (clean.includes(".")) {
+      const root = clean.split(".")[0] ?? "";
+      if (root.length >= 2 && hasWordBoundaryMatch(haystack, root)) {
+        matched.push(entity);
+        continue;
+      }
+    }
+
+    // 3. Multi-word entity support (critical for LLM-extracted names like "Neon Serverless Postgres",
+    //    "Turso libSQL", "Cloudflare D1"):
+    const rawTokens = clean.split(/[^a-z0-9]+/i).filter(Boolean);
+    if (rawTokens.length >= 2) {
+      const brand = rawTokens[0]!;
+      const specificTokens = rawTokens.slice(1).filter((t) => !ENTITY_GENERIC_QUALIFIERS.has(t));
+      // Special case for "Cloudflare D1/R2/KV" — require BOTH "cloudflare" and the product code ("d1")
+      if (brand === "cloudflare" && specificTokens.length > 0) {
+        if (
+          hasWordBoundaryMatch(haystack, "cloudflare") &&
+          specificTokens.every((t) => hasWordBoundaryMatch(haystack, t))
+        ) {
+          matched.push(entity);
+          continue;
+        }
+        continue;
+      }
+      // Match if official vendor domain hits brand (e.g. neon.com / neon.tech / turso.tech)
+      if (brand.length >= 3 && hasWordBoundaryMatch(domainLower, brand)) {
+        matched.push(entity);
+        continue;
+      }
+      // Match if brand + at least one specific qualifier token appear (e.g. "turso" + "libsql", "neon" + "postgres")
+      if (
+        brand.length >= 3 &&
+        hasWordBoundaryMatch(haystack, brand) &&
+        (specificTokens.some((t) => hasWordBoundaryMatch(haystack, t)) ||
+          TECH_DOMAIN_RE.test(haystack))
+      ) {
+        matched.push(entity);
+        continue;
+      }
+    } else if (hasWordBoundaryMatch(haystack, clean)) {
+      // Single-word entity: require word-boundary match (and for ambiguous "neon", require tech signal)
+      if (clean === "neon" && !domainLower.includes("neon.com") && !domainLower.includes("neon.tech") && !TECH_DOMAIN_RE.test(haystack)) {
+        continue;
+      }
       matched.push(entity);
     }
   }
@@ -1222,6 +1328,7 @@ export function scoreCandidateAuthority(
   candidate: DiscoveryCandidate,
   entities: ReadonlyArray<string> = [],
   intent?: Partial<QueryIntent>,
+  domainContext?: string,
 ): number {
   let score = candidate.score ?? 0.65;
   const domain = (candidate.domain || extractSearchDomain(candidate.url)).toLowerCase();
@@ -1233,6 +1340,11 @@ export function scoreCandidateAuthority(
     path = urlLower;
   }
   const textCombined = `${candidate.title} ${candidate.snippet} ${candidate.publishedAt ?? ""}`;
+
+  // Hard anti-homonym rejection (e.g. sneaker store "NEON" on a database query)
+  if (isLikelyOffTopicHomonym(candidate, domainContext)) {
+    return score - 2.0;
+  }
 
   // Strong official-docs / primary-source boosts
   if (OFFICIAL_SUBDOMAIN_RE.test(domain)) score += 0.34;
@@ -1250,13 +1362,13 @@ export function scoreCandidateAuthority(
     score -= 0.15;
   }
 
-  // Entity relevance boost (especially official domain matching the entity name!)
-  const matched = matchEntitiesInCandidate(candidate, entities);
+  // Entity relevance boost (especially official domain matching the entity brand token!)
+  const matched = matchEntitiesInCandidate(candidate, entities, domainContext);
   if (matched.length > 0) {
     score += Math.min(0.28, matched.length * 0.14);
     for (const ent of matched) {
-      const slug = ent.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (slug.length >= 3 && domain.replace(/[^a-z0-9]/g, "").includes(slug)) {
+      const brandSlug = (ent.toLowerCase().split(/[^a-z0-9]+/)[0] ?? "").replace(/[^a-z0-9]/g, "");
+      if (brandSlug.length >= 3 && domain.replace(/[^a-z0-9]/g, "").includes(brandSlug)) {
         score += 0.36; // Official vendor domain hit!
         break;
       }
@@ -1311,14 +1423,19 @@ export function isOfficialSourceUrl(
   }
 
   const hostCompact = host.replace(/[^a-z0-9]/g, "");
+  if (RETAIL_DOMAIN_RE.test(host)) return false;
   for (const ent of entities) {
     const slug = ent.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (slug.length >= 3 && hostCompact.includes(slug)) {
-      if (OFFICIAL_SUBDOMAIN_RE.test(host) || OFFICIAL_PATH_RE.test(path)) return true;
-      // Direct root vendor domain (e.g. supabase.com, vercel.com, render.com)
-      const labels = host.split(".").filter(Boolean);
-      const primaryLabel = labels.length >= 2 ? labels[labels.length - 2] ?? "" : labels[0] ?? "";
-      if (primaryLabel.replace(/[^a-z0-9]/g, "") === slug) return true;
+    const brandSlug = (ent.toLowerCase().split(/[^a-z0-9]+/)[0] ?? "").replace(/[^a-z0-9]/g, "");
+    const candidatesToCheck = brandSlug && brandSlug !== slug ? [slug, brandSlug] : [slug];
+    for (const s of candidatesToCheck) {
+      if (s.length >= 3 && hostCompact.includes(s)) {
+        if (OFFICIAL_SUBDOMAIN_RE.test(host) || OFFICIAL_PATH_RE.test(path)) return true;
+        // Direct root vendor domain (e.g. supabase.com, neon.com, turso.tech, vercel.com, render.com)
+        const labels = host.split(".").filter(Boolean);
+        const primaryLabel = labels.length >= 2 ? labels[labels.length - 2] ?? "" : labels[0] ?? "";
+        if (primaryLabel.replace(/[^a-z0-9]/g, "") === s) return true;
+      }
     }
   }
 
@@ -1339,9 +1456,11 @@ export function rankAndDiversifyCandidates(
     maxResults: number;
     maxPerDomain?: number;
     dropZeroRelevanceWhenEntitiesPresent?: boolean;
+    domainContext?: string;
   },
 ): DiscoveryCandidate[] {
   const entities = options.entities ?? [];
+  const domainContext = options.domainContext;
   const maxResults = Math.max(1, options.maxResults);
   const maxPerDomain = Math.max(1, options.maxPerDomain ?? 2);
 
@@ -1356,14 +1475,20 @@ export function rankAndDiversifyCandidates(
     if (!safeUrl || !item.title) continue;
     const key = normalizeCanonicalUrl(safeUrl);
     const domain = (item.domain || extractSearchDomain(safeUrl)).toLowerCase();
+    // Drop obvious retail/fashion homonyms early when researching software/tech
+    if (isLikelyOffTopicHomonym({ title: item.title, url: safeUrl, domain, snippet: item.snippet }, domainContext)) {
+      continue;
+    }
     const matchedEntities = matchEntitiesInCandidate(
       { title: item.title, url: safeUrl, domain, snippet: item.snippet },
       entities,
+      domainContext,
     );
     const computedScore = scoreCandidateAuthority(
       { ...item, url: safeUrl, domain },
       entities,
       options.intent,
+      domainContext,
     );
     const publishedDate = item.publishedDate || normalizeShortIsoDate(item.publishedAt);
     const updatedDate = item.updatedDate;
@@ -1453,10 +1578,14 @@ export function rankAndDiversifyCandidates(
     return true;
   };
 
-  // 2. Entity-balanced reservation: ensure every entity gets up to 3 top slots first
+  // 2. STRICT EQUAL per-entity reservation: round-robin up to floor(maxResults / entities.length)
+  //    (minimum 2-3 slots even on small limits) so Entities #3 & #4 NEVER get starved!
   if (entities.length >= 2) {
-    const slotsPerEntity = maxResults >= 24 ? 3 : 2;
-    for (let slot = 0; slot < slotsPerEntity; slot += 1) {
+    const equalQuota =
+      maxResults >= 24
+        ? Math.max(3, Math.floor(maxResults / entities.length))
+        : Math.max(2, Math.floor(maxResults / entities.length));
+    for (let slot = 0; slot < equalQuota; slot += 1) {
       for (const entity of entities) {
         if (selected.length >= maxResults) break;
         const match = pool.find(
@@ -1771,6 +1900,7 @@ export async function discoverSources(
     maxResults: options.maxResults,
     maxPerDomain: options.maxPerDomain ?? (options.mode === "deep" ? 3 : 2),
     dropZeroRelevanceWhenEntitiesPresent: options.mode === "deep",
+    domainContext: options.domainContext,
   });
 
   return { results, diagnostics, wikipediaQueriesUsed };
