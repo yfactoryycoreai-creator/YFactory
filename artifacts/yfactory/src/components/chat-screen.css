@@ -6013,6 +6013,140 @@
   opacity: 0.72;
 }
 
+/* YSearch Deep Research v3 — Official & date badges, Deepen button, Follow-Up chips */
+.yf-src-list-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.yf-src-list-meta-line small {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yf-src-official-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: #f5c451;
+  background: rgba(245, 196, 81, 0.14);
+  border: 1px solid rgba(245, 196, 81, 0.3);
+  flex-shrink: 0;
+}
+
+.yf-src-date-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--app-secondary, #9a9aa3);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.yf-deepen-row {
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+  max-width: 100%;
+}
+
+.yf-deepen-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 196, 81, 0.32);
+  background: rgba(245, 196, 81, 0.09);
+  color: #f5c451;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+.yf-deepen-btn:active {
+  transform: scale(0.97);
+}
+
+.yf-deepen-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.yf-followup-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.yf-followup-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--app-separator, rgba(255, 255, 255, 0.1));
+  background: var(--app-raised, rgba(255, 255, 255, 0.035));
+  color: var(--app-text, #f4f4f5);
+  font-size: 13px;
+  line-height: 1.38;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+
+.yf-followup-chip:hover:not(:disabled) {
+  border-color: rgba(245, 196, 81, 0.36);
+  background: rgba(245, 196, 81, 0.06);
+}
+
+.yf-followup-chip:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.yf-followup-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.yf-followup-chip-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.yf-followup-chip-icon {
+  flex: none;
+  color: #f5c451;
+  opacity: 0.85;
+}
+
 /* ActivitySummarySheet Drill-Down & RTL Chevron Fix */
 .yf-act-row-main {
   display: flex;

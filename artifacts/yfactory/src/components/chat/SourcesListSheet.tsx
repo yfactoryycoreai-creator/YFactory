@@ -16,14 +16,21 @@ export type SourcesListSheetProps = {
 
 function SourceRow({
   source,
+  locale,
   onSelect,
 }: {
   source: TurnSource;
+  locale: string;
   onSelect: (source: TurnSource) => void;
 }) {
   const timerRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const lower = locale.toLowerCase();
+  const isAr = lower.startsWith("ar");
+  const isFr = lower.startsWith("fr");
+  const officialLabel = isAr ? "رسمي" : isFr ? "Officiel" : "Official";
+  const dateLabel = source.updatedDate || source.publishedDate || "";
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -67,7 +74,15 @@ function SourceRow({
       <SourceFavicon faviconUrl={source.faviconUrl} domain={source.domain} size={24} />
       <span className="yf-src-list-text">
         <strong dir="auto">{source.title}</strong>
-        <small dir="ltr">[{source.index}] · {source.domain}</small>
+        <span className="yf-src-list-meta-line">
+          <small dir="ltr">[{source.index}] · {source.domain}</small>
+          {source.isOfficial && (
+            <span className="yf-src-official-badge">{officialLabel}</span>
+          )}
+          {dateLabel && (
+            <span className="yf-src-date-badge" dir="ltr">{dateLabel}</span>
+          )}
+        </span>
       </span>
       <ChevronRight size={16} className="yf-src-list-chevron rtl:rotate-180" aria-hidden="true" />
     </button>
@@ -114,7 +129,7 @@ export default function SourcesListSheet({
             </h3>
             <div className="yf-src-list-rows">
               {cited.map((src, idx) => (
-                <SourceRow key={`${src.id}_c_${idx}`} source={src} onSelect={onSelectSource} />
+                <SourceRow key={`${src.id}_c_${idx}`} source={src} onSelect={onSelectSource} locale={locale} />
               ))}
             </div>
           </div>
@@ -125,7 +140,7 @@ export default function SourcesListSheet({
             </h3>
             <div className="yf-src-list-rows">
               {explored.map((src, idx) => (
-                <SourceRow key={`${src.id}_e_${idx}`} source={src} onSelect={onSelectSource} />
+                <SourceRow key={`${src.id}_e_${idx}`} source={src} onSelect={onSelectSource} locale={locale} />
               ))}
             </div>
           </div>
@@ -133,7 +148,7 @@ export default function SourcesListSheet({
       ) : (
         <div className="yf-src-list-rows">
           {sources.map((src, idx) => (
-            <SourceRow key={`${src.id}_${idx}`} source={src} onSelect={onSelectSource} />
+            <SourceRow key={`${src.id}_${idx}`} source={src} onSelect={onSelectSource} locale={locale} />
           ))}
         </div>
       )}

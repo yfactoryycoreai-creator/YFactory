@@ -14,6 +14,9 @@ export type TurnActivitySearchResult = {
   domain: string;
   snippet?: string;
   faviconUrl?: string;
+  publishedDate?: string;
+  updatedDate?: string;
+  isOfficial?: boolean;
 };
 
 export type TurnActivityStep = {
@@ -38,6 +41,9 @@ export type TurnSource = {
   publisherLabel: string;
   snippet?: string;
   faviconUrl?: string;
+  publishedDate?: string;
+  updatedDate?: string;
+  isOfficial?: boolean;
   citedInText: boolean;
 };
 
@@ -50,6 +56,9 @@ export type MinimalStoredSource = {
   publisherLabel?: string;
   snippet?: string;
   faviconUrl?: string;
+  publishedDate?: string;
+  updatedDate?: string;
+  isOfficial?: boolean;
   citedInText?: boolean;
 };
 
@@ -146,6 +155,7 @@ export function extractCitedIndicesFromText(markdown: string): Set<number> {
 /**
  * Builds structured, deduplicated TurnSource items preserving YSearch's
  * 1-based numbering first, followed by any additional links present in the text.
+ * Supports up to 50 scanned sources from Deep Research v3.
  */
 export function buildTurnSources(
   ysearchResults: ReadonlyArray<{
@@ -153,6 +163,9 @@ export function buildTurnSources(
     url: string;
     domain?: string;
     snippet?: string;
+    publishedDate?: string;
+    updatedDate?: string;
+    isOfficial?: boolean;
   }>,
   textSources: ReadonlyArray<{
     title: string;
@@ -172,7 +185,15 @@ export function buildTurnSources(
   const out: TurnSource[] = [];
 
   const pushSource = (
-    raw: { title: string; url: string; domain?: string; snippet?: string },
+    raw: {
+      title: string;
+      url: string;
+      domain?: string;
+      snippet?: string;
+      publishedDate?: string;
+      updatedDate?: string;
+      isOfficial?: boolean;
+    },
     isFromText: boolean,
   ) => {
     const safeUrl = sanitizeExternalUrl(raw.url);
@@ -184,6 +205,13 @@ export function buildTurnSources(
       if (!existing.snippet && raw.snippet) {
         existing.snippet = raw.snippet.trim().slice(0, 320);
       }
+      if (!existing.publishedDate && raw.publishedDate) {
+        existing.publishedDate = raw.publishedDate;
+      }
+      if (!existing.updatedDate && raw.updatedDate) {
+        existing.updatedDate = raw.updatedDate;
+      }
+      if (raw.isOfficial) existing.isOfficial = true;
       return;
     }
 
@@ -204,6 +232,9 @@ export function buildTurnSources(
       publisherLabel,
       ...(snippet ? { snippet } : {}),
       ...(faviconUrl ? { faviconUrl } : {}),
+      ...(raw.publishedDate ? { publishedDate: raw.publishedDate } : {}),
+      ...(raw.updatedDate ? { updatedDate: raw.updatedDate } : {}),
+      ...(raw.isOfficial ? { isOfficial: true } : {}),
       citedInText,
     };
     byKey.set(dedupKey, item);
@@ -217,7 +248,7 @@ export function buildTurnSources(
     pushSource(s, true);
   }
 
-  return out.slice(0, 24);
+  return out.slice(0, 50);
 }
 
 /**
@@ -257,11 +288,14 @@ export function normalizeStoredSources(
       publisherLabel,
       ...(s.snippet ? { snippet: s.snippet.slice(0, 320) } : {}),
       ...(faviconUrl ? { faviconUrl } : {}),
+      ...(s.publishedDate ? { publishedDate: s.publishedDate } : {}),
+      ...(s.updatedDate ? { updatedDate: s.updatedDate } : {}),
+      ...(s.isOfficial ? { isOfficial: true } : {}),
       citedInText,
     });
   }
 
-  return out.slice(0, 24);
+  return out.slice(0, 50);
 }
 
 /**

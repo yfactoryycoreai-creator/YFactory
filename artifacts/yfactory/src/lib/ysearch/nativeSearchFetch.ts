@@ -1,11 +1,14 @@
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
 
-export const NATIVE_SEARCH_TIMEOUT_MS = 8_000;
-export const NATIVE_PAGE_READ_TIMEOUT_MS = 9_000;
+export const NATIVE_SEARCH_TIMEOUT_MS = 10_000;
+export const NATIVE_PAGE_READ_TIMEOUT_MS = 12_000;
 export const NATIVE_SEARCH_MAX_BYTES = 1_500_000; // ~1.5 MB cap for low-RAM Android
 
 export const DEFAULT_MOBILE_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+export const WIKIPEDIA_USER_AGENT =
+  "YFactoryResearch/1.0 (https://yfactory.app; mobile-research-client)";
 
 export type NativeSearchFetchOptions = {
   headers?: Record<string, string>;
@@ -332,8 +335,10 @@ export async function nativeSearchGet(
     throw createAbortError();
   }
 
+  const isWikipediaHost = /(^|\.)wikipedia\.org$/i.test(safeUrl.hostname);
   const nativeHeaders: Record<string, string> = {
-    "User-Agent": DEFAULT_MOBILE_USER_AGENT,
+    "User-Agent": isWikipediaHost ? WIKIPEDIA_USER_AGENT : DEFAULT_MOBILE_USER_AGENT,
+    ...(isWikipediaHost ? { "Api-User-Agent": WIKIPEDIA_USER_AGENT } : {}),
     Accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9,ar;q=0.8,fr;q=0.7",
     ...(options.headers ?? {}),

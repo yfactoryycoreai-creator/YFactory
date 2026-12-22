@@ -137,37 +137,53 @@ export default function ActivitySummarySheet({
           </div>
 
           <div className="yf-src-list-rows">
-            {(activeSearchStep.results ?? []).map((item, idx) => (
-              <button
-                key={`${item.url}_${idx}`}
-                type="button"
-                className="yf-src-list-row"
-                onClick={() =>
-                  onSelectSource({
-                    id: `drill_${activeSearchStep.id}_${idx}`,
-                    index: idx + 1,
-                    title: item.title || item.domain,
-                    url: item.url,
-                    domain: item.domain,
-                    publisherLabel: derivePublisherLabel(item.domain, item.url),
-                    ...(item.snippet ? { snippet: item.snippet } : {}),
-                    ...(item.faviconUrl ? { faviconUrl: item.faviconUrl } : {}),
-                    citedInText: false,
-                  })
-                }
-              >
-                <SourceFavicon faviconUrl={item.faviconUrl} domain={item.domain} size={24} />
-                <span className="yf-src-list-text">
-                  <strong dir="auto">{item.title || item.domain}</strong>
-                  <small dir="ltr">{item.domain}</small>
-                </span>
-                <ChevronRight
-                  size={15}
-                  className="yf-src-list-chevron rtl:rotate-180"
-                  aria-hidden="true"
-                />
-              </button>
-            ))}
+            {(activeSearchStep.results ?? []).map((item, idx) => {
+              const dateLabel = item.updatedDate || item.publishedDate || "";
+              return (
+                <button
+                  key={`${item.url}_${idx}`}
+                  type="button"
+                  className="yf-src-list-row"
+                  onClick={() =>
+                    onSelectSource({
+                      id: `drill_${activeSearchStep.id}_${idx}`,
+                      index: idx + 1,
+                      title: item.title || item.domain,
+                      url: item.url,
+                      domain: item.domain,
+                      publisherLabel: derivePublisherLabel(item.domain, item.url),
+                      ...(item.snippet ? { snippet: item.snippet } : {}),
+                      ...(item.faviconUrl ? { faviconUrl: item.faviconUrl } : {}),
+                      ...(item.publishedDate ? { publishedDate: item.publishedDate } : {}),
+                      ...(item.updatedDate ? { updatedDate: item.updatedDate } : {}),
+                      ...(item.isOfficial ? { isOfficial: true } : {}),
+                      citedInText: false,
+                    })
+                  }
+                >
+                  <SourceFavicon faviconUrl={item.faviconUrl} domain={item.domain} size={24} />
+                  <span className="yf-src-list-text">
+                    <strong dir="auto">{item.title || item.domain}</strong>
+                    <span className="yf-src-list-meta-line">
+                      <small dir="ltr">{item.domain}</small>
+                      {item.isOfficial && (
+                        <span className="yf-src-official-badge">
+                          {tr("رسمي", "Officiel", "Official")}
+                        </span>
+                      )}
+                      {dateLabel && (
+                        <span className="yf-src-date-badge" dir="ltr">{dateLabel}</span>
+                      )}
+                    </span>
+                  </span>
+                  <ChevronRight
+                    size={15}
+                    className="yf-src-list-chevron rtl:rotate-180"
+                    aria-hidden="true"
+                  />
+                </button>
+              );
+            })}
           </div>
         </div>
       ) : steps.length === 0 ? (
