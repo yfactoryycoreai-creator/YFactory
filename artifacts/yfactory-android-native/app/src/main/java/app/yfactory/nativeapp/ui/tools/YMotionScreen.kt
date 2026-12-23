@@ -596,11 +596,11 @@ private fun YMotionDetailScreen(
                 factory = { ctx ->
                     WebView(ctx).apply {
                         setBackgroundColor(android.graphics.Color.parseColor("#0B0B0E"))
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        this.settings.javaScriptEnabled = true
+                        this.settings.domStorageEnabled = true
+                        this.settings.allowFileAccess = false
+                        this.settings.allowContentAccess = false
+                        this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         webViewClient = WebViewClient()
                         loadDataWithBaseURL("about:blank", item.htmlExplainer, "text/html", "UTF-8", null)
                         webViewRef = this
