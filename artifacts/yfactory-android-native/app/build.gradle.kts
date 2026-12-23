@@ -14,12 +14,25 @@ android {
         applicationId = "app.yfactory.nativeapp"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1)
-        versionName = "0.1.${System.getenv("ANDROID_VERSION_CODE") ?: "0"}"
+        val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = 10 + ciRunNumber
+        versionName = "2.4.$ciRunNumber"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    val fixedDebugKeystore = file("yfactory-debug.keystore")
+    signingConfigs {
+        getByName("debug") {
+            if (fixedDebugKeystore.exists()) {
+                storeFile = fixedDebugKeystore
+                storePassword = "android"
+                keyAlias = "yfactorydebug"
+                keyPassword = "android"
+            }
         }
     }
 
@@ -34,6 +47,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -70,6 +84,8 @@ ksp {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.browser)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

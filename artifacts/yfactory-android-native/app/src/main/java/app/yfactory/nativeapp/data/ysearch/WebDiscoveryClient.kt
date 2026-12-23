@@ -128,6 +128,7 @@ class WebDiscoveryClient(private val baseHttpClient: OkHttpClient) {
         domainContext: String = "",
         skipWikipedia: Boolean = false,
         wikiBudget: Int = if (isDeep) 2 else 1,
+        enabledSources: Set<String> = setOf("duckduckgo", "wikipedia", "github", "arxiv"),
         onQueryComplete: (asyncLabel: String, count: Int) -> Unit = { _, _ -> },
     ): Triple<List<DiscoveryCandidate>, List<DiscoveryDiagnostic>, Int> = coroutineScope {
         val cleanQueries = queries.map { it.trim() }.filter { it.isNotEmpty() }
@@ -148,8 +149,10 @@ class WebDiscoveryClient(private val baseHttpClient: OkHttpClient) {
         val tasks = mutableListOf<SearchTask>()
 
         // 1. DuckDuckGo HTML (+ automatic Lite fallback) across ALL planned queries
-        for (q in cleanQueries) {
-            tasks.add(SearchTask("duckduckgo", q) { searchDuckDuckGo(q, perQueryLimit) })
+        if ("duckduckgo" in enabledSources) {
+            for (q in cleanQueries) {
+                tasks.add(SearchTask("duckduckgo", q) { searchDuckDuckGo(q, perQueryLimit) })
+            }
         }
 
         // 2. Zero-CAPTCHA Bing Search RSS across planned queries
@@ -175,7 +178,7 @@ class WebDiscoveryClient(private val baseHttpClient: OkHttpClient) {
         }
 
         // 4. Wikipedia API (AR/EN, serialized >=500ms spacing, strictly capped)
-        if (!skipWikipedia && wikiBudget > 0) {
+        if ("wikipedia" in enabledSources && !skipWikipedia && wikiBudget > 0) {
             val wikiTargets = if (isDeep && entities.isNotEmpty()) {
                 entities.take(minOf(2, wikiBudget))
             } else {
@@ -200,13 +203,13 @@ class WebDiscoveryClient(private val baseHttpClient: OkHttpClient) {
         }
 
         // 6. Intent-gated GitHub repos search
-        if (intent.code) {
+        if ("github" in enabledSources && intent.code) {
             val ghQ = if (entities.size >= 2) entities[0] else primaryQuery
             tasks.add(SearchTask("github", ghQ) { searchGitHubRepos(ghQ, 4) })
         }
 
         // 7. Intent-gated arXiv papers search
-        if (intent.academic) {
+        if ("arxiv" in enabledSources && intent.academic) {
             tasks.add(SearchTask("arxiv", primaryQuery) { searchArxiv(primaryQuery, 4) })
         }
 

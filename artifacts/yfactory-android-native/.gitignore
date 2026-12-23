@@ -16,6 +16,7 @@ captures/
 # Secrets & signing
 *.jks
 *.keystore
+!app/yfactory-debug.keystore
 *.apk
 *.aab
 google-services.json
