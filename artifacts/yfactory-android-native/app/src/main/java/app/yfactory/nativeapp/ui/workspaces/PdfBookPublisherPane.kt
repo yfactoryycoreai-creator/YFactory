@@ -25,14 +25,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,9 +69,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.LocalImageStorage
 import app.yfactory.nativeapp.data.local.PublishedBookEntity
@@ -87,6 +100,7 @@ import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.ObsidianSurface
 import app.yfactory.nativeapp.theme.OnGold
+import app.yfactory.nativeapp.theme.StatusAmber
 import app.yfactory.nativeapp.theme.StatusGreen
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
@@ -99,6 +113,7 @@ import java.util.Calendar
 import java.util.UUID
 
 private enum class PublisherTab(val label: String) {
+    PREVIEW("Aperçu"),
     EDITION("Édition"),
     TEMPLATES("Modèles (10)"),
     CHAPTERS("Chapitres"),
@@ -131,7 +146,7 @@ fun PdfBookPublisherPane(
     val savedBooks by studioRepository.observePublishedBooks().collectAsState(initial = emptyList())
     val currentYear = remember { Calendar.getInstance().get(Calendar.YEAR) }
 
-    var pubTab by remember { mutableStateOf(PublisherTab.EDITION) }
+    var pubTab by remember { mutableStateOf(PublisherTab.PREVIEW) }
     var editingBookId by remember { mutableStateOf<String?>(null) }
     var sourceStoryId by remember { mutableStateOf<String?>(null) }
 
@@ -329,7 +344,7 @@ fun PdfBookPublisherPane(
 
             PublisherMiniAction(
                 icon = Icons.Rounded.AutoAwesome,
-                label = if (isComposing) "…" else "Composer IA",
+                label = if (isComposing) "…" else "IA",
                 highlighted = false,
                 enabled = !isComposing && chapters.isNotEmpty(),
                 modifier = Modifier.weight(1f),
@@ -421,6 +436,29 @@ fun PdfBookPublisherPane(
         }
 
         when (pubTab) {
+            PublisherTab.PREVIEW -> {
+                LiveBookPreviewTab(
+                    title = title,
+                    subtitle = subtitle,
+                    authorName = authorName,
+                    publisherName = publisherName,
+                    language = language,
+                    template = template,
+                    pageSize = pageSize,
+                    coverImagePath = coverImagePath,
+                    prefaceTitle = prefaceTitle,
+                    prefaceText = prefaceText,
+                    backCoverTitle = backCoverTitle,
+                    backCoverSynopsis = backCoverSynopsis,
+                    authorBio = authorBio,
+                    editionIsbn = editionIsbn,
+                    copyrightNotice = copyrightNotice,
+                    chapters = chapters,
+                    onJumpToEdition = { pubTab = PublisherTab.EDITION },
+                    onJumpToTemplates = { pubTab = PublisherTab.TEMPLATES },
+                )
+            }
+
             PublisherTab.EDITION -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -986,5 +1024,736 @@ private fun PublisherMiniAction(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+private enum class BookPreviewMode(val label: String) {
+    SINGLE("Page"),
+    SPREAD("Double"),
+}
+
+private sealed class BookPreviewPage(val thumbLabel: String) {
+    data object FrontCover : BookPreviewPage("Couv.")
+    data class Preface(val heading: String, val body: String) : BookPreviewPage("Préf.")
+    data class Chapter(val chapter: BookChapterData, val pageNumber: Int) : BookPreviewPage("Ch.${chapter.index}")
+    data object BackCover : BookPreviewPage("4e")
+}
+
+private data class BookQaCheck(
+    val label: String,
+    val passed: Boolean,
+    val hint: String,
+)
+
+@Composable
+private fun LiveBookPreviewTab(
+    title: String,
+    subtitle: String,
+    authorName: String,
+    publisherName: String,
+    language: StoryLanguage,
+    template: BookTemplate,
+    pageSize: BookPageSize,
+    coverImagePath: String?,
+    prefaceTitle: String,
+    prefaceText: String,
+    backCoverTitle: String,
+    backCoverSynopsis: String,
+    authorBio: String,
+    editionIsbn: String,
+    copyrightNotice: String,
+    chapters: List<BookChapterData>,
+    onJumpToEdition: () -> Unit,
+    onJumpToTemplates: () -> Unit,
+) {
+    val isBookRtl = language == StoryLanguage.AR
+    val pages = remember(title, prefaceTitle, prefaceText, chapters) {
+        buildList {
+            add(BookPreviewPage.FrontCover)
+            if (prefaceText.isNotBlank()) {
+                add(BookPreviewPage.Preface(prefaceTitle.ifBlank { "Préface" }, prefaceText))
+            }
+            var pageNum = if (prefaceText.isNotBlank()) 3 else 2
+            chapters.forEach { ch ->
+                add(BookPreviewPage.Chapter(ch, pageNum))
+                pageNum += 1
+            }
+            add(BookPreviewPage.BackCover)
+        }
+    }
+
+    var previewMode by remember { mutableStateOf(BookPreviewMode.SINGLE) }
+    var currentIndex by remember { mutableIntStateOf(0) }
+    var showQaPanel by remember { mutableStateOf(false) }
+
+    val safeIndex = currentIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    if (safeIndex != currentIndex) currentIndex = safeIndex
+
+    // Pre-export editorial QA checks (mirrors bookQualityEngine.ts)
+    val qaChecks = remember(title, authorName, coverImagePath, chapters, copyrightNotice) {
+        val nonEmptyChapters = chapters.count { it.body.trim().length >= 20 }
+        listOf(
+            BookQaCheck("Titre & auteur renseignés", title.isNotBlank() && authorName.isNotBlank(), "Ajoutez titre et auteur dans Édition."),
+            BookQaCheck("Couverture illustrée", !coverImagePath.isNullOrBlank(), "Générez ou importez une couverture dans Édition."),
+            BookQaCheck("Chapitres rédigés ($nonEmptyChapters/${chapters.size})", chapters.isNotEmpty() && nonEmptyChapters == chapters.size, "Complétez ou composez vos chapitres avec l'IA."),
+            BookQaCheck("Mentions légales / copyright", copyrightNotice.isNotBlank(), "Renseignez les droits d'auteur dans Édition."),
+        )
+    }
+    val qaScore = remember(qaChecks) {
+        if (qaChecks.isEmpty()) 100 else (qaChecks.count { it.passed } * 100) / qaChecks.size
+    }
+    val qaReady = qaScore >= 75
+
+    val pageRatio = when (pageSize) {
+        BookPageSize.SQUARE_8X8 -> 0.92f
+        BookPageSize.TRADE_6X9 -> 0.67f
+        else -> 0.707f
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Toolbar: Single Page | Book Spread + QA Score Badge
+        item(key = "preview_toolbar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ObsidianCard)
+                        .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    BookPreviewMode.entries.forEach { mode ->
+                        val selected = previewMode == mode
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) GoldContainer else Color.Transparent)
+                                .clickable { previewMode = mode }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (mode == BookPreviewMode.SINGLE) Icons.Rounded.Book else Icons.Rounded.MenuBook,
+                                contentDescription = null,
+                                tint = if (selected) GoldPrimary else TextTertiary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (selected) GoldPrimary else TextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                // Pre-export QA Badge
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100.dp))
+                        .background(if (qaReady) StatusGreen.copy(alpha = 0.16f) else StatusAmber.copy(alpha = 0.16f))
+                        .border(
+                            1.dp,
+                            if (qaReady) StatusGreen.copy(alpha = 0.45f) else StatusAmber.copy(alpha = 0.45f),
+                            RoundedCornerShape(100.dp),
+                        )
+                        .clickable { showQaPanel = !showQaPanel }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (qaReady) Icons.Rounded.Verified else Icons.Rounded.Warning,
+                        contentDescription = "Contrôle qualité",
+                        tint = if (qaReady) StatusGreen else StatusAmber,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "QA $qaScore%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (qaReady) StatusGreen else StatusAmber,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Expandable Pre-export QA checklist
+        item(key = "qa_checklist") {
+            AnimatedVisibility(visible = showQaPanel) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianCard)
+                        .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Contrôle qualité pré-export",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "${template.label} · ${pageSize.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { onJumpToTemplates() },
+                        )
+                    }
+                    qaChecks.forEach { check ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (check.passed) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = if (check.passed) StatusGreen else StatusAmber,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(check.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                if (!check.passed) {
+                                    Text(check.hint, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Modifier couverture & infos →",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = GoldPrimary,
+                            modifier = Modifier.clickable { onJumpToEdition() },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Interactive Live Page Canvas (Single Page OR Facing Book Spread)
+        item(key = "live_canvas") {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (isBookRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+            ) {
+                if (previewMode == BookPreviewMode.SINGLE) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(ObsidianSurface)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BookPageCanvas(
+                            page = pages[safeIndex],
+                            title = title,
+                            subtitle = subtitle,
+                            authorName = authorName,
+                            publisherName = publisherName,
+                            template = template,
+                            coverImagePath = coverImagePath,
+                            backCoverTitle = backCoverTitle,
+                            backCoverSynopsis = backCoverSynopsis,
+                            authorBio = authorBio,
+                            editionIsbn = editionIsbn,
+                            copyrightNotice = copyrightNotice,
+                            isRtl = isBookRtl,
+                            compact = false,
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .aspectRatio(pageRatio),
+                        )
+                    }
+                } else {
+                    val leftIdx = safeIndex
+                    val rightIdx = (safeIndex + 1).takeIf { it < pages.size }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(ObsidianSurface)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BookPageCanvas(
+                            page = pages[leftIdx],
+                            title = title,
+                            subtitle = subtitle,
+                            authorName = authorName,
+                            publisherName = publisherName,
+                            template = template,
+                            coverImagePath = coverImagePath,
+                            backCoverTitle = backCoverTitle,
+                            backCoverSynopsis = backCoverSynopsis,
+                            authorBio = authorBio,
+                            editionIsbn = editionIsbn,
+                            copyrightNotice = copyrightNotice,
+                            isRtl = isBookRtl,
+                            compact = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .aspectRatio(pageRatio),
+                        )
+                        if (rightIdx != null) {
+                            BookPageCanvas(
+                                page = pages[rightIdx],
+                                title = title,
+                                subtitle = subtitle,
+                                authorName = authorName,
+                                publisherName = publisherName,
+                                template = template,
+                                coverImagePath = coverImagePath,
+                                backCoverTitle = backCoverTitle,
+                                backCoverSynopsis = backCoverSynopsis,
+                                authorBio = authorBio,
+                                editionIsbn = editionIsbn,
+                                copyrightNotice = copyrightNotice,
+                                isRtl = isBookRtl,
+                                compact = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(pageRatio),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(pageRatio)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ObsidianCard.copy(alpha = 0.4f))
+                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(8.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("Fin du livre", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Previous / Page Counter / Next bar
+        item(key = "page_nav") {
+            val step = if (previewMode == BookPreviewMode.SPREAD) 2 else 1
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ObsidianCard)
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(
+                    enabled = safeIndex > 0,
+                    onClick = { currentIndex = (safeIndex - step).coerceAtLeast(0) },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(Icons.Rounded.ChevronLeft, "Page précédente", tint = if (safeIndex > 0) GoldPrimary else TextTertiary)
+                }
+                Text(
+                    text = if (previewMode == BookPreviewMode.SPREAD && safeIndex + 1 < pages.size) {
+                        "Pages ${safeIndex + 1}–${safeIndex + 2} / ${pages.size} · ${template.label}"
+                    } else {
+                        "Page ${safeIndex + 1} / ${pages.size} · ${pages[safeIndex].thumbLabel}"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(
+                    enabled = safeIndex + 1 < pages.size,
+                    onClick = { currentIndex = (safeIndex + step).coerceAtMost(pages.size - 1) },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(Icons.Rounded.ChevronRight, "Page suivante", tint = if (safeIndex + 1 < pages.size) GoldPrimary else TextTertiary)
+                }
+            }
+        }
+
+        // Interactive Page Thumbnails Strip
+        item(key = "thumbs_strip") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Vignettes des pages (${pages.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pages.forEachIndexed { idx, p ->
+                        val active = idx == safeIndex || (previewMode == BookPreviewMode.SPREAD && idx == safeIndex + 1)
+                        val isCover = p is BookPreviewPage.FrontCover || p is BookPreviewPage.BackCover
+                        Column(
+                            modifier = Modifier
+                                .width(54.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isCover) parseColorSafe(template.coverBgHex) else parseColorSafe(template.paperHex))
+                                .border(
+                                    width = if (active) 2.dp else 1.dp,
+                                    color = if (active) GoldPrimary else ObsidianBorder,
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                .clickable { currentIndex = idx }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(parseColorSafe(template.accentHex)),
+                            )
+                            Text(
+                                text = p.thumbLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                color = if (isCover) parseColorSafe(template.coverTextHex) else parseColorSafe(template.textHex),
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                color = if (isCover) parseColorSafe(template.accentHex) else parseColorSafe(template.textHex).copy(alpha = 0.65f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookPageCanvas(
+    page: BookPreviewPage,
+    title: String,
+    subtitle: String,
+    authorName: String,
+    publisherName: String,
+    template: BookTemplate,
+    coverImagePath: String?,
+    backCoverTitle: String,
+    backCoverSynopsis: String,
+    authorBio: String,
+    editionIsbn: String,
+    copyrightNotice: String,
+    isRtl: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val accent = parseColorSafe(template.accentHex)
+    val paper = parseColorSafe(template.paperHex, Color.White)
+    val ink = parseColorSafe(template.textHex, Color(0xFF18181B))
+    val coverStart = parseColorSafe(template.coverBgHex)
+    val coverEnd = parseColorSafe(template.coverBgEndHex)
+    val coverInk = parseColorSafe(template.coverTextHex, Color.White)
+    val align = if (isRtl) TextAlign.End else TextAlign.Start
+    val pad = if (compact) 8.dp else 16.dp
+
+    when (page) {
+        BookPreviewPage.FrontCover -> {
+            Column(
+                modifier = modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.linearGradient(listOf(coverStart, coverEnd)))
+                    .border(1.5.dp, accent, RoundedCornerShape(10.dp))
+                    .padding(pad),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = publisherName.ifBlank { "YFactory Editions" }.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (compact) 7.sp else 9.sp,
+                        letterSpacing = 1.2.sp,
+                    ),
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!coverImagePath.isNullOrBlank()) {
+                    LocalBitmapThumbnail(
+                        filePath = coverImagePath,
+                        contentDescription = "Couverture",
+                        contentScale = ContentScale.Crop,
+                        maxDim = 512,
+                        modifier = Modifier
+                            .fillMaxWidth(0.76f)
+                            .weight(1f)
+                            .padding(vertical = if (compact) 4.dp else 10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(8.dp)),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.5f)
+                            .height(2.dp)
+                            .background(accent),
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 6.dp),
+                ) {
+                    Text(
+                        text = title.ifBlank { "Mon livre illustré" },
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = if (compact) 11.sp else 18.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = coverInk,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = if (compact) 8.sp else 11.sp,
+                                fontStyle = FontStyle.Italic,
+                            ),
+                            color = coverInk.copy(alpha = 0.82f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = authorName.ifBlank { "Auteur" },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (compact) 8.sp else 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = accent,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        is BookPreviewPage.Preface -> {
+            Column(
+                modifier = modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(paper)
+                    .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                    .padding(pad),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
+                    Text(
+                        text = page.heading,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = if (compact) 10.sp else 15.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = accent,
+                        textAlign = align,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Box(modifier = Modifier.fillMaxWidth(0.3f).height(1.5.dp).background(accent))
+                    Text(
+                        text = page.body,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = if (compact) 7.5.sp else 11.sp,
+                            lineHeight = if (compact) 10.sp else 16.sp,
+                            fontStyle = FontStyle.Italic,
+                        ),
+                        color = ink,
+                        textAlign = align,
+                        maxLines = if (compact) 10 else 16,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = if (compact) 6.5.sp else 9.sp),
+                    color = ink.copy(alpha = 0.45f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 1,
+                )
+            }
+        }
+
+        is BookPreviewPage.Chapter -> {
+            Column(
+                modifier = modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(paper)
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(pad),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 7.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = if (compact) 6.5.sp else 8.5.sp),
+                        color = ink.copy(alpha = 0.45f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Chapitre ${page.chapter.index}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (compact) 7.sp else 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = accent,
+                        textAlign = align,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = page.chapter.title.ifBlank { "Chapitre ${page.chapter.index}" },
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = if (compact) 9.5.sp else 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = ink,
+                        textAlign = align,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!page.chapter.imagePath.isNullOrBlank()) {
+                        LocalBitmapThumbnail(
+                            filePath = page.chapter.imagePath,
+                            contentDescription = page.chapter.title,
+                            contentScale = ContentScale.Crop,
+                            maxDim = 480,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (compact) 54.dp else 118.dp)
+                                .clip(RoundedCornerShape(6.dp)),
+                        )
+                    }
+                    Text(
+                        text = page.chapter.body.ifBlank { "Rédigez ce chapitre dans l'onglet Chapitres ou cliquez sur IA pour le composer." },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = if (compact) 7.sp else 10.5.sp,
+                            lineHeight = if (compact) 9.5.sp else 15.sp,
+                        ),
+                        color = ink.copy(alpha = if (page.chapter.body.isBlank()) 0.45f else 0.92f),
+                        textAlign = align,
+                        maxLines = if (compact) 7 else 12,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "${page.pageNumber}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (compact) 7.sp else 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = accent,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        BookPreviewPage.BackCover -> {
+            Column(
+                modifier = modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.linearGradient(listOf(coverEnd, coverStart)))
+                    .border(1.5.dp, accent, RoundedCornerShape(10.dp))
+                    .padding(pad),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
+                    Text(
+                        text = backCoverTitle.ifBlank { "À propos du livre" },
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = if (compact) 9.5.sp else 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = accent,
+                        textAlign = align,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = backCoverSynopsis.ifBlank { "Ajoutez le résumé de 4e de couverture dans l'onglet Édition." },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = if (compact) 7.sp else 10.5.sp,
+                            lineHeight = if (compact) 9.5.sp else 15.sp,
+                        ),
+                        color = coverInk.copy(alpha = 0.88f),
+                        textAlign = align,
+                        maxLines = if (compact) 7 else 11,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (authorBio.isNotBlank()) {
+                        Text(
+                            text = authorBio,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (compact) 6.5.sp else 9.5.sp,
+                                fontStyle = FontStyle.Italic,
+                            ),
+                            color = coverInk.copy(alpha = 0.72f),
+                            textAlign = align,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (editionIsbn.isNotBlank()) {
+                        Text(
+                            text = "ISBN $editionIsbn",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = if (compact) 6.5.sp else 9.sp),
+                            color = accent,
+                        )
+                    }
+                    Text(
+                        text = copyrightNotice.ifBlank { publisherName },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = if (compact) 6.sp else 8.5.sp),
+                        color = coverInk.copy(alpha = 0.65f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }

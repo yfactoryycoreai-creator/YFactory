@@ -321,7 +321,7 @@ fun ApiKeysScreen(
                                     Icon(Icons.Rounded.Security, null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
                                 }
                                 Text(
-                                    text = "Comment YFactory se connecte (Zero-Server BYOK)",
+                                    text = "Comment YFactory se connecte",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = TextPrimary,
                                     maxLines = 1,
@@ -344,12 +344,12 @@ fun ApiKeysScreen(
                                     verticalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
-                                        text = "• Appels HTTPS directs depuis votre téléphone vers le fournisseur (aucun serveur relais YFactory).",
+                                        text = "• Appels HTTPS directs depuis votre appareil vers le fournisseur, sans serveur intermédiaire.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary,
                                     )
                                     Text(
-                                        text = "• Clés chiffrées localement en AES-256-GCM via AndroidKeyStore (Coffre v2).",
+                                        text = "• Clés chiffrées localement en AES-256-GCM dans votre coffre sécurisé.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary,
                                     )

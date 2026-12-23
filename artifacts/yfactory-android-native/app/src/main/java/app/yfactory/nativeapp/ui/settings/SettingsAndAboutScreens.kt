@@ -257,13 +257,15 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(settings.userDisplayName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
                         Text(
-                            text = if (settings.authMode == "better_auth") {
-                                settings.profileEmail.ifBlank { "Compte Better Auth connecté" }
+                            text = if (settings.authMode == "google") {
+                                settings.profileEmail.ifBlank { "Compte Google connecté" }
                             } else {
-                                "${strings.localProfile} · Zero Firebase"
+                                strings.localProfile
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (settings.authMode == "better_auth") StatusGreen else GoldPrimary,
+                            color = if (settings.authMode == "google") StatusGreen else GoldPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Icon(Icons.Rounded.ChevronRight, null, tint = TextTertiary)
@@ -282,7 +284,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Sécurité du coffre v2 (Zero-Knowledge)
+            // 3. Sécurité du coffre (non-clipped 2x2 action grid)
             SettingsCard {
                 SectionHeader(Icons.Rounded.Shield, strings.vaultSecurityTitle)
                 Text(
@@ -305,28 +307,44 @@ fun SettingsScreen(
                             color = GoldPrimary,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ActionPill(if (revealRecovery) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (revealRecovery) "Masquer" else "Afficher") {
-                            revealRecovery = !revealRecovery
-                        }
-                        ActionPill(Icons.Rounded.ContentCopy, "Copier") {
-                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("YFactory Recovery Key", recoveryKey))
-                            notice = true to "Clé de récupération copiée."
-                        }
-                        ActionPill(Icons.Rounded.Download, "Télécharger (.txt)") {
-                            runCatching { exportKeyLauncher.launch("yfactory-recovery-key.txt") }.onFailure {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, VaultV2Crypto.buildExportDocument(recoveryKey, BuildConfig.VERSION_NAME))
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "Exporter la clé"))
+                    // 2x2 equal-width button grid — zero clipping or horizontal scroll on 360dp screens
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            GridActionButton(
+                                icon = if (revealRecovery) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                label = if (revealRecovery) "Masquer" else "Afficher",
+                                modifier = Modifier.weight(1f),
+                            ) { revealRecovery = !revealRecovery }
+                            GridActionButton(
+                                icon = Icons.Rounded.ContentCopy,
+                                label = "Copier",
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("YFactory Recovery Key", recoveryKey))
+                                notice = true to "Clé de récupération copiée."
                             }
                         }
-                        ActionPill(Icons.Rounded.Refresh, "Régénérer") { showRegenConfirm = true }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            GridActionButton(
+                                icon = Icons.Rounded.Download,
+                                label = "Télécharger (.txt)",
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                runCatching { exportKeyLauncher.launch("yfactory-recovery-key.txt") }.onFailure {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, VaultV2Crypto.buildExportDocument(recoveryKey, BuildConfig.VERSION_NAME))
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Exporter la clé"))
+                                }
+                            }
+                            GridActionButton(
+                                icon = Icons.Rounded.Refresh,
+                                label = "Régénérer",
+                                modifier = Modifier.weight(1f),
+                            ) { showRegenConfirm = true }
+                        }
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
@@ -642,22 +660,33 @@ fun SettingsScreen(
                         color = TextSecondary,
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ActionPill(null, "Vider le cache") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        GridActionButton(
+                            icon = Icons.Rounded.Download,
+                            label = "Backup .json",
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            runCatching { exportBackupLauncher.launch("yfactory-backup.json") }
+                        }
+                        GridActionButton(
+                            icon = Icons.Rounded.Upload,
+                            label = "Restaurer .json",
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            runCatching { importBackupLauncher.launch(arrayOf("application/json")) }
+                        }
+                    }
+                    GridActionButton(
+                        icon = Icons.Rounded.Refresh,
+                        label = "Vider le cache",
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         scope.launch {
                             val freed = SettingsBackupManager.clearCache(context)
                             database?.let { storageStats = SettingsBackupManager.computeStats(context, it) }
                             notice = true to "Cache vidé (${SettingsBackupManager.formatBytes(freed)} libérés)."
                         }
-                    }
-                    ActionPill(Icons.Rounded.Download, "Backup .json") {
-                        runCatching { exportBackupLauncher.launch("yfactory-backup.json") }
-                    }
-                    ActionPill(Icons.Rounded.Upload, "Restaurer .json") {
-                        runCatching { importBackupLauncher.launch(arrayOf("application/json")) }
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
@@ -696,7 +725,7 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Info, null, tint = GoldPrimary)
                     Column(modifier = Modifier.weight(1f)) {
                         Text("À propos de YFactory", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                        Text("Version ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}) · Zero-Server", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Text("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     }
                     Icon(Icons.Rounded.ChevronRight, null, tint = TextTertiary)
                 }
@@ -716,7 +745,7 @@ fun SettingsScreen(
                     recoveryKey = vaultManager.regenerateVaultV2RecoveryKey()
                     revealRecovery = true
                     showRegenConfirm = false
-                    notice = true to "Nouvelle clé Vault v2 générée."
+                    notice = true to "Nouvelle clé de récupération générée."
                 }) { Text("Régénérer", color = GoldPrimary) }
             },
             dismissButton = {
@@ -783,14 +812,14 @@ fun AboutScreen(
             YFactoryLogoBadge(size = 64.dp)
             Text("YFactory", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
             Text(
-                text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · app.yfactory.nativeapp",
+                text = "Version ${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.labelMedium,
                 color = GoldPrimary,
             )
 
             InfoCard(
                 title = "Confidentialité & exécution directe",
-                body = "Aucun serveur obligatoire, aucune télémétrie, aucune clé intégrée. " +
+                body = "Aucun serveur intermédiaire, aucune télémétrie, aucune clé intégrée. " +
                     "Vos requêtes partent directement depuis votre appareil vers les ${ProviderCatalog.TOTAL_PROVIDERS} fournisseurs IA pris en charge.",
             )
             InfoCard(
@@ -854,6 +883,38 @@ private fun ToggleRow(
             checked = checked,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(checkedThumbColor = OnGold, checkedTrackColor = GoldPrimary),
+        )
+    }
+}
+
+@Composable
+private fun GridActionButton(
+    icon: ImageVector?,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianSurface)
+            .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, tint = GoldPrimary, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = GoldPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

@@ -5,7 +5,8 @@ import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.local.VaultV2Crypto
 import app.yfactory.nativeapp.data.model.ProviderCatalog
-import app.yfactory.nativeapp.data.remote.BetterAuthClient
+import app.yfactory.nativeapp.data.model.SearchMode
+import app.yfactory.nativeapp.data.remote.GoogleAuthClient
 import app.yfactory.nativeapp.data.remote.ChatTurn
 import app.yfactory.nativeapp.data.remote.FailoverChainEntry
 import app.yfactory.nativeapp.data.remote.ProviderRouter
@@ -171,14 +172,29 @@ class Batch4BParityTest {
     }
 
     @Test
-    fun betterAuthUrlValidationAcceptsHttpsAndLocalhostOnly() {
-        assertEquals("https://auth.example.com", BetterAuthClient.validateAuthServerUrl("https://auth.example.com/"))
-        assertEquals("http://localhost:8787", BetterAuthClient.validateAuthServerUrl("http://localhost:8787"))
-        assertNull(BetterAuthClient.validateAuthServerUrl("http://auth.example.com"))
-        assertNull(BetterAuthClient.validateAuthServerUrl(""))
-        assertTrue(
-            BetterAuthClient.buildGoogleOAuthUrl("https://auth.example.com")!!
-                .contains("provider=google"),
-        )
+    fun googleAuthClientValidatesWebClientIdAndDecodesClaims() {
+        assertTrue(GoogleAuthClient.isValidWebClientId("1234567890-abc.apps.googleusercontent.com"))
+        assertFalse(GoogleAuthClient.isValidWebClientId(""))
+        assertFalse(GoogleAuthClient.isValidWebClientId("https://example.com"))
+        assertFalse(GoogleAuthClient.isValidWebClientId("invalid client id.apps.googleusercontent.com"))
+
+        // Synthetic unsigned JWT payload: {"sub":"u1","name":"Yassine","email":"y@example.com"}
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"sub":"u1","name":"Yassine","email":"y@example.com"}""".toByteArray())
+        val claims = GoogleAuthClient.decodeIdTokenClaims("eyJhbGciOiJub25lIn0.$payload.sig")
+        assertEquals("u1", claims["sub"])
+        assertEquals("Yassine", claims["name"])
+        assertEquals("y@example.com", claims["email"])
+    }
+
+    @Test
+    fun agentIaToggleIsIndependentOfSearchMode() {
+        val combined = AppSettings(searchMode = SearchMode.DEEP, agentEnabled = true)
+        assertEquals(SearchMode.DEEP, combined.searchMode)
+        assertTrue(combined.agentEnabled)
+
+        val searchOnly = AppSettings(searchMode = SearchMode.WEB, agentEnabled = false)
+        assertEquals(SearchMode.WEB, searchOnly.searchMode)
+        assertFalse(searchOnly.agentEnabled)
     }
 }

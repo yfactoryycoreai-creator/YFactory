@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -22,6 +24,20 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // Google-only sign-in (mirrors the React Firebase web config). All values are PUBLIC
+        // client identifiers and default to "" so CI compiles with zero secrets and no
+        // google-services.json. Resolution order: env var > Gradle property > google-auth.properties.
+        val googleAuthProps = Properties().apply {
+            val f = file("google-auth.properties")
+            if (f.exists()) f.inputStream().use { load(it) }
+        }
+        fun authValue(env: String): String =
+            (System.getenv(env) ?: (project.findProperty(env) as String?) ?: googleAuthProps.getProperty(env) ?: "")
+                .trim().replace("\\", "").replace("\"", "")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${authValue("YF_GOOGLE_WEB_CLIENT_ID")}\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"${authValue("NEXT_PUBLIC_FIREBASE_API_KEY")}\"")
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${authValue("NEXT_PUBLIC_FIREBASE_PROJECT_ID")}\"")
     }
 
     val fixedDebugKeystore = file("yfactory-debug.keystore")
@@ -94,6 +110,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
