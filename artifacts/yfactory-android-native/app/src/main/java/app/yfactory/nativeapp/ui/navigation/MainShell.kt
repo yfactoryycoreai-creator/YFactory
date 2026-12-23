@@ -92,6 +92,7 @@ import app.yfactory.nativeapp.data.local.ConversationEntity
 import app.yfactory.nativeapp.data.model.WorkspaceTab
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
+import app.yfactory.nativeapp.theme.LocalUiStrings
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.ObsidianBorder
 import app.yfactory.nativeapp.theme.ObsidianCard
@@ -103,6 +104,7 @@ import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.ui.account.AccountScreen
 import app.yfactory.nativeapp.ui.chat.AgentTasksBottomSheet
 import app.yfactory.nativeapp.ui.chat.AssignProjectSheet
 import app.yfactory.nativeapp.ui.chat.ChatScreen
@@ -130,6 +132,7 @@ private enum class SubScreen {
     API_KEYS,
     SETTINGS,
     ABOUT,
+    ACCOUNT,
     YNOTES,
     YAPPS,
     YMOTION,
@@ -159,7 +162,19 @@ fun MainShell(viewModel: ChatViewModel) {
     val statusBanner by viewModel.statusBanner.collectAsState()
     val agentTaskLogs by viewModel.agentTaskLogs.collectAsState()
 
+    val uiStrings = LocalUiStrings.current
+    var appliedDefaultScreen by rememberSaveable { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(WorkspaceTab.AGENT) }
+    androidx.compose.runtime.LaunchedEffect(settings.defaultStartScreen) {
+        if (!appliedDefaultScreen) {
+            activeTab = when (settings.defaultStartScreen) {
+                "images" -> WorkspaceTab.IMAGE
+                "stories" -> WorkspaceTab.STORIES
+                else -> WorkspaceTab.AGENT
+            }
+            appliedDefaultScreen = true
+        }
+    }
     var activeSubScreen by rememberSaveable { mutableStateOf(SubScreen.NONE) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
@@ -217,10 +232,13 @@ fun MainShell(viewModel: ChatViewModel) {
                     settings = settings,
                     configuredProviders = configuredProviders,
                     vaultManager = viewModel.vaultManager,
+                    providerRepository = yFactoryApp.providerRepository,
+                    providerRouter = yFactoryApp.providerRouter,
                     onSaveKey = viewModel::saveApiKey,
                     onDeleteKey = viewModel::deleteApiKey,
                     onSaveBaseUrl = viewModel::saveCustomBaseUrl,
                     onAddCustomModel = { provider, model -> viewModel.addCustomModel(provider, model, true) },
+                    onSaveRoutingConfig = viewModel::saveRoutingConfig,
                     onTestConnection = viewModel::testProviderConnection,
                     onLoadLiveModels = viewModel::loadLiveModels,
                     onBack = { activeSubScreen = SubScreen.NONE },
@@ -228,8 +246,22 @@ fun MainShell(viewModel: ChatViewModel) {
 
                 SubScreen.SETTINGS -> SettingsScreen(
                     settings = settings,
+                    vaultManager = viewModel.vaultManager,
+                    database = yFactoryApp.database,
+                    preferencesManager = yFactoryApp.preferencesManager,
                     onSaveSystemPrompt = viewModel::saveSystemPrompt,
                     onOpenApiKeys = { activeSubScreen = SubScreen.API_KEYS },
+                    onOpenMemory = { activeSubScreen = SubScreen.MEMORY },
+                    onOpenProfile = { activeSubScreen = SubScreen.ACCOUNT },
+                    onOpenAbout = { activeSubScreen = SubScreen.ABOUT },
+                    onBack = { activeSubScreen = SubScreen.NONE },
+                )
+
+                SubScreen.ACCOUNT -> AccountScreen(
+                    settings = settings,
+                    preferencesManager = yFactoryApp.preferencesManager,
+                    vaultManager = viewModel.vaultManager,
+                    authClient = yFactoryApp.authClient,
                     onBack = { activeSubScreen = SubScreen.NONE },
                 )
 
@@ -368,6 +400,15 @@ fun MainShell(viewModel: ChatViewModel) {
                 onOpenAbout = {
                     scope.launch { drawerState.close() }
                     activeSubScreen = SubScreen.ABOUT
+                },
+                onOpenAccount = {
+                    scope.launch { drawerState.close() }
+                    activeSubScreen = SubScreen.ACCOUNT
+                },
+                authBadge = if (settings.authMode == "better_auth") {
+                    settings.profileEmail.ifBlank { "Connecté" }
+                } else {
+                    uiStrings.localProfile
                 },
             )
         },
@@ -587,9 +628,9 @@ fun MainShell(viewModel: ChatViewModel) {
                     modifier = Modifier.fillMaxWidth().height(54.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BottomTabItem(WorkspaceTab.IMAGE.label, Icons.Rounded.AutoAwesome, activeTab == WorkspaceTab.IMAGE, { activeTab = WorkspaceTab.IMAGE }, Modifier.weight(1f))
-                    BottomTabItem(WorkspaceTab.AGENT.label, Icons.Rounded.SmartToy, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
-                    BottomTabItem(WorkspaceTab.STORIES.label, Icons.Rounded.AutoStories, activeTab == WorkspaceTab.STORIES, { activeTab = WorkspaceTab.STORIES }, Modifier.weight(1f))
+                    BottomTabItem(uiStrings.tabImages, Icons.Rounded.AutoAwesome, activeTab == WorkspaceTab.IMAGE, { activeTab = WorkspaceTab.IMAGE }, Modifier.weight(1f))
+                    BottomTabItem(uiStrings.tabAgent, Icons.Rounded.SmartToy, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
+                    BottomTabItem(uiStrings.tabStories, Icons.Rounded.AutoStories, activeTab == WorkspaceTab.STORIES, { activeTab = WorkspaceTab.STORIES }, Modifier.weight(1f))
                 }
             }
         }
@@ -694,7 +735,10 @@ private fun ConversationsDrawerContent(
     onOpenApiKeys: () -> Unit,
     onOpenSkills: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenAccount: () -> Unit = onOpenAbout,
+    authBadge: String = "Profil local",
 ) {
+    val uiStrings = LocalUiStrings.current
     var searchQuery by remember { mutableStateOf("") }
 
     val filtered = remember(conversations, searchQuery) {
@@ -852,15 +896,15 @@ private fun ConversationsDrawerContent(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DrawerFooterButton(Icons.Rounded.Settings, "Paramètres", TextSecondary, onOpenSettings, Modifier.weight(1f))
-                DrawerFooterButton(Icons.Rounded.Key, "Clés API", GoldPrimary, onOpenApiKeys, Modifier.weight(1f))
-                DrawerFooterButton(Icons.Rounded.Tune, "Skills", TextSecondary, onOpenSkills, Modifier.weight(1f))
+                DrawerFooterButton(Icons.Rounded.Settings, uiStrings.settings, TextSecondary, onOpenSettings, Modifier.weight(1f))
+                DrawerFooterButton(Icons.Rounded.Key, uiStrings.providerCenter, GoldPrimary, onOpenApiKeys, Modifier.weight(1f))
+                DrawerFooterButton(Icons.Rounded.Tune, uiStrings.skills, TextSecondary, onOpenSkills, Modifier.weight(1f))
             }
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenAbout() }
+                    .clickable { onOpenAccount() }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -868,7 +912,7 @@ private fun ConversationsDrawerContent(
                 Icon(Icons.Rounded.AccountCircle, null, tint = GoldPrimary, modifier = Modifier.size(22.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(userDisplayName, style = MaterialTheme.typography.labelLarge, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Stockage local chiffré", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Text(authBadge, style = MaterialTheme.typography.labelSmall, color = GoldPrimary)
                 }
             }
         }

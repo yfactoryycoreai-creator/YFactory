@@ -22,14 +22,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MemoryCheckpointEntity::class,
         YMotionEntity::class,
         YNoteTaskEntity::class,
+        ProviderKeyEntity::class,
+        CustomEndpointEntity::class,
+        PingHistoryEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class YFactoryDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun studioDao(): StudioDao
     abstract fun batch4Dao(): Batch4Dao
+    abstract fun providerDao(): ProviderDao
 
     companion object {
         @Volatile
@@ -238,6 +242,63 @@ abstract class YFactoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `provider_keys` (
+                        `id` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `vaultAlias` TEXT NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `isEnabledInChat` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `lastTestedAt` INTEGER,
+                        `lastLatencyMs` INTEGER,
+                        `lastStatusOk` INTEGER,
+                        `lastError` TEXT,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `custom_endpoints` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `baseUrl` TEXT NOT NULL,
+                        `protocol` TEXT NOT NULL,
+                        `modelIdsJson` TEXT NOT NULL,
+                        `defaultModelId` TEXT,
+                        `headerNamesJson` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ping_history` (
+                        `id` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `providerName` TEXT NOT NULL,
+                        `endpoint` TEXT NOT NULL,
+                        `latencyMs` INTEGER NOT NULL,
+                        `statusCode` INTEGER NOT NULL,
+                        `success` INTEGER NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `testedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): YFactoryDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -245,7 +306,7 @@ abstract class YFactoryDatabase : RoomDatabase() {
                     YFactoryDatabase::class.java,
                     "yfactory_native.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

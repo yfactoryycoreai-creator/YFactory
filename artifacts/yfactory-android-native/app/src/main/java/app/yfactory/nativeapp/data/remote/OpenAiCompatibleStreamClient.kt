@@ -42,10 +42,11 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         systemPrompt: String,
         includeOpenRouterHeaders: Boolean = false,
         chatPath: String = "/chat/completions",
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Flow<StreamEvent> = flow {
         val cleanBase = normalizeBaseUrl(baseUrl)
         if (cleanBase.isEmpty()) {
-            emit(StreamEvent.Failed("URL de base manquante pour $providerName. Configurez-la dans Clés API."))
+            emit(StreamEvent.Failed("URL de base manquante pour $providerName. Configurez-la dans Provider Center."))
             return@flow
         }
         val safePath = if (chatPath.startsWith("/")) chatPath else "/$chatPath"
@@ -121,6 +122,9 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         if (includeOpenRouterHeaders) {
             reqBuilder.header("HTTP-Referer", "https://yfactory.app")
             reqBuilder.header("X-Title", "YFactory Android")
+        }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k.trim(), v.trim())
         }
 
         val call = httpClient.newCall(reqBuilder.build())

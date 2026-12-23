@@ -22,6 +22,7 @@ class YSearchEngine(httpClient: OkHttpClient) {
         rawQuery: String,
         mode: SearchMode,
         llmJsonCaller: LlmJsonCaller?,
+        enabledSources: Set<String> = setOf("duckduckgo", "wikipedia", "github", "arxiv"),
         onActivityUpdate: (ActivitySummary) -> Unit = {},
     ): YSearchResponse {
         val startedAt = System.currentTimeMillis()
@@ -157,6 +158,7 @@ class YSearchEngine(httpClient: OkHttpClient) {
                 maxResults = if (isDeep) DEEP_WAVE1_MAX_SOURCES else WEB_MAX_RESULTS,
                 domainContext = domainContext,
                 wikiBudget = if (isDeep) 2 else 1,
+                enabledSources = enabledSources,
             )
             wikiUsed += w1WikiUsed
             wave1Count = w1Results.size
@@ -343,6 +345,7 @@ class YSearchEngine(httpClient: OkHttpClient) {
                             domainContext = domainContext,
                             skipWikipedia = wikiUsed >= 2,
                             wikiBudget = maxOf(0, 2 - wikiUsed),
+                            enabledSources = enabledSources,
                         )
                         wikiUsed += w3Wiki
                         diagnostics.addAll(w3Diags)

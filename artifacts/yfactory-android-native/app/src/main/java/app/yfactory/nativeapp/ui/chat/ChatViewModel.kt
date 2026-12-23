@@ -13,13 +13,17 @@ import app.yfactory.nativeapp.data.local.MemoryEntity
 import app.yfactory.nativeapp.data.local.MessageEntity
 import app.yfactory.nativeapp.data.local.PreferencesManager
 import app.yfactory.nativeapp.data.local.ProjectEntity
+import app.yfactory.nativeapp.data.local.ProviderRepository
 import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.model.AiProvider
+import app.yfactory.nativeapp.data.model.ProviderCatalog
 import app.yfactory.nativeapp.data.model.SearchMode
 import app.yfactory.nativeapp.data.remote.AiProviderRouter
 import app.yfactory.nativeapp.data.remote.ChatAttachment
 import app.yfactory.nativeapp.data.remote.ChatTurn
 import app.yfactory.nativeapp.data.remote.ConnectionTestResult
+import app.yfactory.nativeapp.data.remote.ProviderRouter
+import app.yfactory.nativeapp.data.remote.ProviderRoutingConfig
 import app.yfactory.nativeapp.data.remote.StreamEvent
 import app.yfactory.nativeapp.data.ysearch.ActivityStep
 import app.yfactory.nativeapp.data.ysearch.ActivitySummary
@@ -68,6 +72,7 @@ class ChatViewModel(
     private val ySearchEngine: YSearchEngine,
     val batch4Repository: Batch4Repository,
     val agentOrchestrator: AgentOrchestrator,
+    val providerRepository: ProviderRepository? = null,
 ) : ViewModel() {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -204,6 +209,12 @@ class ChatViewModel(
     fun saveSystemPrompt(prompt: String) {
         viewModelScope.launch {
             preferencesManager.setSystemPrompt(prompt)
+        }
+    }
+
+    fun saveRoutingConfig(config: ProviderRoutingConfig) {
+        viewModelScope.launch {
+            preferencesManager.setRoutingConfig(config)
         }
     }
 
@@ -493,6 +504,7 @@ class ChatViewModel(
                     rawQuery = userPrompt,
                     mode = searchMode,
                     llmJsonCaller = if (searchMode == SearchMode.DEEP) llmCaller else null,
+                    enabledSources = currentSettings.ysearchEnabledSources,
                     onActivityUpdate = { summary ->
                         currentActivity = summary
                         _streamingState.value = StreamingMessageState(
@@ -589,47 +601,102 @@ class ChatViewModel(
                 liveSources = currentSources,
             )
 
-            // Phase 2: Real-time SSE synthesis streaming
-            providerRouter.streamChat(
-                provider = provider,
-                modelId = modelId,
-                history = history,
-                settings = currentSettings,
-                systemPromptOverride = systemPromptOverride,
-            ).collect { event ->
-                when (event) {
-                    is StreamEvent.Delta -> {
-                        rawBuffer.append(event.text)
-                        val visible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
-                            FollowUpParser.stripFollowUpMarkerStreaming(rawBuffer.toString())
-                        } else {
-                            rawBuffer.toString()
-                        }
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiEmitMs >= 35L) {
-                            lastUiEmitMs = now
-                            _streamingState.value = StreamingMessageState(
-                                messageId = assistantMsg.id,
-                                conversationId = conversationId,
-                                content = visible,
-                                modelId = modelId,
-                                providerId = provider.id,
-                                searchMode = modeId,
-                                isSearching = false,
-                                activitySummary = currentActivity,
-                                liveSources = currentSources,
-                            )
-                        }
-                        if (now - lastDbSaveMs >= 650L) {
-                            lastDbSaveMs = now
-                            repository.updateMessageContent(assistantMsg.id, visible, false)
+            // Phase 2: Intelligent task routing + multi-key rotation + up to 3-hop failover SSE streaming
+            val routingConfig = currentSettings.routingConfig
+            val detectedTask = ProviderRouter.detectTaskType(
+                messages = history,
+                isDeepSearch = searchMode == SearchMode.DEEP,
+                hasTools = searchMode == SearchMode.AGENT,
+            )
+            val attemptPlan = ProviderRouter.buildAttemptPlan(
+                config = routingConfig,
+                primaryProviderId = provider.id,
+                primaryModelId = modelId,
+                taskType = detectedTask,
+            )
+
+            outer@ for ((planIdx, targetPair) in attemptPlan.withIndex()) {
+                val (targetProviderId, targetModelId) = targetPair
+                val targetAiProvider = ProviderCatalog.resolveAiProvider(targetProviderId)
+                    ?: AiProvider.fromId(targetProviderId)
+                val keyPool = providerRepository?.getDecryptedKeysInOrder(targetProviderId, chatOnly = true)
+                    .orEmpty()
+                    .ifEmpty { listOfNotNull(vaultManager.getApiKey(targetAiProvider.id)) }
+                val effectiveKeys = if (keyPool.isNotEmpty()) keyPool else listOf("")
+
+                for ((keyIdx, candidateKey) in effectiveKeys.withIndex()) {
+                    failedMessage = null
+                    val flow = if (candidateKey.isNotBlank()) {
+                        providerRouter.streamChatWithExplicitKey(
+                            provider = targetAiProvider,
+                            modelId = targetModelId,
+                            apiKey = candidateKey,
+                            baseUrl = currentSettings.effectiveBaseUrl(targetAiProvider),
+                            history = history,
+                            systemPrompt = systemPromptOverride ?: currentSettings.systemPrompt,
+                        )
+                    } else {
+                        providerRouter.streamChat(
+                            provider = targetAiProvider,
+                            modelId = targetModelId,
+                            history = history,
+                            settings = currentSettings,
+                            systemPromptOverride = systemPromptOverride,
+                        )
+                    }
+
+                    flow.collect { event ->
+                        when (event) {
+                            is StreamEvent.Delta -> {
+                                rawBuffer.append(event.text)
+                                val visible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
+                                    FollowUpParser.stripFollowUpMarkerStreaming(rawBuffer.toString())
+                                } else {
+                                    rawBuffer.toString()
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiEmitMs >= 35L) {
+                                    lastUiEmitMs = now
+                                    _streamingState.value = StreamingMessageState(
+                                        messageId = assistantMsg.id,
+                                        conversationId = conversationId,
+                                        content = visible,
+                                        modelId = targetModelId,
+                                        providerId = targetAiProvider.id,
+                                        searchMode = modeId,
+                                        isSearching = false,
+                                        activitySummary = currentActivity,
+                                        liveSources = currentSources,
+                                    )
+                                }
+                                if (now - lastDbSaveMs >= 650L) {
+                                    lastDbSaveMs = now
+                                    repository.updateMessageContent(assistantMsg.id, visible, false)
+                                }
+                            }
+
+                            StreamEvent.Completed -> Unit
+
+                            is StreamEvent.Failed -> {
+                                failedMessage = event.message
+                            }
                         }
                     }
 
-                    StreamEvent.Completed -> Unit
+                    if (failedMessage == null || rawBuffer.isNotEmpty()) {
+                        break@outer
+                    }
+                    val (recoverable, reason) = ProviderRouter.isRecoverableError(null, failedMessage)
+                    if (!recoverable) break@outer
 
-                    is StreamEvent.Failed -> {
-                        failedMessage = event.message
+                    if (keyIdx < effectiveKeys.lastIndex) {
+                        _statusBanner.value = "Rotation vers clé de secours #${keyIdx + 2} (${targetAiProvider.shortName})…"
+                        continue
+                    }
+                    ProviderRouter.recordCooldown(targetProviderId, targetModelId, reason, routingConfig.cooldownMinutes)
+                    if (planIdx < attemptPlan.lastIndex) {
+                        val nextTarget = attemptPlan[planIdx + 1]
+                        _statusBanner.value = "Basculement auto → ${nextTarget.first} (${nextTarget.second}) [$reason]"
                     }
                 }
             }
@@ -770,6 +837,7 @@ class ChatViewModel(
         private val ySearchEngine: YSearchEngine,
         private val batch4Repository: Batch4Repository,
         private val agentOrchestrator: AgentOrchestrator,
+        private val providerRepository: ProviderRepository? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -781,6 +849,7 @@ class ChatViewModel(
                 ySearchEngine = ySearchEngine,
                 batch4Repository = batch4Repository,
                 agentOrchestrator = agentOrchestrator,
+                providerRepository = providerRepository,
             ) as T
         }
     }

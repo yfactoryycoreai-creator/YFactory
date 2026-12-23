@@ -5,10 +5,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.yfactory.nativeapp.data.model.AiProvider
 import app.yfactory.nativeapp.data.model.SearchMode
+import app.yfactory.nativeapp.data.remote.ProviderRoutingConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -26,14 +30,34 @@ data class AppSettings(
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val imageProviderId: String = "",
     val imageModelId: String = "",
-    val higgsfieldWorkspaceUrl: String = "https://higgsfield.ai/create/video",
+    val higgsfieldWorkspaceUrl: String = DEFAULT_HIGGSFIELD_URL,
     val higgsfieldAccountLabel: String = "",
     val agentFullAccess: Boolean = true,
     val agentConnectStories: Boolean = false,
     val autoMemoryEnabled: Boolean = true,
     val userDisplayName: String = "Utilisateur local",
+    // --- Batch 4B Settings & Account ---
+    val languageCode: String = "fr",
+    val chatFontSizeSp: Float = 14.5f,
+    val defaultStartScreen: String = "agent",
+    val themeMode: String = "obsidian_gold",
+    val autoNavigate: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val biometricLockEnabled: Boolean = false,
+    val temperature: Float = 0.7f,
+    val maxTokens: Int = 4096,
+    val ttsVoiceEnabled: Boolean = false,
+    val ysearchEnabledSources: Set<String> = DEFAULT_YSEARCH_SOURCES,
+    val routingConfigJson: String = "",
+    val profileEmail: String = "",
+    val profileBio: String = "",
+    val profileAvatarColorHex: String = "#D4AF37",
+    val authMode: String = "local",
+    val authServerUrl: String = "",
 ) {
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
+    val routingConfig: ProviderRoutingConfig get() = ProviderRoutingConfig.fromJson(routingConfigJson)
+    val isRtl: Boolean get() = AppLocalization.isRtl(languageCode)
 
     fun effectiveBaseUrl(provider: AiProvider): String {
         val custom = customBaseUrls[provider.id]?.trim().orEmpty()
@@ -55,6 +79,18 @@ data class AppSettings(
                 "Réponds dans la langue de l'utilisateur (français, arabe ou anglais) " +
                 "avec une mise en forme Markdown propre et structurée."
         const val DEFAULT_HIGGSFIELD_URL = "https://higgsfield.ai/create/video"
+        val TEXT_SIZE_OPTIONS: List<Float> = listOf(13f, 14.5f, 16f, 17.5f, 19f)
+        val DEFAULT_YSEARCH_SOURCES: Set<String> = setOf("duckduckgo", "wikipedia", "github", "arxiv")
+        val THEME_OPTIONS: List<Pair<String, String>> = listOf(
+            "obsidian_gold" to "Obsidian Gold",
+            "amoled_black" to "AMOLED Pure Black",
+            "light" to "Clair",
+        )
+        val DEFAULT_SCREEN_OPTIONS: List<Pair<String, String>> = listOf(
+            "agent" to "Agent",
+            "images" to "Images",
+            "stories" to "Mes histoires",
+        )
     }
 }
 
@@ -71,6 +107,8 @@ class PreferencesManager(private val context: Context) {
         val customModels = decodeStringListMap(prefs[KEY_CUSTOM_MODELS])
         val fetchedModels = decodeStringListMap(prefs[KEY_FETCHED_MODELS])
         val systemPrompt = prefs[KEY_SYSTEM_PROMPT] ?: AppSettings.DEFAULT_SYSTEM_PROMPT
+        val rawSize = prefs[KEY_FONT_SIZE_SP] ?: 14.5f
+        val safeSize = if (rawSize in AppSettings.TEXT_SIZE_OPTIONS) rawSize else 14.5f
         AppSettings(
             activeProviderId = provider.id,
             activeModelId = modelId,
@@ -89,6 +127,23 @@ class PreferencesManager(private val context: Context) {
             agentConnectStories = prefs[KEY_AGENT_CONNECT_STORIES] ?: false,
             autoMemoryEnabled = prefs[KEY_AUTO_MEMORY] ?: true,
             userDisplayName = prefs[KEY_USER_DISPLAY_NAME]?.ifBlank { "Utilisateur local" } ?: "Utilisateur local",
+            languageCode = prefs[KEY_LANGUAGE_CODE]?.ifBlank { "fr" } ?: "fr",
+            chatFontSizeSp = safeSize,
+            defaultStartScreen = prefs[KEY_DEFAULT_START_SCREEN]?.takeIf { it in setOf("agent", "images", "stories") } ?: "agent",
+            themeMode = prefs[KEY_THEME_MODE]?.takeIf { it in setOf("obsidian_gold", "amoled_black", "light") } ?: "obsidian_gold",
+            autoNavigate = prefs[KEY_AUTO_NAVIGATE] ?: true,
+            hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
+            biometricLockEnabled = prefs[KEY_BIOMETRIC_LOCK] ?: false,
+            temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0f, 2f),
+            maxTokens = (prefs[KEY_MAX_TOKENS] ?: 4096).coerceIn(256, 32768),
+            ttsVoiceEnabled = prefs[KEY_TTS_VOICE_ENABLED] ?: false,
+            ysearchEnabledSources = prefs[KEY_YSEARCH_SOURCES] ?: AppSettings.DEFAULT_YSEARCH_SOURCES,
+            routingConfigJson = prefs[KEY_ROUTING_CONFIG_JSON].orEmpty(),
+            profileEmail = prefs[KEY_PROFILE_EMAIL].orEmpty(),
+            profileBio = prefs[KEY_PROFILE_BIO].orEmpty(),
+            profileAvatarColorHex = prefs[KEY_PROFILE_AVATAR_COLOR]?.ifBlank { "#D4AF37" } ?: "#D4AF37",
+            authMode = prefs[KEY_AUTH_MODE]?.takeIf { it in setOf("local", "better_auth") } ?: "local",
+            authServerUrl = prefs[KEY_AUTH_SERVER_URL].orEmpty(),
         )
     }
 
@@ -123,9 +178,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setSearchMode(mode: SearchMode) {
-        context.dataStore.edit { prefs ->
-            prefs[KEY_SEARCH_MODE] = mode.id
-        }
+        context.dataStore.edit { prefs -> prefs[KEY_SEARCH_MODE] = mode.id }
     }
 
     suspend fun setCustomBaseUrl(providerId: String, baseUrl: String) {
@@ -189,6 +242,90 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    // --- Batch 4B setters ---
+    suspend fun setLanguageCode(code: String) {
+        val valid = AppLocalization.find(code).code
+        context.dataStore.edit { prefs -> prefs[KEY_LANGUAGE_CODE] = valid }
+    }
+
+    suspend fun setChatFontSizeSp(sizeSp: Float) {
+        val safe = if (sizeSp in AppSettings.TEXT_SIZE_OPTIONS) sizeSp else 14.5f
+        context.dataStore.edit { prefs -> prefs[KEY_FONT_SIZE_SP] = safe }
+    }
+
+    suspend fun setDefaultStartScreen(screen: String) {
+        val safe = screen.takeIf { it in setOf("agent", "images", "stories") } ?: "agent"
+        context.dataStore.edit { prefs -> prefs[KEY_DEFAULT_START_SCREEN] = safe }
+    }
+
+    suspend fun setThemeMode(mode: String) {
+        val safe = mode.takeIf { it in setOf("obsidian_gold", "amoled_black", "light") } ?: "obsidian_gold"
+        context.dataStore.edit { prefs -> prefs[KEY_THEME_MODE] = safe }
+    }
+
+    suspend fun setAutoNavigate(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AUTO_NAVIGATE] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setBiometricLockEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_BIOMETRIC_LOCK] = enabled }
+    }
+
+    suspend fun setTemperature(value: Float) {
+        context.dataStore.edit { prefs -> prefs[KEY_TEMPERATURE] = value.coerceIn(0f, 2f) }
+    }
+
+    suspend fun setMaxTokens(tokens: Int) {
+        context.dataStore.edit { prefs -> prefs[KEY_MAX_TOKENS] = tokens.coerceIn(256, 32768) }
+    }
+
+    suspend fun setTtsVoiceEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_TTS_VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun toggleYSearchSource(sourceId: String, enabled: Boolean) {
+        val allowed = AppSettings.DEFAULT_YSEARCH_SOURCES
+        if (sourceId !in allowed) return
+        context.dataStore.edit { prefs ->
+            val current = (prefs[KEY_YSEARCH_SOURCES] ?: allowed).toMutableSet()
+            if (enabled) current.add(sourceId) else current.remove(sourceId)
+            prefs[KEY_YSEARCH_SOURCES] = current
+        }
+    }
+
+    suspend fun setRoutingConfig(config: ProviderRoutingConfig) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_ROUTING_CONFIG_JSON] = config.toJson()
+        }
+    }
+
+    suspend fun setLocalProfile(
+        displayName: String,
+        email: String,
+        bio: String,
+        avatarColorHex: String,
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_USER_DISPLAY_NAME] = displayName.trim().take(60).ifEmpty { "Utilisateur local" }
+            prefs[KEY_PROFILE_EMAIL] = email.trim().take(120)
+            prefs[KEY_PROFILE_BIO] = bio.trim().take(180)
+            prefs[KEY_PROFILE_AVATAR_COLOR] = avatarColorHex.trim().ifEmpty { "#D4AF37" }
+        }
+    }
+
+    suspend fun setAuthState(mode: String, serverUrl: String, displayName: String? = null, email: String? = null) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_AUTH_MODE] = if (mode == "better_auth") "better_auth" else "local"
+            prefs[KEY_AUTH_SERVER_URL] = serverUrl.trim().trimEnd('/')
+            if (!displayName.isNullOrBlank()) prefs[KEY_USER_DISPLAY_NAME] = displayName.trim().take(60)
+            if (email != null) prefs[KEY_PROFILE_EMAIL] = email.trim().take(120)
+        }
+    }
+
     private fun decodeStringMap(raw: String?): Map<String, String> =
         if (raw.isNullOrBlank()) emptyMap()
         else runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
@@ -213,5 +350,22 @@ class PreferencesManager(private val context: Context) {
         private val KEY_AGENT_CONNECT_STORIES = booleanPreferencesKey("agent_connect_stories")
         private val KEY_AUTO_MEMORY = booleanPreferencesKey("auto_memory_enabled")
         private val KEY_USER_DISPLAY_NAME = stringPreferencesKey("user_display_name")
+        private val KEY_LANGUAGE_CODE = stringPreferencesKey("app_language_code")
+        private val KEY_FONT_SIZE_SP = floatPreferencesKey("chat_font_size_sp")
+        private val KEY_DEFAULT_START_SCREEN = stringPreferencesKey("default_start_screen")
+        private val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        private val KEY_AUTO_NAVIGATE = booleanPreferencesKey("auto_navigate")
+        private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        private val KEY_BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock_enabled")
+        private val KEY_TEMPERATURE = floatPreferencesKey("ai_temperature")
+        private val KEY_MAX_TOKENS = intPreferencesKey("ai_max_tokens")
+        private val KEY_TTS_VOICE_ENABLED = booleanPreferencesKey("tts_voice_enabled")
+        private val KEY_YSEARCH_SOURCES = stringSetPreferencesKey("ysearch_enabled_sources")
+        private val KEY_ROUTING_CONFIG_JSON = stringPreferencesKey("provider_routing_config_json")
+        private val KEY_PROFILE_EMAIL = stringPreferencesKey("profile_email")
+        private val KEY_PROFILE_BIO = stringPreferencesKey("profile_bio")
+        private val KEY_PROFILE_AVATAR_COLOR = stringPreferencesKey("profile_avatar_color")
+        private val KEY_AUTH_MODE = stringPreferencesKey("auth_mode")
+        private val KEY_AUTH_SERVER_URL = stringPreferencesKey("auth_server_url")
     }
 }

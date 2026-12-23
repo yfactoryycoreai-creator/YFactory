@@ -5,11 +5,13 @@ import app.yfactory.nativeapp.data.agent.AgentOrchestrator
 import app.yfactory.nativeapp.data.local.Batch4Repository
 import app.yfactory.nativeapp.data.local.ChatRepository
 import app.yfactory.nativeapp.data.local.PreferencesManager
+import app.yfactory.nativeapp.data.local.ProviderRepository
 import app.yfactory.nativeapp.data.local.StudioRepository
 import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.local.YFactoryDatabase
 import app.yfactory.nativeapp.data.mcp.McpClient
 import app.yfactory.nativeapp.data.remote.AiProviderRouter
+import app.yfactory.nativeapp.data.remote.BetterAuthClient
 import app.yfactory.nativeapp.data.remote.ImageGenerationClient
 import app.yfactory.nativeapp.data.ymotion.FreeMediaClient
 import app.yfactory.nativeapp.data.ysearch.YSearchEngine
@@ -25,9 +27,11 @@ class YFactoryApp : Application() {
     val repository: ChatRepository by lazy { ChatRepository(database.chatDao()) }
     val studioRepository: StudioRepository by lazy { StudioRepository(database.studioDao()) }
     val vaultManager: VaultManager by lazy { VaultManager(this) }
+    val providerRepository: ProviderRepository by lazy { ProviderRepository(database.providerDao(), vaultManager) }
     val batch4Repository: Batch4Repository by lazy { Batch4Repository(database.batch4Dao(), vaultManager) }
     val preferencesManager: PreferencesManager by lazy { PreferencesManager(this) }
     val providerRouter: AiProviderRouter by lazy { AiProviderRouter(vaultManager) }
+    val authClient: BetterAuthClient by lazy { BetterAuthClient(providerRouter.httpClient) }
     val imageClient: ImageGenerationClient by lazy {
         ImageGenerationClient(this, vaultManager, providerRouter)
     }
@@ -46,9 +50,10 @@ class YFactoryApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // Pre-seed the 8 exact built-in skills idempotently off the main thread
+        // Pre-seed built-in skills and migrate any legacy single API keys into multi-key pool
         appScope.launch {
             runCatching { batch4Repository.ensureBuiltInSkillsSeeded() }
+            runCatching { providerRepository.migrateLegacyVaultKeysIfNeeded() }
         }
     }
 }

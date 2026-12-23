@@ -399,4 +399,108 @@ class AiProviderRouter(
             )
         }
     }
+
+    /**
+     * Streams a chat turn using an explicit API key override (used for multi-key failover rotation).
+     */
+    fun streamChatWithExplicitKey(
+        provider: AiProvider,
+        modelId: String,
+        apiKey: String?,
+        baseUrl: String,
+        history: List<ChatTurn>,
+        systemPrompt: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Flow<StreamEvent> {
+        val cleanModel = modelId.trim().ifEmpty { provider.defaultModels.firstOrNull().orEmpty() }
+        return when (provider) {
+            AiProvider.GEMINI, AiProvider.GOOGLE -> geminiClient.streamChat(
+                baseUrl = baseUrl,
+                apiKey = apiKey.orEmpty(),
+                modelId = cleanModel,
+                history = history,
+                systemPrompt = systemPrompt,
+            )
+            AiProvider.ANTHROPIC -> anthropicClient.streamChat(
+                baseUrl = baseUrl,
+                apiKey = apiKey.orEmpty(),
+                modelId = cleanModel,
+                history = history,
+                systemPrompt = systemPrompt,
+            )
+            else -> {
+                val (resolvedBase, effectiveKey, chatPath) = resolveEffectiveEndpoint(provider, baseUrl, apiKey)
+                openAiClient.streamChat(
+                    providerName = provider.displayName,
+                    baseUrl = resolvedBase,
+                    apiKey = effectiveKey,
+                    modelId = cleanModel,
+                    history = history,
+                    systemPrompt = systemPrompt,
+                    includeOpenRouterHeaders = provider == AiProvider.OPENROUTER,
+                    chatPath = chatPath,
+                    extraHeaders = extraHeaders,
+                )
+            }
+        }
+    }
+
+    /**
+     * Measures real HTTP round-trip latency in ms against a provider or custom endpoint.
+     */
+    suspend fun pingEndpoint(
+        providerName: String,
+        baseUrl: String,
+        protocol: String,
+        apiKey: String?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Triple<Boolean, Long, Pair<Int, String>> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) {
+            return@withContext Triple(false, 0L, 0 to "URL de base manquante")
+        }
+        val probeUrl = when (protocol.lowercase()) {
+            "gemini" -> "$cleanBase/models"
+            "anthropic" -> "$cleanBase/models"
+            else -> "$cleanBase/models"
+        }
+        val reqBuilder = Request.Builder().url(probeUrl).get()
+        if (!apiKey.isNullOrBlank()) {
+            when (protocol.lowercase()) {
+                "gemini" -> reqBuilder.header("x-goog-api-key", apiKey.trim())
+                "anthropic" -> {
+                    reqBuilder.header("x-api-key", apiKey.trim())
+                    reqBuilder.header("anthropic-version", "2023-06-01")
+                }
+                else -> reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+            }
+        }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k.trim(), v.trim())
+        }
+
+        val started = System.currentTimeMillis()
+        runCatching {
+            httpClient.newBuilder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .build()
+                .newCall(reqBuilder.build())
+                .execute()
+                .use { resp ->
+                    val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                    // 200..299 or 404/405 on /models means server reachable & TLS ok
+                    val ok = resp.isSuccessful || resp.code in listOf(404, 405)
+                    val msg = if (resp.isSuccessful) {
+                        "OK · ${elapsed}ms (HTTP ${resp.code})"
+                    } else {
+                        HttpErrorFormatter.formatHttpError(providerName, resp.code, resp.body?.string())
+                    }
+                    Triple(ok, elapsed, resp.code to msg)
+                }
+        }.getOrElse { err ->
+            val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            Triple(false, elapsed, 0 to HttpErrorFormatter.formatThrowable(providerName, err))
+        }
+    }
 }

@@ -30,6 +30,7 @@ data class ConnectionTestResult(
     val success: Boolean,
     val message: String,
     val discoveredModels: List<String> = emptyList(),
+    val latencyMs: Long = 0L,
 )
 
 data class ModelListResult(
