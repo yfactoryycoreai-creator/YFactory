@@ -1,0 +1,214 @@
+package app.yfactory.nativeapp.data.remote
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+
+/**
+ * Direct SSE client for OpenAI, DeepSeek, OpenRouter, and any Custom
+ * OpenAI-compatible gateway (Groq, Mistral, Together, Ollama, vLLM, etc.).
+ */
+class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    fun streamChat(
+        providerName: String,
+        baseUrl: String,
+        apiKey: String?,
+        modelId: String,
+        history: List<ChatTurn>,
+        systemPrompt: String,
+        includeOpenRouterHeaders: Boolean = false,
+    ): Flow<StreamEvent> = flow {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        if (cleanBase.isEmpty()) {
+            emit(StreamEvent.Failed("URL de base manquante pour $providerName. Configurez-la dans Clés API."))
+            return@flow
+        }
+        val url = "$cleanBase/chat/completions"
+
+        val bodyJson = buildJsonObject {
+            put("model", modelId.trim())
+            put("stream", true)
+            put(
+                "messages",
+                buildJsonArray {
+                    if (systemPrompt.isNotBlank()) {
+                        addJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        }
+                    }
+                    history.filter { it.role == "user" || it.role == "assistant" }.forEach { turn ->
+                        addJsonObject {
+                            put("role", turn.role)
+                            put("content", turn.content)
+                        }
+                    }
+                },
+            )
+        }.toString()
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .header("Accept", "text/event-stream")
+        if (!apiKey.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        if (includeOpenRouterHeaders) {
+            reqBuilder.header("HTTP-Referer", "https://yfactory.app")
+            reqBuilder.header("X-Title", "YFactory Native Android")
+        }
+
+        val call = httpClient.newCall(reqBuilder.build())
+        val completionHandle = currentCoroutineContext().job.invokeOnCompletion {
+            call.cancel()
+        }
+
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errBody = runCatching { response.body?.string() }.getOrNull()
+                    emit(StreamEvent.Failed(HttpErrorFormatter.formatHttpError(providerName, response.code, errBody)))
+                    return@flow
+                }
+                val stream = response.body?.byteStream()
+                    ?: run {
+                        emit(StreamEvent.Failed("Réponse vide reçue de $providerName."))
+                        return@flow
+                    }
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    var emittedAny = false
+                    while (currentCoroutineContext().isActive) {
+                        val line = reader.readLine() ?: break
+                        val payload = SseParser.extractDataPayload(line) ?: continue
+                        if (payload == "[DONE]") break
+                        val inlineErr = SseParser.parseInlineError(payload)
+                        if (inlineErr != null) {
+                            emit(StreamEvent.Failed("$providerName: $inlineErr"))
+                            return@flow
+                        }
+                        val delta = SseParser.parseOpenAiDelta(payload)
+                        if (!delta.isNullOrEmpty()) {
+                            emittedAny = true
+                            emit(StreamEvent.Delta(delta))
+                        }
+                    }
+                    if (!emittedAny && currentCoroutineContext().isActive) {
+                        emit(StreamEvent.Failed("Aucun texte retourné par $providerName ($modelId)."))
+                        return@flow
+                    }
+                }
+            }
+            if (currentCoroutineContext().isActive) {
+                emit(StreamEvent.Completed)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (currentCoroutineContext().isActive) {
+                emit(StreamEvent.Failed(HttpErrorFormatter.formatThrowable(providerName, t)))
+            }
+        } finally {
+            completionHandle.dispose()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun fetchModels(
+        providerName: String,
+        baseUrl: String,
+        apiKey: String?,
+        includeOpenRouterHeaders: Boolean = false,
+    ): ModelListResult = withContext(Dispatchers.IO) {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        if (cleanBase.isEmpty()) {
+            return@withContext ModelListResult(
+                success = false,
+                error = "URL de base manquante pour $providerName.",
+            )
+        }
+        val reqBuilder = Request.Builder().url("$cleanBase/models").get()
+        if (!apiKey.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        if (includeOpenRouterHeaders) {
+            reqBuilder.header("HTTP-Referer", "https://yfactory.app")
+            reqBuilder.header("X-Title", "YFactory Native Android")
+        }
+
+        runCatching {
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext ModelListResult(
+                        success = false,
+                        error = HttpErrorFormatter.formatHttpError(providerName, response.code, body),
+                    )
+                }
+                val root = json.parseToJsonElement(body).jsonObject
+                val data = root["data"]?.jsonArray ?: return@withContext ModelListResult(
+                    success = true,
+                    models = emptyList(),
+                )
+                val ids = data.mapNotNull { el ->
+                    el.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
+                }.distinct().sorted()
+                ModelListResult(success = true, models = ids)
+            }
+        }.getOrElse {
+            ModelListResult(
+                success = false,
+                error = HttpErrorFormatter.formatThrowable(providerName, it),
+            )
+        }
+    }
+
+    suspend fun testConnection(
+        providerName: String,
+        baseUrl: String,
+        apiKey: String?,
+        includeOpenRouterHeaders: Boolean = false,
+    ): ConnectionTestResult {
+        val result = fetchModels(providerName, baseUrl, apiKey, includeOpenRouterHeaders)
+        return if (result.success) {
+            ConnectionTestResult(
+                success = true,
+                message = "Connexion réussie (${result.models.size} modèles détectés)",
+                discoveredModels = result.models,
+            )
+        } else {
+            ConnectionTestResult(
+                success = false,
+                message = result.error ?: "Échec de connexion $providerName.",
+            )
+        }
+    }
+
+    private fun normalizeBaseUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        return trimmed.removeSuffix("/chat/completions").trimEnd('/')
+    }
+}
