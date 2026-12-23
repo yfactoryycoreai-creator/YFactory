@@ -68,9 +68,9 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,6 +82,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -552,8 +554,8 @@ private fun EmptyWelcomeState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        YFactoryLogoBadge(size = 64.dp)
-        Spacer(modifier = Modifier.height(16.dp))
+        YFactoryLogoBadge(size = 58.dp)
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = "Bonjour !",
             style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -562,10 +564,10 @@ private fun EmptyWelcomeState(
         )
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Exact 3 quick-launch tool cards directly below greeting: YApps | YNotes | YMotion
+        // ONE sleek horizontal row of 3 equal-width compact pills: YApps | YNotes | YMotion
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             QuickToolLaunchCard(
                 label = "YApps",
@@ -589,7 +591,7 @@ private fun EmptyWelcomeState(
 
         // Show CTA ONLY when zero API keys are saved
         if (!hasAnySavedKey) {
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(100.dp))
@@ -601,6 +603,7 @@ private fun EmptyWelcomeState(
                     text = "Configurer une clé API",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = OnGold,
+                    maxLines = 1,
                 )
             }
         }
@@ -614,30 +617,25 @@ private fun QuickToolLaunchCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
             .clickable { onClick() }
-            .padding(vertical = 16.dp, horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(GoldContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = label, tint = GoldPrimary, modifier = Modifier.size(20.dp))
-        }
+        Icon(icon, contentDescription = label, tint = GoldPrimary, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = TextPrimary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1008,6 +1006,7 @@ private fun CompactFormatBadge(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun IsolatedComposer(
     draft: String,
@@ -1030,14 +1029,15 @@ private fun IsolatedComposer(
     onStop: () -> Unit,
 ) {
     val canSend = draft.trim().isNotEmpty() || pendingAttachments.isNotEmpty()
+    var showAgentOptionsSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(ObsidianSurface)
             .border(width = 0.5.dp, color = ObsidianBorder)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Removable pending attachment chips
         if (pendingAttachments.isNotEmpty()) {
@@ -1099,7 +1099,7 @@ private fun IsolatedComposer(
             }
         }
 
-        // Segmented mode bar: Off | Web | Deep | Agent IA + quick shortcuts
+        // STRICTLY ONE single clean row above input capsule: Off | Web | Deep | Agent IA (+ tiny inline tune chip when Agent IA active)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1112,7 +1112,7 @@ private fun IsolatedComposer(
                     .clip(RoundedCornerShape(100.dp))
                     .background(ObsidianCard)
                     .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-                    .padding(2.dp),
+                    .padding(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SearchMode.entries.forEach { mode ->
@@ -1122,14 +1122,14 @@ private fun IsolatedComposer(
                             .clip(RoundedCornerShape(100.dp))
                             .background(if (selected) GoldContainer else Color.Transparent)
                             .clickable { onSearchModeChange(mode) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         when (mode) {
-                            SearchMode.WEB -> Icon(Icons.Rounded.Public, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(12.dp))
-                            SearchMode.DEEP -> Icon(Icons.Rounded.TravelExplore, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(12.dp))
-                            SearchMode.AGENT -> Icon(Icons.Rounded.SmartToy, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(12.dp))
+                            SearchMode.WEB -> Icon(Icons.Rounded.Public, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(13.dp))
+                            SearchMode.DEEP -> Icon(Icons.Rounded.TravelExplore, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(13.dp))
+                            SearchMode.AGENT -> Icon(Icons.Rounded.AutoAwesome, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(13.dp))
                             SearchMode.OFF -> Unit
                         }
                         Text(
@@ -1144,42 +1144,33 @@ private fun IsolatedComposer(
                     }
                 }
             }
-        }
 
-        // Agent IA context pills when Agent IA mode is active
-        AnimatedVisibility(visible = searchMode == SearchMode.AGENT) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ContextTogglePill(
-                    label = "Accès complet à l'agent",
-                    active = agentFullAccess,
-                    onClick = { onToggleAgentFullAccess(!agentFullAccess) },
-                )
-                ContextTogglePill(
-                    label = "Connecté à vos histoires",
-                    active = agentConnectStories,
-                    onClick = { onToggleAgentStories(!agentConnectStories) },
-                )
+            if (searchMode == SearchMode.AGENT) {
+                val activeCount = (if (agentFullAccess) 1 else 0) + (if (agentConnectStories) 1 else 0)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100.dp))
+                        .background(if (activeCount > 0) GoldContainer else ObsidianCard)
+                        .border(1.dp, if (activeCount > 0) GoldPrimary.copy(alpha = 0.55f) else ObsidianBorder, RoundedCornerShape(100.dp))
+                        .clickable { showAgentOptionsSheet = true }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Rounded.Tune, "Options Agent IA", tint = if (activeCount > 0) GoldPrimary else TextSecondary, modifier = Modifier.size(14.dp))
+                    if (activeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(GoldPrimary),
+                        )
+                    }
+                }
             }
         }
 
-        // Quick-access shortcut chips row: Image | Mes histoires | Connecteurs
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            ShortcutChip("Image", Icons.Rounded.AutoAwesome, onOpenImageTab)
-            ShortcutChip("Mes histoires", Icons.Rounded.AutoStories, onOpenStoriesTab)
-            ShortcutChip("Connecteurs", Icons.Rounded.Hub, onOpenConnectors)
-        }
-
-        // Sleek rounded input capsule with + | input | mic | gold voice/send/stop
+        // Sleek rounded input capsule with + | generously padded input | mic | circular Warm Gold Voice/Send/Stop
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
@@ -1187,7 +1178,7 @@ private fun IsolatedComposer(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(ObsidianRaised)
                     .border(1.dp, ObsidianBorder, CircleShape)
@@ -1203,14 +1194,14 @@ private fun IsolatedComposer(
                     .clip(RoundedCornerShape(24.dp))
                     .background(ObsidianRaised)
                     .border(1.dp, ObsidianBorder, RoundedCornerShape(24.dp))
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 15.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 34.dp, max = 132.dp)
-                        .padding(vertical = 7.dp),
+                        .heightIn(min = 38.dp, max = 132.dp)
+                        .padding(vertical = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (draft.isEmpty()) {
@@ -1218,7 +1209,7 @@ private fun IsolatedComposer(
                             text = when (searchMode) {
                                 SearchMode.WEB -> "Rechercher sur le web…"
                                 SearchMode.DEEP -> "Recherche approfondie…"
-                                SearchMode.AGENT -> "Donnez une mission à l'Agent IA…"
+                                SearchMode.AGENT -> "Mission Agent IA…"
                                 SearchMode.OFF -> "Écrivez un message..."
                             },
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.5.sp),
@@ -1242,7 +1233,7 @@ private fun IsolatedComposer(
 
                 IconButton(
                     onClick = onVoiceInput,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Mic,
@@ -1252,13 +1243,11 @@ private fun IsolatedComposer(
                     )
                 }
 
-                val buttonBg = if (isStreaming || canSend) GoldPrimary else GoldPrimary.copy(alpha = 0.2f)
-                val buttonTint = if (isStreaming || canSend) OnGold else GoldPrimary
                 Box(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(buttonBg)
+                        .background(GoldPrimary)
                         .clickable {
                             when {
                                 isStreaming -> onStop()
@@ -1279,70 +1268,76 @@ private fun IsolatedComposer(
                             canSend -> "Envoyer"
                             else -> "Mode vocal"
                         },
-                        tint = buttonTint,
+                        tint = OnGold,
                         modifier = Modifier.size(19.dp),
                     )
                 }
             }
         }
     }
-}
 
-@Composable
-private fun ContextTogglePill(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(100.dp))
-            .background(if (active) GoldContainer else ObsidianCard)
-            .border(1.dp, if (active) GoldPrimary else ObsidianBorder, RoundedCornerShape(100.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = if (active) Icons.Rounded.Check else Icons.Rounded.Add,
-            contentDescription = null,
-            tint = if (active) GoldPrimary else TextTertiary,
-            modifier = Modifier.size(12.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (active) GoldPrimary else TextSecondary,
-            maxLines = 1,
-            softWrap = false,
-        )
+    if (showAgentOptionsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAgentOptionsSheet = false },
+            sheetState = sheetState,
+            containerColor = ObsidianSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Options Agent IA",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                )
+                AgentToggleSheetRow(
+                    title = "Accès complet à l'agent",
+                    subtitle = "Autorise la lecture et la création dans YApps, YNotes, Mémoire et Connecteurs.",
+                    checked = agentFullAccess,
+                    onCheckedChange = onToggleAgentFullAccess,
+                )
+                AgentToggleSheetRow(
+                    title = "Connecté à vos histoires",
+                    subtitle = "Permet à l'agent de consulter et d'enrichir vos histoires et scènes.",
+                    checked = agentConnectStories,
+                    onCheckedChange = onToggleAgentStories,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
     }
 }
 
 @Composable
-private fun ShortcutChip(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
+private fun AgentToggleSheetRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(100.dp))
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .border(1.dp, if (checked) GoldPrimary.copy(alpha = 0.4f) else ObsidianBorder, RoundedCornerShape(14.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, null, tint = GoldPrimary, modifier = Modifier.size(12.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-            maxLines = 1,
-            softWrap = false,
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = OnGold, checkedTrackColor = GoldPrimary),
         )
     }
 }

@@ -106,14 +106,14 @@ class ProviderRepository(
 
     suspend fun getDecryptedKeysInOrder(providerId: String, chatOnly: Boolean = true): List<String> {
         val normId = ProviderCatalog.normalizeId(providerId)
-        val storageId = ProviderCatalog.toCanonicalStorageId(normId)
-        val fromDb = dao.getKeysForProviderOnce(normId)
+        val allIds = ProviderCatalog.legacyKeyIdsFor(normId)
+        val fromDb = allIds.flatMap { id -> dao.getKeysForProviderOnce(id) }
+            .distinctBy { it.id }
             .filter { it.isEnabled && (!chatOnly || it.isEnabledInChat) }
             .sortedBy { it.orderIndex }
             .mapNotNull { vaultManager.getSecretByAlias(it.vaultAlias) }
-        val legacy = vaultManager.getApiKey(storageId)
-            ?: vaultManager.getApiKey(normId)
-        return (fromDb + listOfNotNull(legacy))
+        val legacyKeys = allIds.mapNotNull { vaultManager.getApiKey(it) }
+        return (fromDb + legacyKeys)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -127,7 +127,9 @@ class ProviderRepository(
         val configured = vaultManager.configuredProviders.value
         for (rawId in configured) {
             val normId = ProviderCatalog.normalizeId(rawId)
-            val existing = dao.getKeysForProviderOnce(normId)
+            val existing = ProviderCatalog.legacyKeyIdsFor(normId)
+                .flatMap { dao.getKeysForProviderOnce(it) }
+                .distinctBy { it.id }
             if (existing.isNotEmpty()) continue
             val secret = vaultManager.getApiKey(rawId) ?: continue
             val id = UUID.randomUUID().toString()
@@ -150,7 +152,9 @@ class ProviderRepository(
     private suspend fun syncPrimaryKeyToLegacySlot(providerId: String) {
         val normId = ProviderCatalog.normalizeId(providerId)
         val storageId = ProviderCatalog.toCanonicalStorageId(normId)
-        val remaining = dao.getKeysForProviderOnce(normId)
+        val remaining = ProviderCatalog.legacyKeyIdsFor(normId)
+            .flatMap { dao.getKeysForProviderOnce(it) }
+            .distinctBy { it.id }
             .filter { it.isEnabled }
             .sortedBy { it.orderIndex }
         val firstSecret = remaining.firstNotNullOfOrNull { vaultManager.getSecretByAlias(it.vaultAlias) }

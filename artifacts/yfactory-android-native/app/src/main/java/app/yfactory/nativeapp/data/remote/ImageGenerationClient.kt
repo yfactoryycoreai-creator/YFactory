@@ -132,14 +132,15 @@ class ImageGenerationClient(
             options += POLLINATIONS_OPTION
         }
         AiProvider.imageProviders.forEach { provider ->
-            val hasKey = provider.id in configuredProviders ||
+            val hasKey = app.yfactory.nativeapp.data.model.ProviderCatalog.legacyKeyIdsFor(provider.id).any { it in configuredProviders } ||
                 (provider == AiProvider.CUSTOM && settings.effectiveBaseUrl(provider).isNotBlank())
             if (!hasKey) return@forEach
 
-            val customImageModels = settings.customModels[provider.id].orEmpty()
+            val aliasKeys = (listOf(provider.id) + provider.legacyAliases).distinct()
+            val customImageModels = aliasKeys.flatMap { settings.customModels[it].orEmpty() }
                 .filter { isLikelyImageModel(it) }
             val defaults = provider.defaultImageModels
-            val models = (customImageModels + defaults).distinct()
+            val models = (customImageModels + defaults).distinctBy { it.lowercase() }
             models.forEach { modelId ->
                 options += ImageModelOption(
                     id = "${provider.id}::$modelId",
@@ -152,7 +153,7 @@ class ImageGenerationClient(
                 )
             }
         }
-        return options
+        return options.distinctBy { it.id.lowercase() }
     }
 
     fun availableEditModels(

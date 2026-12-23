@@ -96,17 +96,22 @@ fun ModelPickerSheet(
 
     val allRows = remember(settings, configuredProviders, selectedProvider, searchQuery) {
         val q = searchQuery.trim().lowercase()
+        val normalizedConfigured = configuredProviders
+            .map { app.yfactory.nativeapp.data.model.ProviderCatalog.toCanonicalStorageId(it) }
+            .toSet()
         val providers = when {
             selectedProvider != null -> listOf(selectedProvider!!)
             q.isNotEmpty() -> AiProvider.chatProviders
-            configuredProviders.isNotEmpty() -> AiProvider.chatProviders.filter {
-                it.id in configuredProviders || it == settings.activeProvider
+            normalizedConfigured.isNotEmpty() -> AiProvider.chatProviders.filter {
+                it.id in normalizedConfigured || it == settings.activeProvider
             }
             else -> AiProvider.chatProviders
         }
         providers.flatMap { provider ->
-            val customSet = settings.customModels[provider.id].orEmpty().toSet()
-            val hasKey = provider.id in configuredProviders
+            val aliasKeys = (listOf(provider.id) + provider.legacyAliases).distinct()
+            val customSet = aliasKeys.flatMap { settings.customModels[it].orEmpty() }.map { it.lowercase() }.toSet()
+            val hasKey = provider.id in normalizedConfigured ||
+                app.yfactory.nativeapp.data.model.ProviderCatalog.legacyKeyIdsFor(provider.id).any { it in configuredProviders }
             settings.modelsFor(provider)
                 .filter { model ->
                     q.isEmpty() ||
@@ -118,11 +123,11 @@ fun ModelPickerSheet(
                     ModelRowItem(
                         provider = provider,
                         modelId = model,
-                        isCustom = model in customSet,
+                        isCustom = model.lowercase() in customSet,
                         hasKey = hasKey,
                     )
                 }
-        }
+        }.distinctBy { "${it.provider.id.lowercase()}::${it.modelId.lowercase()}" }
     }
 
     ModalBottomSheet(
@@ -247,9 +252,9 @@ fun ModelPickerSheet(
                     )
                 }
 
-                AiProvider.entries.forEach { provider ->
+                AiProvider.canonicalEntries.forEach { provider ->
                     val isSelected = selectedProvider == provider
-                    val hasKey = provider.id in configuredProviders
+                    val hasKey = app.yfactory.nativeapp.data.model.ProviderCatalog.legacyKeyIdsFor(provider.id).any { it in configuredProviders }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(100.dp))

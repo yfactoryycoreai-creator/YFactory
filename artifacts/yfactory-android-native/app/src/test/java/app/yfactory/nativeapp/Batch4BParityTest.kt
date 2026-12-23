@@ -22,8 +22,8 @@ import org.junit.Test
 class Batch4BParityTest {
 
     @Test
-    fun providerCatalogMatchesExact56ProvidersAnd127PlusModelsWithoutVideoOnly() {
-        assertEquals("Expected exact 56 official non-video providers", 56, ProviderCatalog.TOTAL_PROVIDERS)
+    fun providerCatalogDeduplicatesProvidersAndModelsWhilePreservingAliases() {
+        assertEquals("Expected exact 54 unique deduplicated non-video providers", 54, ProviderCatalog.TOTAL_PROVIDERS)
         assertTrue("Expected at least 127 models, found ${ProviderCatalog.TOTAL_MODELS}", ProviderCatalog.TOTAL_MODELS >= 127)
 
         val videoOnlyForbidden = setOf("runway", "runway-dev", "luma-ai", "pika", "kuaishou", "higgsfield", "hailuo", "heygen", "d-id")
@@ -31,8 +31,32 @@ class Batch4BParityTest {
             assertFalse("Forbidden video-only provider leaked: ${p.id}", p.id in videoOnlyForbidden)
         }
 
-        // Core providers & extras present
+        // Zero duplicate non-null apiBaseUrls and zero duplicate IDs
+        val ids = ProviderCatalog.ALL_PROVIDERS.map { it.id.lowercase() }
+        assertEquals("Duplicate provider IDs found", ids.size, ids.toSet().size)
+        val nonNullUrls = ProviderCatalog.ALL_PROVIDERS.mapNotNull { it.apiBaseUrl?.lowercase() }
+        assertEquals("Duplicate apiBaseUrls found", nonNullUrls.size, nonNullUrls.toSet().size)
+
+        // Zero duplicate modelIds inside any single provider
+        ProviderCatalog.ALL_PROVIDERS.forEach { p ->
+            val pModels = ProviderCatalog.modelsFor(p.id).map { it.modelId.lowercase() }
+            assertEquals("Duplicate models inside ${p.id}", pModels.size, pModels.toSet().size)
+        }
+
+        // Core providers & merged aliases resolve to ONE canonical entry
         assertNotNull(ProviderCatalog.findProvider("gemini"))
+        assertEquals("Google Gemini", ProviderCatalog.findProvider("gemini")?.name)
+        assertEquals(ProviderCatalog.findProvider("gemini"), ProviderCatalog.findProvider("google"))
+        assertTrue("google" in ProviderCatalog.legacyKeyIdsFor("gemini"))
+        assertTrue("gemini" in ProviderCatalog.legacyKeyIdsFor("google"))
+        assertEquals(ProviderCatalog.findProvider("z-ai"), ProviderCatalog.findProvider("zhipu-ai"))
+        assertEquals(app.yfactory.nativeapp.data.model.AiProvider.GEMINI, app.yfactory.nativeapp.data.model.AiProvider.fromId("google"))
+        assertEquals(app.yfactory.nativeapp.data.model.AiProvider.Z_AI, app.yfactory.nativeapp.data.model.AiProvider.fromId("zhipu-ai"))
+        assertEquals(
+            app.yfactory.nativeapp.data.model.AiProvider.canonicalEntries.size,
+            app.yfactory.nativeapp.data.model.AiProvider.canonicalEntries.map { it.id }.toSet().size,
+        )
+
         assertNotNull(ProviderCatalog.findProvider("openai"))
         assertNotNull(ProviderCatalog.findProvider("anthropic"))
         assertNotNull(ProviderCatalog.findProvider("openrouter"))

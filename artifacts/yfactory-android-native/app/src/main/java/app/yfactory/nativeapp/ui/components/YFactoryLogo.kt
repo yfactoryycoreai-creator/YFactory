@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.yfactory.nativeapp.R
 import app.yfactory.nativeapp.theme.GoldPrimary
+import app.yfactory.nativeapp.theme.ObsidianBg
 
 @Composable
 fun YFactoryLogoBadge(
@@ -30,14 +31,14 @@ fun YFactoryLogoBadge(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(Color.Black)
+            .background(ObsidianBg)
             .border(borderWidth, GoldPrimary.copy(alpha = 0.28f), shape),
         contentAlignment = Alignment.Center,
     ) {
         Image(
-            painter = painterResource(id = R.drawable.ic_yfactory_logo),
+            painter = painterResource(id = R.drawable.ic_splash_logo),
             contentDescription = "YFactory",
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )
     }

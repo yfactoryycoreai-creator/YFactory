@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
@@ -51,6 +53,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -109,6 +112,7 @@ import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
 import kotlinx.coroutines.launch
 
 private const val IMAGE_PROMPT_CHAR_LIMIT = 20_000
@@ -129,6 +133,7 @@ fun ImageWorkspaceScreen(
     preferencesManager: PreferencesManager,
     onOpenApiKeys: () -> Unit,
     onSwitchToAgent: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -199,97 +204,110 @@ fun ImageWorkspaceScreen(
         }
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg),
-        contentPadding = PaddingValues(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "studio_header", span = { GridItemSpan(2) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Title row + Language Picker pill
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ObsidianSurface)
+                .statusBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                IconButton(onClick = onOpenDrawer) {
+                    Icon(Icons.Rounded.Menu, "Menu", tint = TextPrimary)
+                }
+                YFactoryLogoBadge(size = 24.dp)
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = "Studio Image",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(100.dp))
+                            .background(ObsidianCard)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
+                            .clickable { showLangMenu = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Rounded.Language, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
                         Text(
-                            text = "Studio Image",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            text = promptLang.id.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = TextPrimary,
                         )
-                        Text(
-                            text = "Création · Pollinations gratuit · Retouche IA",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    DropdownMenu(
+                        expanded = showLangMenu,
+                        onDismissRequest = { showLangMenu = false },
+                        containerColor = ObsidianRaised,
                     ) {
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(100.dp))
-                                    .background(ObsidianCard)
-                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-                                    .clickable { showLangMenu = true }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Rounded.Language, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = promptLang.id.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = TextPrimary,
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showLangMenu,
-                                onDismissRequest = { showLangMenu = false },
-                                containerColor = ObsidianRaised,
-                            ) {
-                                StoryLanguage.entries.forEach { lang ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = lang.label,
-                                                color = if (lang == promptLang) GoldPrimary else TextPrimary,
-                                            )
-                                        },
-                                        onClick = {
-                                            promptLang = lang
-                                            showLangMenu = false
-                                        },
+                        StoryLanguage.entries.forEach { lang ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = lang.label,
+                                        color = if (lang == promptLang) GoldPrimary else TextPrimary,
                                     )
-                                }
-                            }
-                        }
-                        if (gallery.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(100.dp))
-                                    .background(ObsidianCard)
-                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = "${gallery.size}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = TextSecondary,
-                                )
-                            }
+                                },
+                                onClick = {
+                                    promptLang = lang
+                                    showLangMenu = false
+                                },
+                            )
                         }
                     }
                 }
+                if (gallery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clip(RoundedCornerShape(100.dp))
+                            .background(GoldContainer)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "${gallery.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = GoldPrimary,
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(ObsidianBg),
+            contentPadding = PaddingValues(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(key = "studio_header", span = { GridItemSpan(2) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
                 // Segmented Mode Switcher: Créer | Modifier
                 Row(
@@ -974,6 +992,7 @@ fun ImageWorkspaceScreen(
 
         item(key = "bottom_space", span = { GridItemSpan(2) }) {
             Spacer(modifier = Modifier.height(16.dp))
+        }
         }
     }
 

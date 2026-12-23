@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -135,6 +138,7 @@ fun ApiKeysScreen(
     onSaveBaseUrl: (AiProvider, String) -> Unit,
     onAddCustomModel: (AiProvider, String) -> Unit,
     onSaveRoutingConfig: (ProviderRoutingConfig) -> Unit = {},
+    onActivateModel: (AiProvider, String) -> Unit = { _, _ -> },
     onTestConnection: suspend (AiProvider, String?, String) -> ConnectionTestResult,
     onLoadLiveModels: suspend (AiProvider, String?, String) -> Result<Int>,
     onBack: () -> Unit,
@@ -149,6 +153,7 @@ fun ApiKeysScreen(
     var statusFilter by remember { mutableStateOf(StatusFilter.NONE) }
     var advancedView by rememberSaveable { mutableStateOf(false) }
     var expandedProviderId by remember { mutableStateOf<String?>(null) }
+    var showHowItConnects by rememberSaveable { mutableStateOf(false) }
 
     var syncingAll by remember { mutableStateOf(false) }
     var syncNotice by remember { mutableStateOf<String?>(null) }
@@ -289,6 +294,75 @@ fun ApiKeysScreen(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    // Collapsible Zero-Server BYOK info card matching original YFactory
+                    item(key = "how_it_connects") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ObsidianCard)
+                                .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showHowItConnects = !showHowItConnects }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(GoldContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Security, null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                                }
+                                Text(
+                                    text = "Comment YFactory se connecte (Zero-Server BYOK)",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = if (showHowItConnects) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = TextTertiary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            AnimatedVisibility(visible = showHowItConnects) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(ObsidianSurface)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = "• Appels HTTPS directs depuis votre téléphone vers le fournisseur (aucun serveur relais YFactory).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                    Text(
+                                        text = "• Clés chiffrées localement en AES-256-GCM via AndroidKeyStore (Coffre v2).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                    Text(
+                                        text = "• Google et Gemini sont unifiés dans une seule carte « Google Gemini » : toute clé existante reste active automatiquement.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GoldPrimary.copy(alpha = 0.9f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Action strip: Sync All Models + Basic/Advanced toggle + Ping button
                     item(key = "actions") {
                         Row(
@@ -473,6 +547,7 @@ fun ApiKeysScreen(
                             onDeleteLegacyKey = { aiP -> onDeleteKey(aiP) },
                             onSaveBaseUrl = onSaveBaseUrl,
                             onAddCustomModel = onAddCustomModel,
+                            onActivateModel = onActivateModel,
                             onTestConnection = onTestConnection,
                             onLoadLiveModels = onLoadLiveModels,
                             onOpenDocs = { url ->
@@ -610,6 +685,35 @@ fun ApiKeysScreen(
     }
 }
 
+private fun providerMonogram(id: String, name: String): String = when (id.lowercase()) {
+    "gemini", "google" -> "GE"
+    "openai" -> "OA"
+    "anthropic" -> "AN"
+    "deepseek" -> "DS"
+    "openrouter" -> "OR"
+    "mistral-ai", "mistral" -> "MI"
+    "cloudflare" -> "CF"
+    "cloudinary" -> "CL"
+    "groq" -> "GQ"
+    "xai" -> "XA"
+    "perplexity" -> "PX"
+    "together-ai", "together" -> "TG"
+    "fireworks-ai", "fireworks" -> "FW"
+    "alibaba" -> "QW"
+    "black-forest-labs" -> "BF"
+    "stability-ai" -> "ST"
+    "huggingface" -> "HF"
+    "nvidia" -> "NV"
+    "z-ai", "zhipu-ai" -> "GL"
+    "agnes" -> "AG"
+    else -> {
+        val parts = name.replace(Regex("[^A-Za-z0-9\\s]"), " ").trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.size >= 2) "${parts[0][0]}${parts[1][0]}".uppercase()
+        else name.take(2).uppercase()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OfficialProviderCard(
     provider: CatalogProvider,
@@ -627,13 +731,17 @@ private fun OfficialProviderCard(
     onDeleteLegacyKey: (AiProvider) -> Unit,
     onSaveBaseUrl: (AiProvider, String) -> Unit,
     onAddCustomModel: (AiProvider, String) -> Unit,
+    onActivateModel: (AiProvider, String) -> Unit,
     onTestConnection: suspend (AiProvider, String?, String) -> ConnectionTestResult,
     onLoadLiveModels: suspend (AiProvider, String?, String) -> Result<Int>,
     onOpenDocs: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val aiProvider = remember(provider.id) { ProviderCatalog.resolveAiProvider(provider.id) }
-    val models = remember(provider.id) { ProviderCatalog.modelsFor(provider.id) }
+    val models = remember(provider.id) {
+        ProviderCatalog.modelsFor(provider.id).distinctBy { it.modelId.lowercase() }
+    }
+    val monogram = remember(provider.id, provider.name) { providerMonogram(provider.id, provider.name) }
 
     var newKeyLabel by remember { mutableStateOf("") }
     var newKeySecret by remember { mutableStateOf("") }
@@ -644,6 +752,18 @@ private fun OfficialProviderCard(
     var customModelDraft by remember { mutableStateOf("") }
     var statusMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
+
+    val pricingLabel = when {
+        provider.hasFreeTier && provider.isPaid -> "Freemium"
+        provider.hasFreeTier -> "Gratuit"
+        provider.isPaid -> "Payant"
+        else -> null
+    }
+    val pricingColor = when {
+        provider.hasFreeTier -> StatusGreen
+        provider.isPaid -> GoldPrimary
+        else -> TextTertiary
+    }
 
     Column(
         modifier = Modifier
@@ -656,32 +776,84 @@ private fun OfficialProviderCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onToggleExpand() }
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
+            // Rounded square 2-letter monogram badge
             Box(
                 modifier = Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(if (isConfigured) StatusGreen else TextTertiary.copy(alpha = 0.45f)),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(provider.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (provider.hasFreeTier) TagBadge("Free", StatusGreen)
-                    if (provider.supportsStorage) TagBadge("Storage", GoldPrimary)
-                    if (provider.supportsImage && !provider.supportsChat) TagBadge("Image", GoldPrimary)
-                }
-                val metaParts = buildList {
-                    add("${models.size} mod.")
-                    if (keys.isNotEmpty()) add("${keys.size} clé(s)")
-                    if (avgLatencyMs != null) add("${avgLatencyMs}ms")
-                    if (advancedView && provider.apiBaseUrl != null) add(provider.apiBaseUrl.removePrefix("https://").take(26))
-                }
-                Text(metaParts.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (isConfigured) GoldContainer else ObsidianRaised)
+                    .border(
+                        width = 1.dp,
+                        color = if (isConfigured) GoldPrimary.copy(alpha = 0.5f) else ObsidianBorder,
+                        shape = RoundedCornerShape(11.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = monogram,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                    ),
+                    color = if (isConfigured) GoldPrimary else TextPrimary,
+                    maxLines = 1,
+                )
             }
-            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = TextTertiary)
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = provider.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isConfigured) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(StatusGreen),
+                        )
+                    }
+                }
+                Text(
+                    text = provider.shortDescription,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isConfigured) {
+                        TagBadge(
+                            label = if (keys.isNotEmpty()) "Configuré (${keys.size})" else "Configuré",
+                            color = StatusGreen,
+                        )
+                    }
+                    if (provider.supportsChat) TagBadge("Chat", TextSecondary)
+                    if (provider.supportsCode) TagBadge("Code", TextSecondary)
+                    if (provider.supportsImage) TagBadge("Image", GoldPrimary)
+                    if (provider.supportsStorage) TagBadge("Storage", GoldPrimary)
+                    pricingLabel?.let { TagBadge(it, pricingColor) }
+                    if (avgLatencyMs != null) TagBadge("${avgLatencyMs}ms", TextTertiary)
+                }
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = TextTertiary,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
 
         AnimatedVisibility(visible = expanded) {
@@ -891,13 +1063,77 @@ private fun OfficialProviderCard(
                     Text(msg, style = MaterialTheme.typography.labelSmall, color = if (ok) StatusGreen else StatusRed)
                 }
 
+                // Clean vertical selectable model rows (zero clipped single-line gray text!)
                 if (models.isNotEmpty()) {
-                    Text("Modèles intégrés (${models.size})", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = TextSecondary)
+                    HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
                     Text(
-                        text = models.take(12).joinToString(" · ") { it.modelId } + if (models.size > 12) " · +${models.size - 12}" else "",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
-                        color = TextTertiary,
+                        text = "Modèles disponibles (${models.size})",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary,
                     )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        models.forEach { m ->
+                            val isActiveModel = aiProvider != null &&
+                                settings.activeProvider == aiProvider &&
+                                settings.activeModelId.equals(m.modelId, ignoreCase = true)
+                            val canActivateInChat = aiProvider != null && aiProvider.supportsChat && "chat" in m.capabilities
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isActiveModel) GoldContainer else ObsidianCard)
+                                    .border(
+                                        1.dp,
+                                        if (isActiveModel) GoldPrimary.copy(alpha = 0.55f) else ObsidianBorder,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable(enabled = canActivateInChat) {
+                                        aiProvider?.let {
+                                            onActivateModel(it, m.modelId)
+                                            statusMsg = true to "Modèle actif : ${m.modelId}"
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = m.modelName,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = if (isActiveModel) GoldPrimary else TextPrimary,
+                                    )
+                                    Text(
+                                        text = m.modelId,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.5.sp),
+                                        color = TextTertiary,
+                                    )
+                                }
+                                if (m.isFree) {
+                                    TagBadge("Gratuit", StatusGreen)
+                                } else if ("image_generation" in m.capabilities) {
+                                    TagBadge("Image", GoldPrimary)
+                                }
+                                if (isActiveModel) {
+                                    Icon(Icons.Rounded.CheckCircle, "Actif", tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                                } else if (canActivateInChat) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(GoldContainer)
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = "Activer",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = GoldPrimary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

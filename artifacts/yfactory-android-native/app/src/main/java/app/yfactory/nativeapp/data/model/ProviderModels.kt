@@ -40,6 +40,8 @@ enum class AiProvider(
             "gemini-2.5-flash",
             "gemini-2.5-pro",
             "gemini-2.5-flash-lite",
+            "gemini-4-argon",
+            "gemini-4-hydrogen",
         ),
         supportsLiveModelFetch = true,
         hasFreeTier = true,
@@ -53,6 +55,7 @@ enum class AiProvider(
             "gemini-2.0-flash-exp-image-generation",
             "imagen-3.0-generate-002",
         ),
+        legacyAliases = listOf("google"),
     ),
     GOOGLE(
         id = "google",
@@ -420,22 +423,25 @@ enum class AiProvider(
     ),
     Z_AI(
         id = "z-ai",
-        displayName = "Z.ai (GLM)",
+        displayName = "Z.ai (Zhipu GLM)",
         shortName = "Z.ai",
         defaultBaseUrl = "https://open.bigmodel.cn/api/paas/v4",
         defaultModels = listOf(
             "glm-4.5",
             "glm-4.5-air",
+            "glm-4-plus",
+            "glm-4-air",
             "glm-4-flash",
         ),
         supportsLiveModelFetch = true,
         hasFreeTier = true,
-        keyPlaceholder = "Clé API Z.ai...",
+        keyPlaceholder = "Clé API Z.ai / Zhipu...",
         docsHint = "open.bigmodel.cn · Direct Android (sans CORS)",
         apiKeyUrl = "https://open.bigmodel.cn/",
         supportsChat = true,
         supportsImage = true,
-        defaultImageModels = listOf("glm-image", "cogview-4"),
+        defaultImageModels = listOf("glm-image", "cogview-4", "cogview-3-plus"),
+        legacyAliases = listOf("zhipu-ai"),
     ),
     ZHIPU_AI(
         id = "zhipu-ai",
@@ -660,16 +666,23 @@ enum class AiProvider(
         }
 
     companion object {
+        private val LEGACY_DUPLICATE_ENTRIES: Set<AiProvider> = setOf(GOOGLE, ZHIPU_AI)
+
+        val canonicalEntries: List<AiProvider>
+            get() = entries.filterNot { it in LEGACY_DUPLICATE_ENTRIES }
+
         fun fromId(id: String?): AiProvider {
             val clean = id?.trim()?.lowercase() ?: return GEMINI
-            return entries.firstOrNull { it.id == clean || clean in it.legacyAliases } ?: GEMINI
+            return canonicalEntries.firstOrNull { it.id == clean || clean in it.legacyAliases }
+                ?: entries.firstOrNull { it.id == clean || clean in it.legacyAliases }
+                ?: GEMINI
         }
 
         val chatProviders: List<AiProvider>
-            get() = entries.filter { it.supportsChat }
+            get() = canonicalEntries.filter { it.supportsChat }
 
         val imageProviders: List<AiProvider>
-            get() = entries.filter { it.supportsImage }
+            get() = canonicalEntries.filter { it.supportsImage }
     }
 }
 
