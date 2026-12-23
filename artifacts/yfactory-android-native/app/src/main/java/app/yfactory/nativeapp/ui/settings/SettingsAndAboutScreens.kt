@@ -286,7 +286,7 @@ fun SettingsScreen(
             SettingsCard {
                 SectionHeader(Icons.Rounded.Shield, strings.vaultSecurityTitle)
                 Text(
-                    text = "Clé matérielle AndroidKeyStore AES-256-GCM + clé de récupération Crockford Base32.",
+                    text = "Protection locale chiffrée AES-256 avec clé de récupération personnelle.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -789,18 +789,19 @@ fun AboutScreen(
             )
 
             InfoCard(
-                title = "Architecture 100% Zero-Server",
-                body = "Aucun serveur obligatoire, aucune télémétrie, aucune clé API intégrée. " +
-                    "Toutes les requêtes streaming SSE partent directement de votre téléphone vers les ${ProviderCatalog.TOTAL_PROVIDERS} fournisseurs IA pris en charge.",
+                title = "Confidentialité & exécution directe",
+                body = "Aucun serveur obligatoire, aucune télémétrie, aucune clé intégrée. " +
+                    "Vos requêtes partent directement depuis votre appareil vers les ${ProviderCatalog.TOTAL_PROVIDERS} fournisseurs IA pris en charge.",
             )
             InfoCard(
-                title = "Sécurité matérielle Vault v2",
-                body = "Les clés API, en-têtes personnalisés et jetons sont chiffrés avec AndroidKeyStore AES-256-GCM " +
-                    "et protégés par une clé de récupération YF-XXXX-XXXX-XXXX-XXXX. Toutes vos données restent locales dans Room SQLite.",
+                title = "Coffre sécurisé",
+                body = "Vos clés d'accès, en-têtes personnalisés et jetons sont chiffrés sur votre appareil " +
+                    "et protégés par votre clé de récupération YF-XXXX-XXXX-XXXX-XXXX.",
             )
             InfoCard(
                 title = "Suites intégrées",
-                body = "Agent IA, YSearch (Off/Web/Deep), Projets, Image Studio, Mes histoires, YApps, YNotes, YMotion, Connecteurs MCP, Universal Skills Hub et Mémoire locale.",
+                body = "Agent IA, YSearch (Off / Web / Deep), Projets, Studio Image (Créer, Pollinations, Modifier, Caméra), " +
+                    "Mes histoires (5 à 100 scènes, ZIP, Higgsfield), PDF Book Publisher (10 modèles), YApps, YNotes, YMotion, Connecteurs, Compétences et Mémoire locale.",
             )
         }
     }

@@ -26,6 +26,15 @@ class StudioRepository(private val dao: StudioDao) {
         chapterImagePaths.forEach { LocalImageStorage.deleteFileSafely(it) }
     }
 
+    // Published Books
+    fun observePublishedBooks(): Flow<List<PublishedBookEntity>> = dao.observePublishedBooks()
+
+    suspend fun getPublishedBookById(id: String): PublishedBookEntity? = dao.getPublishedBookById(id)
+
+    suspend fun upsertPublishedBook(book: PublishedBookEntity) = dao.upsertPublishedBook(book)
+
+    suspend fun deletePublishedBook(id: String) = dao.deletePublishedBookById(id)
+
     // Notes
     fun observeNotes(): Flow<List<NoteEntity>> = dao.observeNotes()
 

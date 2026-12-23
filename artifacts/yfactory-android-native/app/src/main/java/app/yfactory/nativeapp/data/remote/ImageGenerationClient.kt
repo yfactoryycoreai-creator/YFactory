@@ -27,9 +27,13 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class ImageModelOption(
-    val provider: AiProvider,
+    val id: String,
+    val provider: AiProvider?,
     val modelId: String,
     val label: String,
+    val isFree: Boolean = false,
+    val isAuto: Boolean = false,
+    val supportsEdit: Boolean = false,
 )
 
 data class GeneratedImageResult(
@@ -51,7 +55,7 @@ enum class ImageAspectRatio(val id: String, val label: String, val openAiSize: S
 
 enum class ImageStylePreset(val id: String, val label: String, val promptSuffix: String) {
     NONE("none", "Libre", ""),
-    PHOTOREALISTIC("photo", "Photorealiste", "photorealistic photography, natural lighting, ultra detailed, 8k, crisp focus"),
+    PHOTOREALISTIC("photo", "Photoréaliste", "photorealistic photography, natural lighting, ultra detailed, 8k, crisp focus"),
     CINEMATIC("cinematic", "Cinématique", "cinematic film still, dramatic lighting, shallow depth of field, color graded"),
     ILLUSTRATION("illustration", "Illustration", "editorial book illustration, rich colors, clean brushwork, expressive composition"),
     ANIME("anime", "Anime", "high-quality anime art style, vibrant lighting, crisp linework"),
@@ -60,16 +64,56 @@ enum class ImageStylePreset(val id: String, val label: String, val promptSuffix:
 }
 
 /**
- * Direct Zero-Server BYOK image generator running via OkHttp straight from Android.
- * Supports Gemini native image generation, Imagen :predict, OpenAI /images/generations,
- * OpenRouter multimodal chat/images, Cloudflare Workers AI, Stability AI, BFL,
- * and OpenAI-compatible image gateways.
+ * Direct client-side image engine running via OkHttp straight from Android.
+ * Supports Auto (configured provider -> Pollinations fallback), free Pollinations (0 key),
+ * Gemini native image generation & editing, Imagen :predict, OpenAI /images/generations & /images/edits,
+ * OpenRouter multimodal chat/images, Cloudflare Workers AI, Stability AI, and OpenAI-compatible gateways.
  */
 class ImageGenerationClient(
     private val context: Context,
     private val vaultManager: VaultManager,
     private val providerRouter: AiProviderRouter,
 ) {
+    companion object {
+        const val ENGINE_AUTO_ID = "auto"
+        const val ENGINE_POLLINATIONS_ID = "pollinations"
+        const val POLLINATIONS_MODEL_ID = "pollinations-free"
+
+        val AUTO_OPTION = ImageModelOption(
+            id = ENGINE_AUTO_ID,
+            provider = null,
+            modelId = ENGINE_AUTO_ID,
+            label = "Auto (Meilleur modèle · Pollinations gratuit)",
+            isFree = true,
+            isAuto = true,
+            supportsEdit = true,
+        )
+
+        val POLLINATIONS_OPTION = ImageModelOption(
+            id = ENGINE_POLLINATIONS_ID,
+            provider = null,
+            modelId = POLLINATIONS_MODEL_ID,
+            label = "Pollinations (Gratuit — 0 clé requise)",
+            isFree = true,
+            isAuto = false,
+            supportsEdit = false,
+        )
+
+        fun buildPollinationsUrl(prompt: String, aspectRatio: ImageAspectRatio, seed: Int): String {
+            val encoded = URLEncoder.encode(prompt.trim().take(1800), "UTF-8").replace("+", "%20")
+            val safeSeed = if (seed >= 0) seed else (seed and 0x7FFFFFFF)
+            return "https://image.pollinations.ai/prompt/$encoded" +
+                "?width=${aspectRatio.width}&height=${aspectRatio.height}&nologo=true&seed=$safeSeed"
+        }
+
+        private val EDIT_CAPABLE_PROVIDERS = setOf(
+            AiProvider.GEMINI,
+            AiProvider.GOOGLE,
+            AiProvider.OPENAI,
+            AiProvider.CUSTOM,
+        )
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val imageHttp: OkHttpClient = providerRouter.httpClient.newBuilder()
@@ -80,8 +124,13 @@ class ImageGenerationClient(
     fun availableImageModels(
         settings: AppSettings,
         configuredProviders: Set<String>,
+        includeFreeAndAuto: Boolean = true,
     ): List<ImageModelOption> {
         val options = mutableListOf<ImageModelOption>()
+        if (includeFreeAndAuto) {
+            options += AUTO_OPTION
+            options += POLLINATIONS_OPTION
+        }
         AiProvider.imageProviders.forEach { provider ->
             val hasKey = provider.id in configuredProviders ||
                 (provider == AiProvider.CUSTOM && settings.effectiveBaseUrl(provider).isNotBlank())
@@ -93,19 +142,87 @@ class ImageGenerationClient(
             val models = (customImageModels + defaults).distinct()
             models.forEach { modelId ->
                 options += ImageModelOption(
+                    id = "${provider.id}::$modelId",
                     provider = provider,
                     modelId = modelId,
                     label = "${provider.shortName} · $modelId",
+                    isFree = false,
+                    isAuto = false,
+                    supportsEdit = provider in EDIT_CAPABLE_PROVIDERS,
                 )
             }
         }
         return options
     }
 
+    fun availableEditModels(
+        settings: AppSettings,
+        configuredProviders: Set<String>,
+    ): List<ImageModelOption> =
+        availableImageModels(settings, configuredProviders, includeFreeAndAuto = false)
+            .filter { it.supportsEdit }
+
     fun isLikelyImageModel(modelId: String): Boolean {
         val lower = modelId.lowercase()
         return listOf("image", "imagen", "flux", "dall-e", "dalle", "sd", "seedream", "cogview", "wanx", "banana")
             .any { it in lower }
+    }
+
+    suspend fun generateImageWithOption(
+        option: ImageModelOption,
+        prompt: String,
+        aspectRatio: ImageAspectRatio,
+        style: ImageStylePreset,
+        settings: AppSettings,
+        configuredProviders: Set<String>,
+        targetDir: String = LocalImageStorage.IMAGES_DIR,
+        seed: Int? = null,
+    ): Result<GeneratedImageResult> = withContext(Dispatchers.IO) {
+        val fullPrompt = buildPrompt(prompt, style, aspectRatio)
+        when {
+            option.id == ENGINE_POLLINATIONS_ID -> {
+                generateViaPollinationsSaved(fullPrompt, aspectRatio, targetDir, seed)
+            }
+            option.isAuto -> {
+                val configuredOptions = availableImageModels(
+                    settings = settings,
+                    configuredProviders = configuredProviders,
+                    includeFreeAndAuto = false,
+                )
+                val preferredOrder = listOf(AiProvider.GEMINI, AiProvider.GOOGLE, AiProvider.OPENAI, AiProvider.OPENROUTER)
+                val prioritized = configuredOptions.sortedBy { opt ->
+                    val idx = preferredOrder.indexOf(opt.provider)
+                    if (idx >= 0) idx else preferredOrder.size
+                }
+                for (candidate in prioritized.take(3)) {
+                    val prov = candidate.provider ?: continue
+                    val attempt = generateImage(
+                        provider = prov,
+                        modelId = candidate.modelId,
+                        prompt = prompt,
+                        aspectRatio = aspectRatio,
+                        style = style,
+                        settings = settings,
+                        targetDir = targetDir,
+                    )
+                    if (attempt.isSuccess) return@withContext attempt
+                }
+                // Automatic zero-key fallback to free Pollinations
+                generateViaPollinationsSaved(fullPrompt, aspectRatio, targetDir, seed)
+            }
+            option.provider != null -> {
+                generateImage(
+                    provider = option.provider,
+                    modelId = option.modelId,
+                    prompt = prompt,
+                    aspectRatio = aspectRatio,
+                    style = style,
+                    settings = settings,
+                    targetDir = targetDir,
+                )
+            }
+            else -> generateViaPollinationsSaved(fullPrompt, aspectRatio, targetDir, seed)
+        }
     }
 
     suspend fun generateImage(
@@ -189,6 +306,240 @@ class ImageGenerationClient(
                 providerId = provider.id,
                 modelId = cleanModel,
             )
+        }
+    }
+
+    suspend fun editImage(
+        option: ImageModelOption,
+        sourceImagePath: String,
+        editPrompt: String,
+        settings: AppSettings,
+        targetDir: String = LocalImageStorage.IMAGES_DIR,
+    ): Result<GeneratedImageResult> = withContext(Dispatchers.IO) {
+        val provider = option.provider
+            ?: return@withContext Result.failure(
+                IllegalStateException("Sélectionnez un modèle compatible avec la retouche (Gemini ou OpenAI) dans Provider Center."),
+            )
+        val apiKey = vaultManager.getApiKey(provider.id)
+        if (apiKey.isNullOrBlank() && provider != AiProvider.CUSTOM) {
+            return@withContext Result.failure(
+                IllegalStateException("Aucune clé API configurée pour ${provider.displayName}. Ouvrez Provider Center."),
+            )
+        }
+        val cleanModel = option.modelId.trim().ifEmpty {
+            when (provider) {
+                AiProvider.GEMINI, AiProvider.GOOGLE -> "gemini-2.5-flash-image"
+                else -> "gpt-image-1"
+            }
+        }
+        val baseUrl = settings.effectiveBaseUrl(provider).trim().trimEnd('/').ifEmpty { provider.defaultBaseUrl }
+        val dataUri = LocalImageStorage.loadFileAsDataUri(sourceImagePath, maxDim = 1280, quality = 88)
+            ?: return@withContext Result.failure(IllegalStateException("Impossible de lire l'image source."))
+        val commaIdx = dataUri.indexOf(',')
+        if (commaIdx < 0) return@withContext Result.failure(IllegalStateException("Format d'image invalide."))
+        val b64 = dataUri.substring(commaIdx + 1)
+        val sourceBytes = Base64.decode(b64, Base64.DEFAULT)
+
+        val bytesResult = when (provider) {
+            AiProvider.GEMINI, AiProvider.GOOGLE -> editViaGeminiMultimodal(
+                baseUrl = baseUrl,
+                apiKey = apiKey.orEmpty(),
+                modelId = cleanModel,
+                sourceB64 = b64,
+                mimeType = "image/jpeg",
+                prompt = editPrompt.trim(),
+            )
+            else -> editViaOpenAiMultipart(
+                providerName = provider.displayName,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                modelId = cleanModel,
+                sourceBytes = sourceBytes,
+                prompt = editPrompt.trim(),
+            )
+        }
+
+        bytesResult.mapCatching { (bytes, ext) ->
+            val id = UUID.randomUUID().toString()
+            val (path, dims) = LocalImageStorage.saveImageBytes(context, targetDir, id, bytes, ext)
+            GeneratedImageResult(
+                id = id,
+                filePath = path,
+                width = dims.first,
+                height = dims.second,
+                providerId = provider.id,
+                modelId = cleanModel,
+            )
+        }
+    }
+
+    private fun generateViaPollinationsSaved(
+        fullPrompt: String,
+        aspectRatio: ImageAspectRatio,
+        targetDir: String,
+        seed: Int?,
+    ): Result<GeneratedImageResult> {
+        val bytesResult = generateViaPollinations(fullPrompt, aspectRatio, seed)
+        return bytesResult.mapCatching { (bytes, ext) ->
+            val id = UUID.randomUUID().toString()
+            val (path, dims) = LocalImageStorage.saveImageBytes(context, targetDir, id, bytes, ext)
+            GeneratedImageResult(
+                id = id,
+                filePath = path,
+                width = dims.first,
+                height = dims.second,
+                providerId = ENGINE_POLLINATIONS_ID,
+                modelId = POLLINATIONS_MODEL_ID,
+            )
+        }
+    }
+
+    private fun generateViaPollinations(
+        prompt: String,
+        aspectRatio: ImageAspectRatio,
+        seed: Int? = null,
+    ): Result<Pair<ByteArray, String>> {
+        var lastError: Throwable? = null
+        val baseSeed = seed ?: (System.nanoTime().toInt() and 0x7FFFFFFF)
+        repeat(2) { attempt ->
+            val currentSeed = (baseSeed + attempt * 9973) and 0x7FFFFFFF
+            val url = buildPollinationsUrl(prompt, aspectRatio, currentSeed)
+            val result = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "image/*")
+                    .header("User-Agent", "YFactory-Android/2.4")
+                    .get()
+                    .build()
+                imageHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("Pollinations HTTP ${resp.code}. Réessayez dans quelques secondes.")
+                    }
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    val bytes = resp.body?.bytes() ?: error("Réponse Pollinations vide.")
+                    if (bytes.size < 256 || (ct.isNotEmpty() && !ct.startsWith("image/"))) {
+                        error("Pollinations n'a pas retourné d'image valide.")
+                    }
+                    val ext = when {
+                        ct.contains("png") -> "png"
+                        ct.contains("webp") -> "webp"
+                        else -> "jpg"
+                    }
+                    bytes to ext
+                }
+            }
+            if (result.isSuccess) return result
+            lastError = result.exceptionOrNull()
+        }
+        return Result.failure(lastError ?: IllegalStateException("Échec Pollinations."))
+    }
+
+    private fun editViaGeminiMultimodal(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        sourceB64: String,
+        mimeType: String,
+        prompt: String,
+    ): Result<Pair<ByteArray, String>> = runCatching {
+        val targetModel = if (modelId.lowercase().startsWith("imagen")) "gemini-2.5-flash-image" else modelId
+        val encodedModel = URLEncoder.encode(targetModel.removePrefix("models/").trim(), "UTF-8")
+        val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
+        val url = "$baseUrl/models/$encodedModel:generateContent?key=$encodedKey"
+        val body = buildJsonObject {
+            put(
+                "contents",
+                buildJsonArray {
+                    addJsonObject {
+                        put("role", "user")
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                addJsonObject {
+                                    put(
+                                        "inlineData",
+                                        buildJsonObject {
+                                            put("mimeType", mimeType)
+                                            put("data", sourceB64)
+                                        },
+                                    )
+                                }
+                                addJsonObject { put("text", prompt) }
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                "generationConfig",
+                buildJsonObject {
+                    put("responseModalities", buildJsonArray { add("TEXT"); add("IMAGE") })
+                },
+            )
+        }.toString()
+
+        val req = Request.Builder().url(url).post(body.toRequestBody(jsonMedia)).build()
+        imageHttp.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                error(HttpErrorFormatter.formatHttpError("Google Gemini", resp.code, text))
+            }
+            val root = json.parseToJsonElement(text).jsonObject
+            val parts = root["candidates"]?.jsonArray
+                ?.firstOrNull()?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("parts")?.jsonArray
+                ?: error("Aucune image modifiée retournée par Gemini.")
+            for (part in parts) {
+                val inline = part.jsonObject["inlineData"]?.jsonObject ?: part.jsonObject["inline_data"]?.jsonObject
+                val b64Out = inline?.get("data")?.jsonPrimitive?.contentOrNull
+                if (!b64Out.isNullOrBlank()) {
+                    val mime = inline["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val ext = if (mime.contains("jpeg") || mime.contains("jpg")) "jpg" else "png"
+                    return@runCatching Base64.decode(b64Out, Base64.DEFAULT) to ext
+                }
+            }
+            error("Le modèle $targetModel n'a pas renvoyé d'image modifiée.")
+        }
+    }
+
+    private fun editViaOpenAiMultipart(
+        providerName: String,
+        baseUrl: String,
+        apiKey: String?,
+        modelId: String,
+        sourceBytes: ByteArray,
+        prompt: String,
+    ): Result<Pair<ByteArray, String>> = runCatching {
+        val url = "${baseUrl.trimEnd('/')}/images/edits"
+        val imageBody = sourceBytes.toRequestBody("image/jpeg".toMediaType())
+        val form = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("model", modelId.ifBlank { "gpt-image-1" })
+            .addFormDataPart("prompt", prompt)
+            .addFormDataPart("image", "source.jpg", imageBody)
+            .build()
+        val reqBuilder = Request.Builder().url(url).post(form)
+        if (!apiKey.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        imageHttp.newCall(reqBuilder.build()).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                error(HttpErrorFormatter.formatHttpError(providerName, resp.code, text))
+            }
+            val root = json.parseToJsonElement(text).jsonObject
+            val item = root["data"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?: error("Aucune image modifiée retournée par $providerName.")
+            val b64Out = item["b64_json"]?.jsonPrimitive?.contentOrNull
+            if (!b64Out.isNullOrBlank()) {
+                return@runCatching Base64.decode(b64Out, Base64.DEFAULT) to "png"
+            }
+            val imageUrl = item["url"]?.jsonPrimitive?.contentOrNull
+            if (!imageUrl.isNullOrBlank()) {
+                return@runCatching downloadBytes(imageUrl)
+            }
+            error("Réponse vide lors de la retouche image.")
         }
     }
 

@@ -16,6 +16,8 @@ data class GeneratedImageEntity(
     val width: Int,
     val height: Int,
     val createdAt: Long,
+    val mode: String = "create", // "create" | "edit"
+    val sourceImagePath: String? = null,
 )
 
 @Entity(tableName = "stories")
@@ -27,6 +29,37 @@ data class StoryEntity(
     val language: String,
     val chaptersJson: String,
     val coverImagePath: String?,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val targetSceneCount: Int = 5,
+    val visualStyle: String = "illustration",
+)
+
+@Entity(tableName = "published_books")
+data class PublishedBookEntity(
+    @PrimaryKey val id: String,
+    val sourceStoryId: String?,
+    val title: String,
+    val subtitle: String,
+    val authorName: String,
+    val language: String,
+    val templateId: String,
+    val pageSize: String,
+    val fontFamily: String,
+    val coverImagePath: String?,
+    val prefaceTitle: String,
+    val prefaceText: String,
+    val backCoverTitle: String,
+    val backCoverSynopsis: String,
+    val authorBio: String,
+    val editionIsbn: String,
+    val publisherName: String,
+    val copyrightYear: Int,
+    val copyrightNotice: String,
+    val licenseType: String,
+    val chaptersJson: String,
+    val accountSyncStatus: String, // "local" | "synced"
+    val lastExportedAt: Long?,
     val createdAt: Long,
     val updatedAt: Long,
 )

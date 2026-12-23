@@ -35,6 +35,19 @@ interface StudioDao {
     @Query("DELETE FROM stories WHERE id = :id")
     suspend fun deleteStoryById(id: String)
 
+    // Published Books (Editorial PDF Book Publisher)
+    @Query("SELECT * FROM published_books ORDER BY updatedAt DESC")
+    fun observePublishedBooks(): Flow<List<PublishedBookEntity>>
+
+    @Query("SELECT * FROM published_books WHERE id = :id LIMIT 1")
+    suspend fun getPublishedBookById(id: String): PublishedBookEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPublishedBook(book: PublishedBookEntity)
+
+    @Query("DELETE FROM published_books WHERE id = :id")
+    suspend fun deletePublishedBookById(id: String)
+
     // Notes (pinned first, then recently updated)
     @Query("SELECT * FROM notes ORDER BY isPinned DESC, updatedAt DESC")
     fun observeNotes(): Flow<List<NoteEntity>>

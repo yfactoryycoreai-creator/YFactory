@@ -154,4 +154,45 @@ object LocalImageStorage {
             context.startActivity(Intent.createChooser(intent, "Partager l'image"))
         }
     }
+
+    suspend fun copyUriToLocalImage(
+        context: Context,
+        uri: android.net.Uri,
+        dirName: String = IMAGES_DIR,
+        prefix: String = "picked",
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, dirName).apply { mkdirs() }
+            val name = "${prefix}_${System.currentTimeMillis()}.jpg"
+            val dest = File(dir, name)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { out -> input.copyTo(out) }
+            } ?: error("Impossible de lire l'image sélectionnée.")
+            require(dest.length() > 0L) { "Fichier image vide." }
+            dest.absolutePath
+        }
+    }
+
+    fun computeDirectoryBytes(context: Context, vararg dirNames: String): Long {
+        var total = 0L
+        dirNames.forEach { name ->
+            val dir = File(context.filesDir, name)
+            if (dir.exists()) {
+                dir.walkTopDown().filter { it.isFile }.forEach { total += it.length() }
+            }
+        }
+        return total
+    }
+
+    fun formatBytes(bytes: Long): String {
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        val gb = mb * 1024.0
+        return when {
+            bytes >= gb -> String.format(java.util.Locale.US, "%.2f Go", bytes / gb)
+            bytes >= mb -> String.format(java.util.Locale.US, "%.1f Mo", bytes / mb)
+            bytes >= kb -> String.format(java.util.Locale.US, "%.0f Ko", bytes / kb)
+            else -> "$bytes o"
+        }
+    }
 }

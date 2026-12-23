@@ -239,7 +239,7 @@ fun AccountScreen(
                     Text(strings.signInTitle, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary, modifier = Modifier.weight(1f))
                 }
                 Text(
-                    text = "Authentification Zero-Firebase compatible Better Auth / Cloudflare Workers. Les jetons sont chiffrés dans AndroidKeyStore.",
+                    text = "Connexion compatible avec votre espace compte personnel. Vos identifiants et jetons restent chiffrés sur votre appareil.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
