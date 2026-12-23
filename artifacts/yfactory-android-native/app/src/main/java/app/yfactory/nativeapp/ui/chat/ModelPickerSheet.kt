@@ -98,11 +98,11 @@ fun ModelPickerSheet(
         val q = searchQuery.trim().lowercase()
         val providers = when {
             selectedProvider != null -> listOf(selectedProvider!!)
-            q.isNotEmpty() -> AiProvider.entries
-            configuredProviders.isNotEmpty() -> AiProvider.entries.filter {
+            q.isNotEmpty() -> AiProvider.chatProviders
+            configuredProviders.isNotEmpty() -> AiProvider.chatProviders.filter {
                 it.id in configuredProviders || it == settings.activeProvider
             }
-            else -> AiProvider.entries
+            else -> AiProvider.chatProviders
         }
         providers.flatMap { provider ->
             val customSet = settings.customModels[provider.id].orEmpty().toSet()

@@ -23,6 +23,10 @@ data class AppSettings(
     val customModels: Map<String, List<String>> = emptyMap(),
     val fetchedModels: Map<String, List<String>> = emptyMap(),
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+    val imageProviderId: String = "",
+    val imageModelId: String = "",
+    val higgsfieldWorkspaceUrl: String = "https://higgsfield.ai/create/video",
+    val higgsfieldAccountLabel: String = "",
 ) {
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
 
@@ -45,6 +49,7 @@ data class AppSettings(
             "Tu es YFactory, un assistant IA rapide, précis et direct. " +
                 "Réponds dans la langue de l'utilisateur (français, arabe ou anglais) " +
                 "avec une mise en forme Markdown propre et structurée."
+        const val DEFAULT_HIGGSFIELD_URL = "https://higgsfield.ai/create/video"
     }
 }
 
@@ -69,6 +74,12 @@ class PreferencesManager(private val context: Context) {
             customModels = customModels,
             fetchedModels = fetchedModels,
             systemPrompt = systemPrompt,
+            imageProviderId = prefs[KEY_IMAGE_PROVIDER].orEmpty(),
+            imageModelId = prefs[KEY_IMAGE_MODEL].orEmpty(),
+            higgsfieldWorkspaceUrl = prefs[KEY_HIGGSFIELD_URL]
+                ?.takeIf { it.startsWith("https://") }
+                ?: AppSettings.DEFAULT_HIGGSFIELD_URL,
+            higgsfieldAccountLabel = prefs[KEY_HIGGSFIELD_LABEL].orEmpty(),
         )
     }
 
@@ -76,6 +87,29 @@ class PreferencesManager(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[KEY_PROVIDER] = provider.id
             prefs[KEY_MODEL] = modelId.trim()
+        }
+    }
+
+    suspend fun setActiveImageModel(providerId: String, modelId: String) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_IMAGE_PROVIDER] = providerId.trim()
+            prefs[KEY_IMAGE_MODEL] = modelId.trim()
+        }
+    }
+
+    suspend fun setHiggsfieldLink(accountLabel: String, workspaceUrl: String) {
+        val cleanedUrl = workspaceUrl.trim()
+        val safeUrl = if (cleanedUrl.startsWith("https://")) cleanedUrl else AppSettings.DEFAULT_HIGGSFIELD_URL
+        context.dataStore.edit { prefs ->
+            prefs[KEY_HIGGSFIELD_LABEL] = accountLabel.trim().take(80)
+            prefs[KEY_HIGGSFIELD_URL] = safeUrl
+        }
+    }
+
+    suspend fun clearHiggsfieldLink() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(KEY_HIGGSFIELD_LABEL)
+            prefs[KEY_HIGGSFIELD_URL] = AppSettings.DEFAULT_HIGGSFIELD_URL
         }
     }
 
@@ -144,5 +178,9 @@ class PreferencesManager(private val context: Context) {
         private val KEY_CUSTOM_MODELS = stringPreferencesKey("custom_models_json")
         private val KEY_FETCHED_MODELS = stringPreferencesKey("fetched_models_json")
         private val KEY_SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
+        private val KEY_IMAGE_PROVIDER = stringPreferencesKey("image_provider_id")
+        private val KEY_IMAGE_MODEL = stringPreferencesKey("image_model_id")
+        private val KEY_HIGGSFIELD_URL = stringPreferencesKey("higgsfield_workspace_url")
+        private val KEY_HIGGSFIELD_LABEL = stringPreferencesKey("higgsfield_account_label")
     }
 }
