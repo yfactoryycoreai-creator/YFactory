@@ -1,0 +1,76 @@
+name: Build YFactory Native Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "artifacts/yfactory-android-native/**"
+      - ".github/workflows/build-yfactory-native-android.yml"
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Optional release notes for YFactory Native Android release"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yfactory-native-android-apk
+  cancel-in-progress: true
+
+jobs:
+  build-native-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      APP_DIR: artifacts/yfactory-android-native
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and assemble debug APK
+        working-directory: ${{ env.APP_DIR }}
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/YFactory-Native-debug.apk"
+          ls -lh "$GITHUB_WORKSPACE/YFactory-Native-debug.apk"
+
+      - name: Upload Native Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YFactory-Native-Android-APK
+          path: YFactory-Native-debug.apk
+          if-no-files-found: error
+
+      - name: Publish separate YFactory Native GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          TAG="yfactory-native-apk-latest"
+          TITLE="YFactory Native Android APK (Kotlin)"
+          BUILD_NUMBER="${{ github.run_number }}"
+          COMMIT_SHA="${GITHUB_SHA::7}"
+          NOTES="Automated Kotlin + Jetpack Compose build from commit ${COMMIT_SHA} (run #${BUILD_NUMBER}, package: app.yfactory.nativeapp, side-by-side safe)."
+          if [ -n "$RELEASE_NOTES" ]; then NOTES="$RELEASE_NOTES"$'\n\n'"$NOTES"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" YFactory-Native-debug.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA" --latest=false
+          else
+            gh release create "$TAG" YFactory-Native-debug.apk \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          fi

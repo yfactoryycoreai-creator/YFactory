@@ -1,0 +1,170 @@
+package app.yfactory.nativeapp.data.remote
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+
+class AnthropicStreamClient(private val httpClient: OkHttpClient) {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    fun streamChat(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        history: List<ChatTurn>,
+        systemPrompt: String,
+    ): Flow<StreamEvent> = flow {
+        val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
+        val url = "$cleanBase/messages"
+
+        val bodyJson = buildJsonObject {
+            put("model", modelId.trim())
+            put("max_tokens", 4096)
+            put("stream", true)
+            if (systemPrompt.isNotBlank()) {
+                put("system", systemPrompt)
+            }
+            put(
+                "messages",
+                buildJsonArray {
+                    history.filter { it.role == "user" || it.role == "assistant" }.forEach { turn ->
+                        addJsonObject {
+                            put("role", turn.role)
+                            put("content", turn.content)
+                        }
+                    }
+                },
+            )
+        }.toString()
+
+        val request = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .header("x-api-key", apiKey.trim())
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("Accept", "text/event-stream")
+            .build()
+
+        val call = httpClient.newCall(request)
+        val completionHandle = currentCoroutineContext().job.invokeOnCompletion {
+            call.cancel()
+        }
+
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errBody = runCatching { response.body?.string() }.getOrNull()
+                    emit(StreamEvent.Failed(HttpErrorFormatter.formatHttpError("Anthropic Claude", response.code, errBody)))
+                    return@flow
+                }
+                val stream = response.body?.byteStream()
+                    ?: run {
+                        emit(StreamEvent.Failed("Réponse vide reçue d'Anthropic Claude."))
+                        return@flow
+                    }
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    var emittedAny = false
+                    while (currentCoroutineContext().isActive) {
+                        val line = reader.readLine() ?: break
+                        val payload = SseParser.extractDataPayload(line) ?: continue
+                        if (payload == "[DONE]") break
+                        val inlineErr = SseParser.parseInlineError(payload)
+                        if (inlineErr != null) {
+                            emit(StreamEvent.Failed("Anthropic Claude: $inlineErr"))
+                            return@flow
+                        }
+                        val delta = SseParser.parseAnthropicDelta(payload)
+                        if (!delta.isNullOrEmpty()) {
+                            emittedAny = true
+                            emit(StreamEvent.Delta(delta))
+                        }
+                    }
+                    if (!emittedAny && currentCoroutineContext().isActive) {
+                        emit(StreamEvent.Failed("Aucun texte retourné par Anthropic Claude ($modelId)."))
+                        return@flow
+                    }
+                }
+            }
+            if (currentCoroutineContext().isActive) {
+                emit(StreamEvent.Completed)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (currentCoroutineContext().isActive) {
+                emit(StreamEvent.Failed(HttpErrorFormatter.formatThrowable("Anthropic Claude", t)))
+            }
+        } finally {
+            completionHandle.dispose()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun testConnection(baseUrl: String, apiKey: String, modelId: String): ConnectionTestResult =
+        withContext(Dispatchers.IO) {
+            val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
+            val probeModel = modelId.trim().ifEmpty { "claude-3-5-haiku-latest" }
+            val bodyJson = buildJsonObject {
+                put("model", probeModel)
+                put("max_tokens", 1)
+                put(
+                    "messages",
+                    buildJsonArray {
+                        addJsonObject {
+                            put("role", "user")
+                            put("content", "hi")
+                        }
+                    },
+                )
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$cleanBase/messages")
+                .post(bodyJson.toRequestBody(jsonMedia))
+                .header("x-api-key", apiKey.trim())
+                .header("anthropic-version", ANTHROPIC_VERSION)
+                .build()
+
+            runCatching {
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        ConnectionTestResult(
+                            success = true,
+                            message = "Connexion Anthropic réussie ($probeModel)",
+                        )
+                    } else {
+                        val errBody = response.body?.string()
+                        ConnectionTestResult(
+                            success = false,
+                            message = HttpErrorFormatter.formatHttpError("Anthropic Claude", response.code, errBody),
+                        )
+                    }
+                }
+            }.getOrElse {
+                ConnectionTestResult(
+                    success = false,
+                    message = HttpErrorFormatter.formatThrowable("Anthropic Claude", it),
+                )
+            }
+        }
+
+    companion object {
+        const val DEFAULT_BASE = "https://api.anthropic.com/v1"
+        const val ANTHROPIC_VERSION = "2023-06-01"
+    }
+}
