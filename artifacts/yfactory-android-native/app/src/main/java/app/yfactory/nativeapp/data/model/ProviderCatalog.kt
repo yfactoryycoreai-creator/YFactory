@@ -87,8 +87,7 @@ object ProviderCatalog {
         CatalogProvider(id = "cloudinary", name = "Cloudinary", shortDescription = "Cloud media storage for My Stories scenes, book assets, and direct uploads.", role = "first_party_api", capabilities = listOf("storage"), accessTypes = listOf("free_tier", "paid"), chatAdapterReady = false, apiBaseUrl = "https://api.cloudinary.com/v1_1", chatEndpoint = null, authMethod = "cloud_name:api_key:api_secret or cloudinary:// URL", apiKeyUrl = "https://console.cloudinary.com/settings/api-keys", docsUrl = "https://cloudinary.com/documentation", pricingSummary = "Free tier with monthly credits; pay-as-you-grow storage & CDN.", verifiedOfficial = true),
         CatalogProvider(id = "cloudflare", name = "Cloudflare Workers AI", shortDescription = "Workers AI text chat (Llama 3.3 70B) and FLUX.1 Schnell image generation.", role = "first_party_api", capabilities = listOf("chat", "code", "image_generation"), accessTypes = listOf("free_tier", "paid"), chatAdapterReady = true, apiBaseUrl = "https://api.cloudflare.com/client/v4", chatEndpoint = "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions", authMethod = "accountId:apiToken", apiKeyUrl = "https://dash.cloudflare.com/profile/api-tokens", docsUrl = "https://developers.cloudflare.com/workers-ai/", pricingSummary = "Daily free Neurons allowance on Cloudflare Workers AI.", verifiedOfficial = true),
         CatalogProvider(id = "agnes", name = "Agnes AI", shortDescription = "High-speed image generation and reference-based image editing.", role = "first_party_api", capabilities = listOf("image_generation", "image_editing"), accessTypes = listOf("paid", "free_tier"), chatAdapterReady = false, apiBaseUrl = "https://apihub.agnes-ai.com/v1", chatEndpoint = null, authMethod = "Bearer Token", apiKeyUrl = "https://apihub.agnes-ai.com/", docsUrl = "https://apihub.agnes-ai.com/", pricingSummary = "Billed via Agnes AI API balance.", verifiedOfficial = true),
-        CatalogProvider(id = "gemini", name = "Gemini", shortDescription = "Official Gemini provider for chat, code, image understanding.", role = "first_party_api", capabilities = listOf("chat", "code", "image_understanding"), accessTypes = listOf("free_tier", "paid"), chatAdapterReady = true, apiBaseUrl = "https://generativelanguage.googleapis.com/v1beta", chatEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", authMethod = "API Key Header (x-goog-api-key)", apiKeyUrl = "https://aistudio.google.com/apikey", docsUrl = "https://ai.google.dev/gemini-api/docs", pricingSummary = "Paid API with documented free tier on select Flash models via Google AI Studio.", verifiedOfficial = true),
-        CatalogProvider(id = "google", name = "Google", shortDescription = "Official Google provider for chat, code, image editing.", role = "first_party_api", capabilities = listOf("chat", "code", "image_editing", "image_generation", "image_understanding"), accessTypes = listOf("free_tier", "legacy_shutting_down", "open_weights_hosted", "paid", "shut_down"), chatAdapterReady = true, apiBaseUrl = "https://generativelanguage.googleapis.com/v1beta", chatEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", authMethod = "API Key Header (x-goog-api-key)", apiKeyUrl = "https://aistudio.google.com/apikey", docsUrl = "https://ai.google.dev/gemini-api/docs", pricingSummary = "Paid API with documented free tier on select Gemini Flash models.", verifiedOfficial = true),
+        CatalogProvider(id = "gemini", name = "Google Gemini", shortDescription = "Official Google Gemini provider for chat, code, image generation, editing & vision.", role = "first_party_api", capabilities = listOf("chat", "code", "image_editing", "image_generation", "image_understanding"), accessTypes = listOf("free_tier", "paid"), chatAdapterReady = true, apiBaseUrl = "https://generativelanguage.googleapis.com/v1beta", chatEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", authMethod = "API Key Header (x-goog-api-key)", apiKeyUrl = "https://aistudio.google.com/apikey", docsUrl = "https://ai.google.dev/gemini-api/docs", pricingSummary = "Paid API with documented free tier on select Gemini Flash models via Google AI Studio.", verifiedOfficial = true),
         CatalogProvider(id = "openai", name = "OpenAI", shortDescription = "Official OpenAI provider for chat, code, image editing.", role = "first_party_api", capabilities = listOf("chat", "code", "image_editing", "image_generation", "image_understanding"), accessTypes = listOf("no_public_api", "open_weights_hosted", "paid"), chatAdapterReady = true, apiBaseUrl = "https://api.openai.com/v1", chatEndpoint = "https://api.openai.com/v1/chat/completions", authMethod = "Bearer Token (Authorization: Bearer <API_KEY>)", apiKeyUrl = "https://platform.openai.com/api-keys", docsUrl = "https://platform.openai.com/docs/overview", pricingSummary = "Pay-as-you-go API billing per token / image.", verifiedOfficial = true),
         CatalogProvider(id = "anthropic", name = "Anthropic", shortDescription = "Official Anthropic provider for chat, code, image understanding.", role = "first_party_api", capabilities = listOf("chat", "code", "image_understanding"), accessTypes = listOf("paid"), chatAdapterReady = true, apiBaseUrl = "https://api.anthropic.com/v1", chatEndpoint = "https://api.anthropic.com/v1/messages", authMethod = "API Key Header (x-api-key + anthropic-version)", apiKeyUrl = "https://console.anthropic.com/settings/keys", docsUrl = "https://docs.anthropic.com/", pricingSummary = "Paid API billed per input/output token.", verifiedOfficial = true),
         CatalogProvider(id = "openrouter", name = "OpenRouter", shortDescription = "Unified API router for chat and coding models (up to 5 keys in YFactory).", role = "model_host", capabilities = listOf("chat", "code"), accessTypes = listOf("free_tier"), chatAdapterReady = true, apiBaseUrl = "https://openrouter.ai/api/v1", chatEndpoint = "https://openrouter.ai/api/v1/chat/completions", authMethod = "Bearer Token (Authorization: Bearer <API_KEY>)", apiKeyUrl = "https://openrouter.ai/keys", docsUrl = "https://openrouter.ai/docs", pricingSummary = "Unified router offering paid models and select rate-limited free-tier routes.", verifiedOfficial = true),
@@ -138,8 +137,7 @@ object ProviderCatalog {
         CatalogProvider(id = "snowflake", name = "Snowflake", shortDescription = "Model creator publishing open-weight models; API access is usually via hosted platforms.", role = "open_weights_creator", capabilities = listOf("chat"), accessTypes = listOf("open_weights_hosted"), chatAdapterReady = false, apiBaseUrl = null, chatEndpoint = null, authMethod = null, apiKeyUrl = "https://www.snowflake.com/", docsUrl = "https://www.snowflake.com/", pricingSummary = "See official provider documentation for current API pricing.", verifiedOfficial = false),
         CatalogProvider(id = "tencent", name = "Tencent", shortDescription = "Official Tencent provider for chat, image generation, image to video.", role = "first_party_api", capabilities = listOf("chat", "image_generation"), accessTypes = listOf("open_weights_hosted", "paid"), chatAdapterReady = false, apiBaseUrl = null, chatEndpoint = null, authMethod = null, apiKeyUrl = "https://cloud.tencent.com/", docsUrl = "https://cloud.tencent.com/", pricingSummary = "See official provider documentation for current API pricing.", verifiedOfficial = false),
         CatalogProvider(id = "tii", name = "TII", shortDescription = "Model creator publishing open-weight models; API access is usually via hosted platforms.", role = "open_weights_creator", capabilities = listOf("chat"), accessTypes = listOf("open_weights_hosted"), chatAdapterReady = false, apiBaseUrl = null, chatEndpoint = null, authMethod = null, apiKeyUrl = "https://falconllm.tii.ae/", docsUrl = "https://falconllm.tii.ae/", pricingSummary = "See official provider documentation for current API pricing.", verifiedOfficial = false),
-        CatalogProvider(id = "z-ai", name = "Z.ai", shortDescription = "Official Z.ai provider for chat, code.", role = "first_party_api", capabilities = listOf("chat", "code", "image_generation"), accessTypes = listOf("paid"), chatAdapterReady = true, apiBaseUrl = "https://open.bigmodel.cn/api/paas/v4", chatEndpoint = "https://open.bigmodel.cn/api/paas/v4/chat/completions", authMethod = "Bearer Token (Authorization: Bearer <API_KEY>)", apiKeyUrl = "https://docs.z.ai/", docsUrl = "https://docs.z.ai/", pricingSummary = "See official provider documentation for current API pricing.", verifiedOfficial = false),
-        CatalogProvider(id = "zhipu-ai", name = "Zhipu AI", shortDescription = "Official Zhipu AI provider for chat, code.", role = "first_party_api", capabilities = listOf("chat", "code", "image_generation"), accessTypes = listOf("paid"), chatAdapterReady = true, apiBaseUrl = "https://open.bigmodel.cn/api/paas/v4", chatEndpoint = "https://open.bigmodel.cn/api/paas/v4/chat/completions", authMethod = "Bearer Token (Authorization: Bearer <API_KEY>)", apiKeyUrl = "https://open.bigmodel.cn/", docsUrl = "https://open.bigmodel.cn/", pricingSummary = "See official provider documentation for current API pricing.", verifiedOfficial = false),
+        CatalogProvider(id = "z-ai", name = "Z.ai (Zhipu GLM)", shortDescription = "Official Z.ai / Zhipu AI provider for GLM & ChatGLM chat, code, and images.", role = "first_party_api", capabilities = listOf("chat", "code", "image_generation"), accessTypes = listOf("free_tier", "paid"), chatAdapterReady = true, apiBaseUrl = "https://open.bigmodel.cn/api/paas/v4", chatEndpoint = "https://open.bigmodel.cn/api/paas/v4/chat/completions", authMethod = "Bearer Token (Authorization: Bearer <API_KEY>)", apiKeyUrl = "https://open.bigmodel.cn/", docsUrl = "https://docs.z.ai/", pricingSummary = "Paid API with free Flash models via Zhipu / Z.ai platform.", verifiedOfficial = true),
     )
 
     val ALL_MODELS: List<CatalogModel> = listOf(
@@ -277,18 +275,39 @@ object ProviderCatalog {
     val TOTAL_PROVIDERS: Int get() = ALL_PROVIDERS.size
     val TOTAL_MODELS: Int get() = ALL_MODELS.size
 
-    private val providerById: Map<String, CatalogProvider> = ALL_PROVIDERS.associateBy { it.id.lowercase() }
-    private val modelsByProvider: Map<String, List<CatalogModel>> = ALL_MODELS.groupBy { it.providerId.lowercase() }
-
     private val LEGACY_ALIASES: Map<String, String> = mapOf(
+        "google" to "gemini",
+        "zhipu-ai" to "z-ai",
         "mistral" to "mistral-ai",
         "together" to "together-ai",
         "fireworks" to "fireworks-ai",
     )
 
+    private val providerById: Map<String, CatalogProvider> =
+        ALL_PROVIDERS.distinctBy { it.id.lowercase() }.associateBy { it.id.lowercase() }
+
+    private val modelsByProvider: Map<String, List<CatalogModel>> =
+        ALL_MODELS
+            .groupBy { normalizeId(it.providerId) }
+            .mapValues { (_, list) -> list.distinctBy { it.modelId.lowercase() } }
+
     fun normalizeId(rawId: String?): String {
         val clean = rawId?.trim()?.lowercase().orEmpty()
         return LEGACY_ALIASES[clean] ?: clean
+    }
+
+    /**
+     * Returns canonical + legacy key storage IDs for transparent fallback so users
+     * never lose an existing key saved under "google" vs "gemini", "zhipu-ai" vs "z-ai", etc.
+     */
+    fun legacyKeyIdsFor(providerId: String?): List<String> {
+        val clean = providerId?.trim()?.lowercase().orEmpty()
+        val norm = normalizeId(clean)
+        val storage = toCanonicalStorageId(norm)
+        val aliases = LEGACY_ALIASES.entries.filter { it.value == norm }.map { it.key }
+        return (listOf(clean, norm, storage) + aliases)
+            .filter { it.isNotEmpty() }
+            .distinct()
     }
 
     fun findProvider(id: String?): CatalogProvider? =
@@ -298,6 +317,8 @@ object ProviderCatalog {
         modelsByProvider[normalizeId(providerId)].orEmpty()
 
     fun toCanonicalStorageId(catalogId: String): String = when (catalogId.lowercase()) {
+        "google" -> "gemini"
+        "zhipu-ai" -> "z-ai"
         "mistral-ai" -> "mistral"
         "together-ai" -> "together"
         "fireworks-ai" -> "fireworks"
@@ -306,7 +327,10 @@ object ProviderCatalog {
 
     fun resolveAiProvider(catalogId: String): AiProvider? {
         val norm = normalizeId(catalogId)
-        return AiProvider.entries.firstOrNull { it.id == toCanonicalStorageId(norm) || norm in it.legacyAliases || it.id == norm }
+        val storage = toCanonicalStorageId(norm)
+        return AiProvider.canonicalEntries.firstOrNull {
+            it.id == storage || it.id == norm || norm in it.legacyAliases
+        }
     }
 
     /**

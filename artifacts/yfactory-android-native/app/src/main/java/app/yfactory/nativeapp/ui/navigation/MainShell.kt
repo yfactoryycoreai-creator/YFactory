@@ -41,9 +41,11 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Psychology
@@ -51,7 +53,6 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
@@ -153,6 +154,12 @@ fun MainShell(viewModel: ChatViewModel) {
     val configuredProviders by viewModel.configuredProviders.collectAsState()
     val conversations by viewModel.conversations.collectAsState()
     val projects by viewModel.projects.collectAsState()
+    val miniApps by yFactoryApp.studioRepository.observeMiniApps().collectAsState(initial = emptyList())
+    val notes by yFactoryApp.studioRepository.observeNotes().collectAsState(initial = emptyList())
+    val noteTasks by yFactoryApp.batch4Repository.observeYNoteTasks().collectAsState(initial = emptyList())
+    val ymotions by yFactoryApp.batch4Repository.observeYMotions().collectAsState(initial = emptyList())
+    val mcpServers by yFactoryApp.batch4Repository.observeMcpServers().collectAsState(initial = emptyList())
+    val memories by yFactoryApp.batch4Repository.observeMemories().collectAsState(initial = emptyList())
     val activeConversationId by viewModel.activeConversationId.collectAsState()
     val pendingProjectId by viewModel.pendingProjectId.collectAsState()
     val messages by viewModel.messages.collectAsState()
@@ -239,6 +246,11 @@ fun MainShell(viewModel: ChatViewModel) {
                     onSaveBaseUrl = viewModel::saveCustomBaseUrl,
                     onAddCustomModel = { provider, model -> viewModel.addCustomModel(provider, model, true) },
                     onSaveRoutingConfig = viewModel::saveRoutingConfig,
+                    onActivateModel = { provider, modelId ->
+                        viewModel.selectModel(provider, modelId)
+                        activeTab = WorkspaceTab.AGENT
+                        activeSubScreen = SubScreen.NONE
+                    },
                     onTestConnection = viewModel::testProviderConnection,
                     onLoadLiveModels = viewModel::loadLiveModels,
                     onBack = { activeSubScreen = SubScreen.NONE },
@@ -340,8 +352,15 @@ fun MainShell(viewModel: ChatViewModel) {
             ConversationsDrawerContent(
                 conversations = conversations,
                 projectsCount = projects.size,
+                yappsCount = miniApps.size,
+                ynotesCount = notes.size + noteTasks.count { !it.isDone },
+                ymotionCount = ymotions.size,
+                connectorsCount = mcpServers.count { it.isEnabled },
+                memoryCount = memories.size,
                 activeConversationId = activeConversationId,
+                activeTab = activeTab,
                 userDisplayName = settings.userDisplayName,
+                onClose = { scope.launch { drawerState.close() } },
                 onNewChat = {
                     viewModel.startNewChat()
                     activeTab = WorkspaceTab.AGENT
@@ -418,140 +437,142 @@ fun MainShell(viewModel: ChatViewModel) {
                 .fillMaxSize()
                 .background(ObsidianBg),
         ) {
-            // Single-row slim top header (52dp + status bar inset)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ObsidianSurface)
-                    .statusBarsPadding(),
-            ) {
-                Row(
+            // Render Chat top bar strictly when Agent tab is active (no double headers on Image / Stories!)
+            if (activeTab == WorkspaceTab.AGENT) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(ObsidianSurface)
+                        .statusBarsPadding(),
                 ) {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(Icons.Rounded.Menu, "Menu", tint = TextPrimary)
-                    }
-
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(100.dp))
-                                .background(ObsidianRaised)
-                                .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-                                .clickable { showModelPicker = true }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (hasActiveKey) StatusGreen else TextTertiary),
-                            )
-                            Text(
-                                text = settings.activeModelId.ifBlank { settings.activeProvider.shortName },
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Icon(Icons.Rounded.KeyboardArrowDown, "Choisir le modèle", tint = TextSecondary, modifier = Modifier.size(16.dp))
-                        }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            viewModel.startNewChat()
-                            activeTab = WorkspaceTab.AGENT
-                        },
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.Add, "Nouvelle discussion", tint = GoldPrimary)
-                    }
-
-                    // Complete top ⋮ Chat Menu
-                    Box {
-                        IconButton(onClick = { showTopMenu = true }) {
-                            Icon(Icons.Rounded.MoreVert, "Options", tint = TextSecondary)
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(Icons.Rounded.Menu, "Menu", tint = TextPrimary)
                         }
-                        val hasChat = activeConversationId != null && messages.isNotEmpty()
-                        val convTitle = activeConversation?.title.orEmpty()
-                        DropdownMenu(
-                            expanded = showTopMenu,
-                            onDismissRequest = { showTopMenu = false },
-                            containerColor = ObsidianRaised,
+
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(100.dp))
+                                    .background(ObsidianRaised)
+                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
+                                    .clickable { showModelPicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasActiveKey) StatusGreen else TextTertiary),
+                                )
+                                Text(
+                                    text = settings.activeModelId.ifBlank { settings.activeProvider.shortName },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(Icons.Rounded.KeyboardArrowDown, "Choisir le modèle", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                viewModel.startNewChat()
+                                activeTab = WorkspaceTab.AGENT
+                            },
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Tâches de l'agent", color = TextPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.Checklist, null, tint = GoldPrimary) },
-                                onClick = {
-                                    showTopMenu = false
-                                    showAgentTasksSheet = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Partager", color = TextPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.Share, null, tint = TextSecondary) },
-                                enabled = hasChat,
-                                onClick = {
-                                    showTopMenu = false
-                                    activeConversationId?.let { exportConversation(it, convTitle, "share") }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Ajouter au projet", color = TextPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.Folder, null, tint = GoldPrimary) },
-                                enabled = activeConversationId != null,
-                                onClick = {
-                                    showTopMenu = false
-                                    assignProjectTargetId = activeConversationId
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Exporter PDF", color = TextPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, null, tint = TextSecondary) },
-                                enabled = hasChat,
-                                onClick = {
-                                    showTopMenu = false
-                                    activeConversationId?.let { exportConversation(it, convTitle, "pdf") }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Exporter Markdown", color = TextPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.Description, null, tint = TextSecondary) },
-                                enabled = hasChat,
-                                onClick = {
-                                    showTopMenu = false
-                                    activeConversationId?.let { exportConversation(it, convTitle, "md") }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Exporter DOCX", color = TextPrimary) },
-                                leadingIcon = { Icon(Icons.Rounded.Description, null, tint = GoldPrimary) },
-                                enabled = hasChat,
-                                onClick = {
-                                    showTopMenu = false
-                                    activeConversationId?.let { exportConversation(it, convTitle, "docx") }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Effacer la discussion", color = StatusRed) },
-                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = StatusRed) },
-                                enabled = hasChat,
-                                onClick = {
-                                    showTopMenu = false
-                                    viewModel.clearActiveConversation()
-                                },
-                            )
+                            Icon(Icons.Rounded.Add, "Nouvelle discussion", tint = GoldPrimary)
+                        }
+
+                        // Complete top ⋮ Chat Menu
+                        Box {
+                            IconButton(onClick = { showTopMenu = true }) {
+                                Icon(Icons.Rounded.MoreVert, "Options", tint = TextSecondary)
+                            }
+                            val hasChat = activeConversationId != null && messages.isNotEmpty()
+                            val convTitle = activeConversation?.title.orEmpty()
+                            DropdownMenu(
+                                expanded = showTopMenu,
+                                onDismissRequest = { showTopMenu = false },
+                                containerColor = ObsidianRaised,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Tâches de l'agent", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Checklist, null, tint = GoldPrimary) },
+                                    onClick = {
+                                        showTopMenu = false
+                                        showAgentTasksSheet = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Partager", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, null, tint = TextSecondary) },
+                                    enabled = hasChat,
+                                    onClick = {
+                                        showTopMenu = false
+                                        activeConversationId?.let { exportConversation(it, convTitle, "share") }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Ajouter au projet", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Folder, null, tint = GoldPrimary) },
+                                    enabled = activeConversationId != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        assignProjectTargetId = activeConversationId
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Exporter PDF", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, null, tint = TextSecondary) },
+                                    enabled = hasChat,
+                                    onClick = {
+                                        showTopMenu = false
+                                        activeConversationId?.let { exportConversation(it, convTitle, "pdf") }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Exporter Markdown", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Description, null, tint = TextSecondary) },
+                                    enabled = hasChat,
+                                    onClick = {
+                                        showTopMenu = false
+                                        activeConversationId?.let { exportConversation(it, convTitle, "md") }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Exporter DOCX", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Description, null, tint = GoldPrimary) },
+                                    enabled = hasChat,
+                                    onClick = {
+                                        showTopMenu = false
+                                        activeConversationId?.let { exportConversation(it, convTitle, "docx") }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Effacer la discussion", color = StatusRed) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = StatusRed) },
+                                    enabled = hasChat,
+                                    onClick = {
+                                        showTopMenu = false
+                                        viewModel.clearActiveConversation()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
             }
-            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeTab) {
@@ -564,6 +585,7 @@ fun MainShell(viewModel: ChatViewModel) {
                         preferencesManager = yFactoryApp.preferencesManager,
                         onOpenApiKeys = { activeSubScreen = SubScreen.API_KEYS },
                         onSwitchToAgent = { activeTab = WorkspaceTab.AGENT },
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
                     )
 
                     WorkspaceTab.AGENT -> ChatScreen(
@@ -612,11 +634,12 @@ fun MainShell(viewModel: ChatViewModel) {
                         preferencesManager = yFactoryApp.preferencesManager,
                         onOpenApiKeys = { activeSubScreen = SubScreen.API_KEYS },
                         onSwitchToAgent = { activeTab = WorkspaceTab.AGENT },
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
                     )
                 }
             }
 
-            // Ultra-compact 3-tab bottom navigation bar
+            // Sleek 3-tab bottom navigation bar
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
             Box(
                 modifier = Modifier
@@ -625,11 +648,11 @@ fun MainShell(viewModel: ChatViewModel) {
                     .navigationBarsPadding(),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BottomTabItem(uiStrings.tabImages, Icons.Rounded.AutoAwesome, activeTab == WorkspaceTab.IMAGE, { activeTab = WorkspaceTab.IMAGE }, Modifier.weight(1f))
-                    BottomTabItem(uiStrings.tabAgent, Icons.Rounded.SmartToy, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
+                    BottomTabItem(uiStrings.tabImages, Icons.Rounded.Image, activeTab == WorkspaceTab.IMAGE, { activeTab = WorkspaceTab.IMAGE }, Modifier.weight(1f))
+                    BottomTabItem(uiStrings.tabAgent, Icons.Rounded.AutoAwesome, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
                     BottomTabItem(uiStrings.tabStories, Icons.Rounded.AutoStories, activeTab == WorkspaceTab.STORIES, { activeTab = WorkspaceTab.STORIES }, Modifier.weight(1f))
                 }
             }
@@ -699,11 +722,22 @@ private fun BottomTabItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, label, tint = tint, modifier = Modifier.size(21.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(100.dp))
+                .background(if (selected) GoldContainer else Color.Transparent)
+                .padding(horizontal = 14.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, tint = tint, modifier = Modifier.size(20.dp))
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -715,8 +749,15 @@ private fun BottomTabItem(
 private fun ConversationsDrawerContent(
     conversations: List<ConversationEntity>,
     projectsCount: Int,
+    yappsCount: Int,
+    ynotesCount: Int,
+    ymotionCount: Int,
+    connectorsCount: Int,
+    memoryCount: Int,
     activeConversationId: String?,
+    activeTab: WorkspaceTab,
     userDisplayName: String,
+    onClose: () -> Unit,
     onNewChat: () -> Unit,
     onOpenConversations: () -> Unit,
     onOpenProjects: () -> Unit,
@@ -759,51 +800,96 @@ private fun ConversationsDrawerContent(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // 1. Top: Brand + + Nouvelle discussion
+            // 1. Top brand header with close button
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 YFactoryLogoBadge(size = 30.dp)
-                Text("YFactory", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary, modifier = Modifier.weight(1f))
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(GoldPrimary)
-                        .clickable { onNewChat() }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, null, tint = OnGold, modifier = Modifier.size(16.dp))
-                    Text("Nouvelle", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
+                Text(
+                    text = "YFactory",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Close, "Fermer", tint = TextSecondary, modifier = Modifier.size(19.dp))
                 }
             }
 
-            // 2. Primary nav: Conversations, Projets (+ count), 3-button tool row, Connecteurs | Mémoire locale
+            // Full-width primary CTA: + Nouvelle discussion
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(GoldPrimary)
+                        .clickable { onNewChat() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Rounded.Add, null, tint = OnGold, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Nouvelle discussion",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = OnGold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 2. Clean 1:1 vertical navigation list with right-aligned live DB counters
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                DrawerNavRow("Conversations", Icons.Rounded.ChatBubbleOutline, onClick = onOpenConversations)
+                DrawerNavRow(
+                    label = "Conversations",
+                    icon = Icons.Rounded.ChatBubbleOutline,
+                    isActive = activeTab == WorkspaceTab.AGENT,
+                    onClick = onOpenConversations,
+                )
                 DrawerNavRow(
                     label = "Projets",
                     icon = Icons.Rounded.Folder,
-                    badge = if (projectsCount > 0) "$projectsCount" else null,
+                    badge = "$projectsCount",
                     onClick = onOpenProjects,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DrawerToolChip("YApps", Icons.Rounded.Apps, onOpenYApps, Modifier.weight(1f))
-                    DrawerToolChip("YNotes", Icons.Rounded.Description, onOpenYNotes, Modifier.weight(1f))
-                    DrawerToolChip("YMotion", Icons.Rounded.Animation, onOpenYMotion, Modifier.weight(1f))
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DrawerToolChip("Connecteurs", Icons.Rounded.Hub, onOpenConnectors, Modifier.weight(1f))
-                    DrawerToolChip("Mémoire locale", Icons.Rounded.Psychology, onOpenMemory, Modifier.weight(1f))
-                }
+                DrawerNavRow(
+                    label = "YApps",
+                    icon = Icons.Rounded.Apps,
+                    badge = "$yappsCount",
+                    onClick = onOpenYApps,
+                )
+                DrawerNavRow(
+                    label = "YNotes",
+                    icon = Icons.Rounded.Mic,
+                    badge = "$ynotesCount",
+                    onClick = onOpenYNotes,
+                )
+                DrawerNavRow(
+                    label = "YMotion",
+                    icon = Icons.Rounded.Animation,
+                    badge = "$ymotionCount",
+                    onClick = onOpenYMotion,
+                )
+                DrawerNavRow(
+                    label = "Connecteurs",
+                    icon = Icons.Rounded.Hub,
+                    badge = "$connectorsCount",
+                    onClick = onOpenConnectors,
+                )
+                DrawerNavRow(
+                    label = "Mémoire locale",
+                    icon = Icons.Rounded.Psychology,
+                    badge = "$memoryCount",
+                    onClick = onOpenMemory,
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -924,59 +1010,46 @@ private fun DrawerNavRow(
     label: String,
     icon: ImageVector,
     badge: String? = null,
+    isActive: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val showZeroMuted = badge == "0"
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(40.dp)
             .clip(RoundedCornerShape(10.dp))
+            .background(if (isActive) GoldContainer else Color.Transparent)
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(icon, null, tint = GoldPrimary, modifier = Modifier.size(18.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = TextPrimary, modifier = Modifier.weight(1f))
+        Icon(icon, null, tint = if (isActive) GoldPrimary else GoldPrimary.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium),
+            color = if (isActive) GoldPrimary else TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         if (!badge.isNullOrBlank()) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(100.dp))
-                    .background(GoldContainer)
-                    .padding(horizontal = 7.dp, vertical = 1.dp),
+                    .background(if (showZeroMuted) ObsidianCard else GoldContainer)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(badge, style = MaterialTheme.typography.labelSmall, color = GoldPrimary, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (showZeroMuted) TextTertiary else GoldPrimary,
+                    maxLines = 1,
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun DrawerToolChip(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(9.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, null, tint = GoldPrimary, modifier = Modifier.size(13.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
-            color = TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

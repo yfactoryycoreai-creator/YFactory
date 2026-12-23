@@ -113,15 +113,30 @@ class VaultManager(context: Context) {
         _configuredProviders.value = loadConfiguredSet()
     }
 
-    fun getApiKey(providerId: String): String? =
-        decryptString(prefs.getString(KEY_PREFIX + providerId, null))
+    fun getApiKey(providerId: String): String? {
+        val exact = decryptString(prefs.getString(KEY_PREFIX + providerId, null))
+        if (!exact.isNullOrBlank()) return exact
+        for (alias in app.yfactory.nativeapp.data.model.ProviderCatalog.legacyKeyIdsFor(providerId)) {
+            if (alias == providerId) continue
+            val candidate = decryptString(prefs.getString(KEY_PREFIX + alias, null))
+            if (!candidate.isNullOrBlank()) return candidate
+        }
+        return null
+    }
 
     fun deleteApiKey(providerId: String) {
-        prefs.edit().remove(KEY_PREFIX + providerId).apply()
+        val editor = prefs.edit()
+        app.yfactory.nativeapp.data.model.ProviderCatalog.legacyKeyIdsFor(providerId).forEach { id ->
+            editor.remove(KEY_PREFIX + id)
+        }
+        editor.apply()
         _configuredProviders.value = loadConfiguredSet()
     }
 
-    fun hasKey(providerId: String): Boolean = providerId in _configuredProviders.value
+    fun hasKey(providerId: String): Boolean {
+        val configured = _configuredProviders.value
+        return app.yfactory.nativeapp.data.model.ProviderCatalog.legacyKeyIdsFor(providerId).any { it in configured }
+    }
 
     fun getMaskedKey(providerId: String): String? = maskSecret(getApiKey(providerId))
 

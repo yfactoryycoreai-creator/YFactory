@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -131,6 +133,7 @@ import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -162,6 +165,7 @@ fun StoriesWorkspaceScreen(
     preferencesManager: PreferencesManager,
     onOpenApiKeys: () -> Unit,
     onSwitchToAgent: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -195,26 +199,33 @@ fun StoriesWorkspaceScreen(
     }
 
     if (activeStory != null) {
-        StoryReaderScreen(
-            story = activeStory,
-            settings = settings,
-            configuredProviders = configuredProviders,
-            imageOptions = imageOptions,
-            studioRepository = studioRepository,
-            storyGenerator = storyGenerator,
-            imageClient = imageClient,
-            onBack = { activeStoryId = null },
-            onOpenInPublisher = {
-                pendingPublisherStoryId = activeStory.id
-                activeStoryId = null
-                subTab = StoriesSubTab.PUBLISHER
-            },
-            onSendToHiggsfield = { prompt ->
-                higgsfieldSeedPrompt = prompt
-                activeStoryId = null
-                subTab = StoriesSubTab.HIGGSFIELD
-            },
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianSurface)
+                .statusBarsPadding(),
+        ) {
+            StoryReaderScreen(
+                story = activeStory,
+                settings = settings,
+                configuredProviders = configuredProviders,
+                imageOptions = imageOptions,
+                studioRepository = studioRepository,
+                storyGenerator = storyGenerator,
+                imageClient = imageClient,
+                onBack = { activeStoryId = null },
+                onOpenInPublisher = {
+                    pendingPublisherStoryId = activeStory.id
+                    activeStoryId = null
+                    subTab = StoriesSubTab.PUBLISHER
+                },
+                onSendToHiggsfield = { prompt ->
+                    higgsfieldSeedPrompt = prompt
+                    activeStoryId = null
+                    subTab = StoriesSubTab.HIGGSFIELD
+                },
+            )
+        }
         return
     }
 
@@ -223,40 +234,42 @@ fun StoriesWorkspaceScreen(
             .fillMaxSize()
             .background(ObsidianBg),
     ) {
-        // Header + Sub-tabs + Compact Storage Quota Bar
-        Column(
+        // Decoupled single-row native top bar (52dp + status bar inset)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ObsidianSurface)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .statusBarsPadding(),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Mes histoires",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = TextPrimary,
-                    )
-                    Text(
-                        text = "5 à 100 scènes · ZIP · Édition PDF · Higgsfield",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                IconButton(onClick = onOpenDrawer) {
+                    Icon(Icons.Rounded.Menu, "Menu", tint = TextPrimary)
                 }
+                YFactoryLogoBadge(size = 24.dp)
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = "Mes histoires",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 if (subTab == StoriesSubTab.LIBRARY) {
                     Row(
                         modifier = Modifier
+                            .padding(end = 4.dp)
                             .clip(RoundedCornerShape(100.dp))
                             .background(GoldPrimary)
                             .clickable(enabled = !isBusy) { showCreatorSheet = true }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -265,10 +278,22 @@ fun StoriesWorkspaceScreen(
                             text = "Nouvelle",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = OnGold,
+                            maxLines = 1,
                         )
                     }
                 }
             }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
+        // Sub-tabs + Compact Storage Quota Bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ObsidianSurface)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
 
             // Segmented Workspace Switcher: Mes histoires | PDF Book | Higgsfield
             Row(

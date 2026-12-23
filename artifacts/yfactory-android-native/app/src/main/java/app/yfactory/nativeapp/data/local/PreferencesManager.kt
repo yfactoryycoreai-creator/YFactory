@@ -65,12 +65,13 @@ data class AppSettings(
     }
 
     fun modelsFor(provider: AiProvider): List<String> {
-        val custom = customModels[provider.id].orEmpty()
-        val fetched = fetchedModels[provider.id].orEmpty()
+        val aliasKeys = (listOf(provider.id) + provider.legacyAliases).distinct()
+        val custom = aliasKeys.flatMap { customModels[it].orEmpty() }
+        val fetched = aliasKeys.flatMap { fetchedModels[it].orEmpty() }
         return (custom + provider.defaultModels + fetched)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-            .distinct()
+            .distinctBy { it.lowercase() }
     }
 
     companion object {
