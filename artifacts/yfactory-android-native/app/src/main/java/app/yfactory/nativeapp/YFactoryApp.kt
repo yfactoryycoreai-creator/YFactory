@@ -11,7 +11,7 @@ import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.local.YFactoryDatabase
 import app.yfactory.nativeapp.data.mcp.McpClient
 import app.yfactory.nativeapp.data.remote.AiProviderRouter
-import app.yfactory.nativeapp.data.remote.BetterAuthClient
+import app.yfactory.nativeapp.data.remote.GoogleAuthClient
 import app.yfactory.nativeapp.data.remote.ImageGenerationClient
 import app.yfactory.nativeapp.data.ymotion.FreeMediaClient
 import app.yfactory.nativeapp.data.ysearch.YSearchEngine
@@ -31,7 +31,7 @@ class YFactoryApp : Application() {
     val batch4Repository: Batch4Repository by lazy { Batch4Repository(database.batch4Dao(), vaultManager) }
     val preferencesManager: PreferencesManager by lazy { PreferencesManager(this) }
     val providerRouter: AiProviderRouter by lazy { AiProviderRouter(vaultManager) }
-    val authClient: BetterAuthClient by lazy { BetterAuthClient(providerRouter.httpClient) }
+    val googleAuthClient: GoogleAuthClient by lazy { GoogleAuthClient(providerRouter.httpClient) }
     val imageClient: ImageGenerationClient by lazy {
         ImageGenerationClient(this, vaultManager, providerRouter)
     }

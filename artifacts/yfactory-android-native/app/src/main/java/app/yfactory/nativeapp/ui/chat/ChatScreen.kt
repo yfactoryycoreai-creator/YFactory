@@ -163,6 +163,7 @@ fun ChatScreen(
     onDismissBanner: () -> Unit,
     onShowBanner: (String) -> Unit,
     onSearchModeChange: (SearchMode) -> Unit,
+    onToggleAgentEnabled: (Boolean) -> Unit = {},
     onToggleAgentFullAccess: (Boolean) -> Unit,
     onToggleAgentStories: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
@@ -452,11 +453,13 @@ fun ChatScreen(
             draft = draft,
             onDraftChange = { draft = it },
             searchMode = settings.searchMode,
+            agentEnabled = settings.agentEnabled,
             agentFullAccess = settings.agentFullAccess,
             agentConnectStories = settings.agentConnectStories,
             pendingAttachments = pendingAttachments,
             isStreaming = isStreaming,
             onSearchModeChange = onSearchModeChange,
+            onToggleAgentEnabled = onToggleAgentEnabled,
             onToggleAgentFullAccess = onToggleAgentFullAccess,
             onToggleAgentStories = onToggleAgentStories,
             onOpenPlusMenu = { showPlusSheet = true },
@@ -1012,11 +1015,13 @@ private fun IsolatedComposer(
     draft: String,
     onDraftChange: (String) -> Unit,
     searchMode: SearchMode,
+    agentEnabled: Boolean,
     agentFullAccess: Boolean,
     agentConnectStories: Boolean,
     pendingAttachments: List<ChatAttachment>,
     isStreaming: Boolean,
     onSearchModeChange: (SearchMode) -> Unit,
+    onToggleAgentEnabled: (Boolean) -> Unit,
     onToggleAgentFullAccess: (Boolean) -> Unit,
     onToggleAgentStories: (Boolean) -> Unit,
     onOpenPlusMenu: () -> Unit,
@@ -1099,38 +1104,51 @@ private fun IsolatedComposer(
             }
         }
 
-        // STRICTLY ONE single clean row above input capsule: Off | Web | Deep | Agent IA (+ tiny inline tune chip when Agent IA active)
+        // STRICTLY ONE single clean row mirroring React:
+        // Left: Off | Web | Deep segmented control — Right: independent Agent IA toggle pill (+ options icon)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            val effectiveSearch = if (searchMode == SearchMode.AGENT) SearchMode.OFF else searchMode
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(100.dp))
                     .background(ObsidianCard)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
+                    .border(
+                        1.dp,
+                        if (effectiveSearch != SearchMode.OFF) GoldPrimary.copy(alpha = 0.45f) else ObsidianBorder,
+                        RoundedCornerShape(100.dp),
+                    )
                     .padding(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SearchMode.entries.forEach { mode ->
-                    val selected = searchMode == mode
+                listOf(SearchMode.OFF, SearchMode.WEB, SearchMode.DEEP).forEach { mode ->
+                    val selected = effectiveSearch == mode
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(100.dp))
                             .background(if (selected) GoldContainer else Color.Transparent)
                             .clickable { onSearchModeChange(mode) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         when (mode) {
-                            SearchMode.WEB -> Icon(Icons.Rounded.Public, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(13.dp))
-                            SearchMode.DEEP -> Icon(Icons.Rounded.TravelExplore, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(13.dp))
-                            SearchMode.AGENT -> Icon(Icons.Rounded.AutoAwesome, null, tint = if (selected) GoldPrimary else TextTertiary, modifier = Modifier.size(13.dp))
-                            SearchMode.OFF -> Unit
+                            SearchMode.WEB -> Icon(
+                                Icons.Rounded.Public,
+                                null,
+                                tint = if (selected) GoldPrimary else TextTertiary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            SearchMode.DEEP -> Icon(
+                                Icons.Rounded.TravelExplore,
+                                null,
+                                tint = if (selected) GoldPrimary else TextTertiary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            else -> Unit
                         }
                         Text(
                             text = mode.label,
@@ -1145,26 +1163,72 @@ private fun IsolatedComposer(
                 }
             }
 
-            if (searchMode == SearchMode.AGENT) {
-                val activeCount = (if (agentFullAccess) 1 else 0) + (if (agentConnectStories) 1 else 0)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Independent Agent IA toggle pill (can be combined with Off, Web, or Deep!)
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(100.dp))
-                        .background(if (activeCount > 0) GoldContainer else ObsidianCard)
-                        .border(1.dp, if (activeCount > 0) GoldPrimary.copy(alpha = 0.55f) else ObsidianBorder, RoundedCornerShape(100.dp))
-                        .clickable { showAgentOptionsSheet = true }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                        .background(if (agentEnabled) GoldContainer else ObsidianCard)
+                        .border(
+                            1.dp,
+                            if (agentEnabled) GoldPrimary.copy(alpha = 0.65f) else ObsidianBorder,
+                            RoundedCornerShape(100.dp),
+                        )
+                        .clickable { onToggleAgentEnabled(!agentEnabled) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(Icons.Rounded.Tune, "Options Agent IA", tint = if (activeCount > 0) GoldPrimary else TextSecondary, modifier = Modifier.size(14.dp))
-                    if (activeCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(GoldPrimary),
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (agentEnabled) GoldPrimary else TextTertiary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "Agent IA",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (agentEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (agentEnabled) GoldPrimary else TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                if (agentEnabled) {
+                    val activeCount = (if (agentFullAccess) 1 else 0) + (if (agentConnectStories) 1 else 0)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(100.dp))
+                            .background(if (activeCount > 0) GoldContainer else ObsidianCard)
+                            .border(
+                                1.dp,
+                                if (activeCount > 0) GoldPrimary.copy(alpha = 0.55f) else ObsidianBorder,
+                                RoundedCornerShape(100.dp),
+                            )
+                            .clickable { showAgentOptionsSheet = true }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            "Options Agent IA",
+                            tint = if (activeCount > 0) GoldPrimary else TextSecondary,
+                            modifier = Modifier.size(14.dp),
                         )
+                        if (activeCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(GoldPrimary),
+                            )
+                        }
                     }
                 }
             }
@@ -1206,11 +1270,13 @@ private fun IsolatedComposer(
                 ) {
                     if (draft.isEmpty()) {
                         Text(
-                            text = when (searchMode) {
-                                SearchMode.WEB -> "Rechercher sur le web…"
-                                SearchMode.DEEP -> "Recherche approfondie…"
-                                SearchMode.AGENT -> "Mission Agent IA…"
-                                SearchMode.OFF -> "Écrivez un message..."
+                            text = when {
+                                agentEnabled && searchMode == SearchMode.DEEP -> "Agent IA + Recherche approfondie…"
+                                agentEnabled && searchMode == SearchMode.WEB -> "Agent IA + Recherche web…"
+                                agentEnabled -> "Mission Agent IA…"
+                                searchMode == SearchMode.WEB -> "Rechercher sur le web…"
+                                searchMode == SearchMode.DEEP -> "Recherche approfondie…"
+                                else -> "Écrivez un message..."
                             },
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.5.sp),
                             color = TextTertiary,

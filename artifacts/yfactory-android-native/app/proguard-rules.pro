@@ -19,3 +19,7 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**
+
+# AndroidX Credential Manager (Google-only sign-in)
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** { *; }

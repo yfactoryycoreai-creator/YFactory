@@ -157,6 +157,12 @@ class ChatViewModel(
         }
     }
 
+    fun setAgentEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesManager.setAgentEnabled(enabled)
+        }
+    }
+
     fun setAgentFullAccess(enabled: Boolean) {
         viewModelScope.launch { preferencesManager.setAgentFullAccess(enabled) }
     }
@@ -366,6 +372,7 @@ class ChatViewModel(
                 modelId = modelId,
                 currentSettings = currentSettings,
                 searchMode = currentSettings.searchMode,
+                agentEnabled = currentSettings.agentEnabled,
                 timestamp = userTs + 1L,
             )
         }
@@ -380,6 +387,7 @@ class ChatViewModel(
             currentSettings.modelsFor(provider).firstOrNull().orEmpty()
         }
         val effectiveMode = SearchMode.fromId(assistantMessage.searchMode ?: currentSettings.searchMode.id)
+        val effectiveAgent = currentSettings.agentEnabled || effectiveMode == SearchMode.AGENT
 
         streamJob = viewModelScope.launch {
             repository.deleteMessagesFrom(convId, assistantMessage.createdAt)
@@ -401,7 +409,8 @@ class ChatViewModel(
                 provider = provider,
                 modelId = modelId,
                 currentSettings = currentSettings,
-                searchMode = effectiveMode,
+                searchMode = if (effectiveMode == SearchMode.AGENT) SearchMode.OFF else effectiveMode,
+                agentEnabled = effectiveAgent,
                 timestamp = System.currentTimeMillis(),
             )
         }
@@ -444,9 +453,16 @@ class ChatViewModel(
         modelId: String,
         currentSettings: AppSettings,
         searchMode: SearchMode,
+        agentEnabled: Boolean = false,
         timestamp: Long,
     ) {
-        val modeId = if (searchMode == SearchMode.OFF) null else searchMode.id
+        val effectiveSearchMode = if (searchMode == SearchMode.AGENT) SearchMode.OFF else searchMode
+        val effectiveAgent = agentEnabled || searchMode == SearchMode.AGENT
+        val modeId = when {
+            effectiveSearchMode != SearchMode.OFF -> effectiveSearchMode.id
+            effectiveAgent -> SearchMode.AGENT.id
+            else -> null
+        }
         val assistantMsg = repository.addMessage(
             conversationId = conversationId,
             role = "assistant",
@@ -475,18 +491,25 @@ class ChatViewModel(
             modelId = modelId,
             providerId = provider.id,
             searchMode = modeId,
-            isSearching = searchMode != SearchMode.OFF,
-            activitySummary = when (searchMode) {
-                SearchMode.DEEP -> ActivitySummary(mode = modeId!!, headline = "Démarrage de la recherche approfondie…")
-                SearchMode.WEB -> ActivitySummary(mode = modeId!!, headline = "Recherche sur le web…")
-                SearchMode.AGENT -> ActivitySummary(mode = modeId!!, headline = "Agent IA : analyse des outils…")
-                SearchMode.OFF -> null
+            isSearching = effectiveSearchMode != SearchMode.OFF || effectiveAgent,
+            activitySummary = when {
+                effectiveSearchMode == SearchMode.DEEP && effectiveAgent ->
+                    ActivitySummary(mode = SearchMode.DEEP.id, headline = "Agent IA + Recherche approfondie…")
+                effectiveSearchMode == SearchMode.WEB && effectiveAgent ->
+                    ActivitySummary(mode = SearchMode.WEB.id, headline = "Agent IA + Recherche web…")
+                effectiveSearchMode == SearchMode.DEEP ->
+                    ActivitySummary(mode = SearchMode.DEEP.id, headline = "Démarrage de la recherche approfondie…")
+                effectiveSearchMode == SearchMode.WEB ->
+                    ActivitySummary(mode = SearchMode.WEB.id, headline = "Recherche sur le web…")
+                effectiveAgent ->
+                    ActivitySummary(mode = SearchMode.AGENT.id, headline = "Agent IA : analyse des outils…")
+                else -> null
             },
         )
 
         try {
-            // Phase 1a: YSearch Web / Deep 3-Wave Engine
-            if ((searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) && userPrompt.isNotBlank()) {
+            // Phase 1a: YSearch Web / Deep 3-Wave Engine (independent of Agent IA!)
+            if ((effectiveSearchMode == SearchMode.WEB || effectiveSearchMode == SearchMode.DEEP) && userPrompt.isNotBlank()) {
                 val llmCaller: LlmJsonCaller = { sys, usr, temp, maxTok, timeout ->
                     providerRouter.completeJson(
                         provider = provider,
@@ -502,8 +525,8 @@ class ChatViewModel(
 
                 val response = ySearchEngine.search(
                     rawQuery = userPrompt,
-                    mode = searchMode,
-                    llmJsonCaller = if (searchMode == SearchMode.DEEP) llmCaller else null,
+                    mode = effectiveSearchMode,
+                    llmJsonCaller = if (effectiveSearchMode == SearchMode.DEEP) llmCaller else null,
                     enabledSources = currentSettings.ysearchEnabledSources,
                     onActivityUpdate = { summary ->
                         currentActivity = summary
@@ -529,26 +552,32 @@ class ChatViewModel(
                 )
             }
 
-            // Phase 1b: Agent IA multi-step tool loop (local + remote MCP tools)
-            if (searchMode == SearchMode.AGENT && userPrompt.isNotBlank()) {
+            // Phase 1b: Agent IA multi-step tool loop (runs independently OR combined with Web/Deep)
+            if (effectiveAgent && userPrompt.isNotBlank()) {
+                val priorActivity = currentActivity
                 val agentResult = agentOrchestrator.runToolLoop(
                     userPrompt = userPrompt,
                     provider = provider,
                     modelId = modelId,
                     settings = currentSettings,
                     onStepUpdate = { logs ->
+                        val agentSteps = logs.map { l ->
+                            ActivityStep(
+                                id = l.id,
+                                type = "agent_tool",
+                                label = "${l.toolName} — ${l.inputSummary}",
+                                status = l.status,
+                                detail = l.outputSummary,
+                            )
+                        }
+                        val mergedSteps = priorActivity?.steps.orEmpty() + agentSteps
+                        val headlinePrefix = if (priorActivity != null) "${priorActivity.headline} · " else ""
                         val summary = ActivitySummary(
-                            mode = SearchMode.AGENT.id,
-                            headline = "Agent IA · ${logs.size} étape${if (logs.size > 1) "s" else ""}",
-                            steps = logs.map { l ->
-                                ActivityStep(
-                                    id = l.id,
-                                    type = "agent_tool",
-                                    label = "${l.toolName} — ${l.inputSummary}",
-                                    status = l.status,
-                                    detail = l.outputSummary,
-                                )
-                            },
+                            mode = modeId ?: SearchMode.AGENT.id,
+                            headline = "${headlinePrefix}Agent IA · ${logs.size} étape${if (logs.size > 1) "s" else ""}",
+                            totalSources = priorActivity?.totalSources ?: currentSources.size,
+                            totalPagesRead = priorActivity?.totalPagesRead ?: 0,
+                            steps = mergedSteps,
                         )
                         currentActivity = summary
                         _streamingState.value = StreamingMessageState(
@@ -565,27 +594,34 @@ class ChatViewModel(
                     },
                 )
                 if (agentResult.sources.isNotEmpty()) {
-                    currentSources = agentResult.sources
+                    val existingUrls = currentSources.map { it.url.lowercase() }.toSet()
+                    currentSources = currentSources + agentResult.sources.filter { it.url.lowercase() !in existingUrls }
                 }
                 if (agentResult.steps.isNotEmpty()) {
+                    val agentSteps = agentResult.steps.map { l ->
+                        ActivityStep(
+                            id = l.id,
+                            type = "agent_tool",
+                            label = "${l.toolName} — ${l.inputSummary}",
+                            status = l.status,
+                            detail = l.outputSummary,
+                        )
+                    }
+                    val mergedSteps = priorActivity?.steps.orEmpty() + agentSteps
+                    val headlinePrefix = if (priorActivity != null) "${priorActivity.headline} · " else ""
                     currentActivity = ActivitySummary(
-                        mode = SearchMode.AGENT.id,
-                        headline = "Agent IA · ${agentResult.steps.size} action${if (agentResult.steps.size > 1) "s" else ""} exécutée${if (agentResult.steps.size > 1) "s" else ""}",
-                        steps = agentResult.steps.map { l ->
-                            ActivityStep(
-                                id = l.id,
-                                type = "agent_tool",
-                                label = "${l.toolName} — ${l.inputSummary}",
-                                status = l.status,
-                                detail = l.outputSummary,
-                            )
-                        },
+                        mode = modeId ?: SearchMode.AGENT.id,
+                        headline = "${headlinePrefix}Agent IA · ${agentResult.steps.size} action${if (agentResult.steps.size > 1) "s" else ""} exécutée${if (agentResult.steps.size > 1) "s" else ""}",
+                        totalSources = currentSources.size,
+                        totalPagesRead = priorActivity?.totalPagesRead ?: 0,
+                        steps = mergedSteps,
                     )
-                } else {
+                } else if (priorActivity == null) {
                     currentActivity = null
                 }
                 if (agentResult.contextNotes.isNotBlank()) {
-                    systemPromptOverride = "$effectiveBasePrompt\n\n${agentResult.contextNotes}"
+                    val baseForAgent = systemPromptOverride ?: effectiveBasePrompt
+                    systemPromptOverride = "$baseForAgent\n\n${agentResult.contextNotes}"
                 }
             }
 
@@ -605,8 +641,8 @@ class ChatViewModel(
             val routingConfig = currentSettings.routingConfig
             val detectedTask = ProviderRouter.detectTaskType(
                 messages = history,
-                isDeepSearch = searchMode == SearchMode.DEEP,
-                hasTools = searchMode == SearchMode.AGENT,
+                isDeepSearch = effectiveSearchMode == SearchMode.DEEP,
+                hasTools = effectiveAgent,
             )
             val attemptPlan = ProviderRouter.buildAttemptPlan(
                 config = routingConfig,

@@ -24,6 +24,8 @@ data class AppSettings(
     val activeProviderId: String = AiProvider.GEMINI.id,
     val activeModelId: String = "gemini-2.5-flash",
     val searchMode: SearchMode = SearchMode.OFF,
+    /** Independent `Agent IA` toggle (React `permissions.agent`), combinable with Off / Web / Deep. */
+    val agentEnabled: Boolean = false,
     val customBaseUrls: Map<String, String> = emptyMap(),
     val customModels: Map<String, List<String>> = emptyMap(),
     val fetchedModels: Map<String, List<String>> = emptyMap(),
@@ -54,6 +56,7 @@ data class AppSettings(
     val profileAvatarColorHex: String = "#D4AF37",
     val authMode: String = "local",
     val authServerUrl: String = "",
+    val profilePhotoUrl: String = "",
 ) {
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
     val routingConfig: ProviderRoutingConfig get() = ProviderRoutingConfig.fromJson(routingConfigJson)
@@ -103,7 +106,10 @@ class PreferencesManager(private val context: Context) {
         val providerId = prefs[KEY_PROVIDER] ?: AiProvider.GEMINI.id
         val provider = AiProvider.fromId(providerId)
         val modelId = prefs[KEY_MODEL] ?: provider.defaultModels.firstOrNull().orEmpty()
-        val searchMode = SearchMode.fromId(prefs[KEY_SEARCH_MODE])
+        val rawSearchMode = SearchMode.fromId(prefs[KEY_SEARCH_MODE])
+        // Legacy builds stored "agent" as a 4th search mode; React keeps Agent IA independent.
+        val searchMode = if (rawSearchMode == SearchMode.AGENT) SearchMode.OFF else rawSearchMode
+        val agentEnabled = prefs[KEY_AGENT_ENABLED] ?: (rawSearchMode == SearchMode.AGENT)
         val baseUrls = decodeStringMap(prefs[KEY_BASE_URLS])
         val customModels = decodeStringListMap(prefs[KEY_CUSTOM_MODELS])
         val fetchedModels = decodeStringListMap(prefs[KEY_FETCHED_MODELS])
@@ -114,6 +120,7 @@ class PreferencesManager(private val context: Context) {
             activeProviderId = provider.id,
             activeModelId = modelId,
             searchMode = searchMode,
+            agentEnabled = agentEnabled,
             customBaseUrls = baseUrls,
             customModels = customModels,
             fetchedModels = fetchedModels,
@@ -143,8 +150,9 @@ class PreferencesManager(private val context: Context) {
             profileEmail = prefs[KEY_PROFILE_EMAIL].orEmpty(),
             profileBio = prefs[KEY_PROFILE_BIO].orEmpty(),
             profileAvatarColorHex = prefs[KEY_PROFILE_AVATAR_COLOR]?.ifBlank { "#D4AF37" } ?: "#D4AF37",
-            authMode = prefs[KEY_AUTH_MODE]?.takeIf { it in setOf("local", "better_auth") } ?: "local",
-            authServerUrl = prefs[KEY_AUTH_SERVER_URL].orEmpty(),
+            authMode = if (prefs[KEY_AUTH_MODE] == "google") "google" else "local",
+            authServerUrl = "",
+            profilePhotoUrl = prefs[KEY_PROFILE_PHOTO_URL].orEmpty(),
         )
     }
 
@@ -179,7 +187,20 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setSearchMode(mode: SearchMode) {
-        context.dataStore.edit { prefs -> prefs[KEY_SEARCH_MODE] = mode.id }
+        context.dataStore.edit { prefs ->
+            if (mode == SearchMode.AGENT) {
+                prefs[KEY_AGENT_ENABLED] = true
+            } else {
+                prefs[KEY_SEARCH_MODE] = mode.id
+            }
+        }
+    }
+
+    suspend fun setAgentEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_AGENT_ENABLED] = enabled
+            if (prefs[KEY_SEARCH_MODE] == SearchMode.AGENT.id) prefs[KEY_SEARCH_MODE] = SearchMode.OFF.id
+        }
     }
 
     suspend fun setCustomBaseUrl(providerId: String, baseUrl: String) {
@@ -318,12 +339,22 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
-    suspend fun setAuthState(mode: String, serverUrl: String, displayName: String? = null, email: String? = null) {
+    /** Google-only account state (mirrors React Firebase Auth `onAuthStateChanged` user). */
+    suspend fun setGoogleAccount(displayName: String?, email: String?, photoUrl: String?) {
         context.dataStore.edit { prefs ->
-            prefs[KEY_AUTH_MODE] = if (mode == "better_auth") "better_auth" else "local"
-            prefs[KEY_AUTH_SERVER_URL] = serverUrl.trim().trimEnd('/')
+            prefs[KEY_AUTH_MODE] = "google"
+            prefs.remove(KEY_AUTH_SERVER_URL)
             if (!displayName.isNullOrBlank()) prefs[KEY_USER_DISPLAY_NAME] = displayName.trim().take(60)
             if (email != null) prefs[KEY_PROFILE_EMAIL] = email.trim().take(120)
+            prefs[KEY_PROFILE_PHOTO_URL] = photoUrl?.trim()?.takeIf { it.startsWith("https://") }.orEmpty()
+        }
+    }
+
+    suspend fun signOutAccount() {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_AUTH_MODE] = "local"
+            prefs.remove(KEY_AUTH_SERVER_URL)
+            prefs.remove(KEY_PROFILE_PHOTO_URL)
         }
     }
 
@@ -368,5 +399,7 @@ class PreferencesManager(private val context: Context) {
         private val KEY_PROFILE_AVATAR_COLOR = stringPreferencesKey("profile_avatar_color")
         private val KEY_AUTH_MODE = stringPreferencesKey("auth_mode")
         private val KEY_AUTH_SERVER_URL = stringPreferencesKey("auth_server_url")
+        private val KEY_AGENT_ENABLED = booleanPreferencesKey("agent_ia_enabled")
+        private val KEY_PROFILE_PHOTO_URL = stringPreferencesKey("profile_photo_url")
     }
 }

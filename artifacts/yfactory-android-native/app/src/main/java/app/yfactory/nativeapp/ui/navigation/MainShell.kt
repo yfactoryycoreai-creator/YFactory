@@ -273,7 +273,7 @@ fun MainShell(viewModel: ChatViewModel) {
                     settings = settings,
                     preferencesManager = yFactoryApp.preferencesManager,
                     vaultManager = viewModel.vaultManager,
-                    authClient = yFactoryApp.authClient,
+                    googleAuthClient = yFactoryApp.googleAuthClient,
                     onBack = { activeSubScreen = SubScreen.NONE },
                 )
 
@@ -424,8 +424,8 @@ fun MainShell(viewModel: ChatViewModel) {
                     scope.launch { drawerState.close() }
                     activeSubScreen = SubScreen.ACCOUNT
                 },
-                authBadge = if (settings.authMode == "better_auth") {
-                    settings.profileEmail.ifBlank { "Connecté" }
+                authBadge = if (settings.authMode == "google") {
+                    settings.profileEmail.ifBlank { "Compte Google" }
                 } else {
                     uiStrings.localProfile
                 },
@@ -602,6 +602,7 @@ fun MainShell(viewModel: ChatViewModel) {
                         onDismissBanner = viewModel::clearBanner,
                         onShowBanner = viewModel::showBanner,
                         onSearchModeChange = viewModel::setSearchMode,
+                        onToggleAgentEnabled = viewModel::setAgentEnabled,
                         onToggleAgentFullAccess = viewModel::setAgentFullAccess,
                         onToggleAgentStories = viewModel::setAgentConnectStories,
                         onSendMessage = viewModel::sendMessage,

@@ -67,7 +67,6 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        handleOAuthCallback(intent)
 
         lifecycleScope.launch {
             val s = (application as YFactoryApp).preferencesManager.settingsFlow.first()
@@ -94,7 +93,7 @@ class MainActivity : FragmentActivity() {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("YFactory Vault v2", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+                            Text("YFactory", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
                             Text("Authentifiez-vous pour déverrouiller.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             Box(
                                 modifier = Modifier
@@ -109,30 +108,6 @@ class MainActivity : FragmentActivity() {
                     }
                 } else {
                     MainShell(viewModel = chatViewModel)
-                }
-            }
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleOAuthCallback(intent)
-    }
-
-    private fun handleOAuthCallback(intent: Intent?) {
-        val data: Uri = intent?.data ?: return
-        if (data.scheme != "yfactory" || data.host != "auth") return
-        val token = data.getQueryParameter("token") ?: data.getQueryParameter("session_token")
-        val app = application as YFactoryApp
-        lifecycleScope.launch {
-            val settings = app.preferencesManager.settingsFlow.first()
-            if (!token.isNullOrBlank()) {
-                app.vaultManager.saveAuthToken(token)
-                val verified = app.authClient.getSession(settings.authServerUrl, token)
-                if (verified.success && verified.session != null) {
-                    val s = verified.session
-                    app.preferencesManager.setAuthState("better_auth", settings.authServerUrl, s.name, s.email)
-                    chatViewModel.showBanner("Connecté en tant que ${s.email}")
                 }
             }
         }
