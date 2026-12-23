@@ -21,11 +21,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +68,13 @@ import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
 
+private data class ModelRowItem(
+    val provider: AiProvider,
+    val modelId: String,
+    val isCustom: Boolean,
+    val hasKey: Boolean,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(
@@ -75,21 +87,56 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedProvider by remember { mutableStateOf(settings.activeProvider) }
+    // null = show ALL configured providers (or ALL providers if none configured)
+    var selectedProvider by remember { mutableStateOf<AiProvider?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     var customModelInput by remember { mutableStateOf("") }
+
+    val targetCustomProvider = selectedProvider ?: settings.activeProvider
+
+    val allRows = remember(settings, configuredProviders, selectedProvider, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        val providers = when {
+            selectedProvider != null -> listOf(selectedProvider!!)
+            q.isNotEmpty() -> AiProvider.entries
+            configuredProviders.isNotEmpty() -> AiProvider.entries.filter {
+                it.id in configuredProviders || it == settings.activeProvider
+            }
+            else -> AiProvider.entries
+        }
+        providers.flatMap { provider ->
+            val customSet = settings.customModels[provider.id].orEmpty().toSet()
+            val hasKey = provider.id in configuredProviders
+            settings.modelsFor(provider)
+                .filter { model ->
+                    q.isEmpty() ||
+                        model.lowercase().contains(q) ||
+                        provider.displayName.lowercase().contains(q) ||
+                        provider.shortName.lowercase().contains(q)
+                }
+                .map { model ->
+                    ModelRowItem(
+                        provider = provider,
+                        modelId = model,
+                        isCustom = model in customSet,
+                        hasKey = hasKey,
+                    )
+                }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        containerColor = ObsidianSurface, // solid opaque #121216
         contentColor = TextPrimary,
-        scrimColor = androidx.compose.ui.graphics.Color(0xB3000000),
+        scrimColor = Color(0xB3000000),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 16.dp),
+                .padding(bottom = 14.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -100,7 +147,7 @@ fun ModelPickerSheet(
             ) {
                 Text(
                     text = "Choisir un modèle",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 )
                 TextButton(
                     onClick = {
@@ -115,20 +162,91 @@ fun ModelPickerSheet(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Clés API", color = GoldPrimary)
+                    Text("Provider Center", color = GoldPrimary)
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            // Fast search bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ObsidianCard)
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = TextTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Rechercher un modèle ou fournisseur…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextTertiary,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                        cursorBrush = SolidColor(GoldPrimary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Effacer",
+                        tint = TextTertiary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { searchQuery = "" },
+                    )
+                }
+            }
 
-            // Horizontal provider chips
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Horizontal provider filter chips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
+                val allSelected = selectedProvider == null
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100.dp))
+                        .background(if (allSelected) GoldContainer else ObsidianCard)
+                        .border(
+                            1.dp,
+                            if (allSelected) GoldPrimary else ObsidianBorder,
+                            RoundedCornerShape(100.dp),
+                        )
+                        .clickable { selectedProvider = null }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (configuredProviders.isNotEmpty()) "Actifs" else "Tous",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (allSelected) GoldPrimary else TextPrimary,
+                    )
+                }
+
                 AiProvider.entries.forEach { provider ->
                     val isSelected = selectedProvider == provider
                     val hasKey = provider.id in configuredProviders
@@ -142,19 +260,19 @@ fun ModelPickerSheet(
                                 shape = RoundedCornerShape(100.dp),
                             )
                             .clickable { selectedProvider = provider }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(if (hasKey) StatusGreen else TextTertiary),
                         )
                         Text(
                             text = provider.shortName,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             color = if (isSelected) GoldPrimary else TextPrimary,
                             maxLines = 1,
                         )
@@ -162,9 +280,9 @@ fun ModelPickerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = ObsidianBorder, thickness = 1.dp)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = ObsidianBorder, thickness = 0.5.dp)
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Add custom model input
             Row(
@@ -180,7 +298,7 @@ fun ModelPickerSheet(
                     modifier = Modifier.weight(1f),
                     placeholder = {
                         Text(
-                            text = "ID modèle personnalisé (ex: gemini-2.5-flash)",
+                            text = "ID personnalisé pour ${targetCustomProvider.shortName}…",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextTertiary,
                             maxLines = 1,
@@ -188,11 +306,11 @@ fun ModelPickerSheet(
                         )
                     },
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace,
                         color = TextPrimary,
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = GoldPrimary,
                         unfocusedBorderColor = ObsidianBorder,
@@ -203,11 +321,11 @@ fun ModelPickerSheet(
                 )
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(if (customModelInput.isNotBlank()) GoldPrimary else ObsidianRaised)
                         .clickable(enabled = customModelInput.isNotBlank()) {
-                            onAddCustomModel(selectedProvider, customModelInput)
+                            onAddCustomModel(targetCustomProvider, customModelInput)
                             customModelInput = ""
                             onDismiss()
                         },
@@ -221,46 +339,9 @@ fun ModelPickerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            val models = remember(settings, selectedProvider) {
-                settings.modelsFor(selectedProvider)
-            }
-            val customSet = settings.customModels[selectedProvider.id].orEmpty().toSet()
-            val providerHasKey = selectedProvider.id in configuredProviders
-
-            if (!providerHasKey && selectedProvider != AiProvider.CUSTOM) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ObsidianCard)
-                        .border(1.dp, GoldPrimary.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                        .clickable {
-                            onDismiss()
-                            onOpenApiKeys()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = null,
-                        tint = GoldPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Aucune clé enregistrée pour ${selectedProvider.displayName}. Touchez ici pour la configurer.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            if (models.isEmpty()) {
+            if (allRows.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -268,7 +349,11 @@ fun ModelPickerSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Ajoutez un ID de modèle ci-dessus ou chargez la liste depuis Clés API.",
+                        text = if (searchQuery.isNotBlank()) {
+                            "Aucun modèle trouvé pour « $searchQuery »."
+                        } else {
+                            "Ajoutez un ID de modèle ci-dessus ou chargez la liste depuis Provider Center."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                     )
@@ -277,28 +362,27 @@ fun ModelPickerSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
+                        .heightIn(max = 360.dp)
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(models, key = { "${selectedProvider.id}_$it" }) { modelId ->
-                        val isActive = settings.activeProvider == selectedProvider && settings.activeModelId == modelId
-                        val isCustom = modelId in customSet
+                    items(allRows, key = { "${it.provider.id}_${it.modelId}" }) { row ->
+                        val isActive = settings.activeProvider == row.provider && settings.activeModelId == row.modelId
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isActive) GoldContainer else ObsidianCard.copy(alpha = 0.55f))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isActive) GoldContainer else ObsidianCard.copy(alpha = 0.65f))
                                 .clickable {
-                                    onSelectModel(selectedProvider, modelId)
+                                    onSelectModel(row.provider, row.modelId)
                                     onDismiss()
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = modelId,
+                                    text = row.modelId,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                                         fontFamily = FontFamily.Monospace,
@@ -307,24 +391,36 @@ fun ModelPickerSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (isCustom) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(if (row.hasKey) StatusGreen else TextTertiary),
+                                    )
                                     Text(
-                                        text = "Modèle personnalisé",
+                                        text = buildString {
+                                            append(row.provider.shortName)
+                                            if (row.isCustom) append(" · Personnalisé")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextTertiary,
                                     )
                                 }
                             }
-                            if (isCustom) {
+                            if (row.isCustom) {
                                 IconButton(
-                                    onClick = { onRemoveCustomModel(selectedProvider, modelId) },
-                                    modifier = Modifier.size(32.dp),
+                                    onClick = { onRemoveCustomModel(row.provider, row.modelId) },
+                                    modifier = Modifier.size(30.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = "Supprimer",
                                         tint = TextTertiary,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(17.dp),
                                     )
                                 }
                             }
@@ -333,7 +429,7 @@ fun ModelPickerSheet(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = "Actif",
                                     tint = GoldPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                         }

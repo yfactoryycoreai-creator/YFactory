@@ -188,6 +188,84 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
         }
     }
 
+    suspend fun completeText(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double = 0.1,
+        maxTokens: Int = 700,
+        timeoutMs: Long = 12_000L,
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
+        val encodedModel = URLEncoder.encode(modelId.removePrefix("models/").trim(), "UTF-8")
+        val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
+        val url = "$cleanBase/models/$encodedModel:generateContent?key=$encodedKey"
+
+        val bodyJson = buildJsonObject {
+            if (systemPrompt.isNotBlank()) {
+                put(
+                    "systemInstruction",
+                    buildJsonObject {
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                addJsonObject { put("text", systemPrompt) }
+                            },
+                        )
+                    },
+                )
+            }
+            put(
+                "contents",
+                buildJsonArray {
+                    addJsonObject {
+                        put("role", "user")
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                addJsonObject { put("text", userPrompt) }
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                "generationConfig",
+                buildJsonObject {
+                    put("temperature", temperature)
+                    put("maxOutputTokens", maxTokens)
+                },
+            )
+        }.toString()
+
+        val client = httpClient.newBuilder()
+            .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .build()
+
+        val call = client.newCall(request)
+        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                SseParser.parseGeminiDelta(body)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            handle.dispose()
+        }
+    }
+
     companion object {
         const val DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
     }

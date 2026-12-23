@@ -80,7 +80,7 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         }
         if (includeOpenRouterHeaders) {
             reqBuilder.header("HTTP-Referer", "https://yfactory.app")
-            reqBuilder.header("X-Title", "YFactory Native Android")
+            reqBuilder.header("X-Title", "YFactory Android")
         }
 
         val call = httpClient.newCall(reqBuilder.build())
@@ -156,7 +156,7 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         }
         if (includeOpenRouterHeaders) {
             reqBuilder.header("HTTP-Referer", "https://yfactory.app")
-            reqBuilder.header("X-Title", "YFactory Native Android")
+            reqBuilder.header("X-Title", "YFactory Android")
         }
 
         runCatching {
@@ -204,6 +204,75 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                 success = false,
                 message = result.error ?: "Échec de connexion $providerName.",
             )
+        }
+    }
+
+    suspend fun completeText(
+        baseUrl: String,
+        apiKey: String?,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double = 0.1,
+        maxTokens: Int = 700,
+        timeoutMs: Long = 12_000L,
+        includeOpenRouterHeaders: Boolean = false,
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        if (cleanBase.isEmpty()) return@withContext null
+        val url = "$cleanBase/chat/completions"
+
+        val bodyJson = buildJsonObject {
+            put("model", modelId.trim())
+            put("stream", false)
+            put("temperature", temperature)
+            put("max_tokens", maxTokens)
+            put(
+                "messages",
+                buildJsonArray {
+                    if (systemPrompt.isNotBlank()) {
+                        addJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        }
+                    }
+                    addJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    }
+                },
+            )
+        }.toString()
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody(jsonMedia))
+        if (!apiKey.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        if (includeOpenRouterHeaders) {
+            reqBuilder.header("HTTP-Referer", "https://yfactory.app")
+            reqBuilder.header("X-Title", "YFactory Android")
+        }
+
+        val client = httpClient.newBuilder()
+            .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val call = client.newCall(reqBuilder.build())
+        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                SseParser.parseOpenAiDelta(body)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            handle.dispose()
         }
     }
 

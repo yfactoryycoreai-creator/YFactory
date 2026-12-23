@@ -41,6 +41,28 @@ interface ChatDao {
     @Query("UPDATE messages SET content = :content, isError = :isError WHERE id = :id")
     suspend fun updateMessageContent(id: String, content: String, isError: Boolean = false)
 
+    @Query(
+        """
+        UPDATE messages
+        SET content = :content,
+            isError = :isError,
+            sourcesJson = :sourcesJson,
+            followUpsJson = :followUpsJson,
+            searchMode = :searchMode,
+            activitySummaryJson = :activitySummaryJson
+        WHERE id = :id
+        """,
+    )
+    suspend fun updateMessageWithResearch(
+        id: String,
+        content: String,
+        isError: Boolean,
+        sourcesJson: String?,
+        followUpsJson: String?,
+        searchMode: String?,
+        activitySummaryJson: String?,
+    )
+
     @Query("DELETE FROM messages WHERE id = :id")
     suspend fun deleteMessage(id: String)
 

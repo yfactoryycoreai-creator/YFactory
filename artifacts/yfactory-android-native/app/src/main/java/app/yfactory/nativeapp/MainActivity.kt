@@ -20,6 +20,7 @@ class MainActivity : ComponentActivity() {
             preferencesManager = app.preferencesManager,
             vaultManager = app.vaultManager,
             providerRouter = app.providerRouter,
+            ySearchEngine = app.ySearchEngine,
         )
     }
 

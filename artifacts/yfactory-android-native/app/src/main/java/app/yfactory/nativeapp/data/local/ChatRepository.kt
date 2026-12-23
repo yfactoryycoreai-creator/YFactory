@@ -1,9 +1,13 @@
 package app.yfactory.nativeapp.data.local
 
+import app.yfactory.nativeapp.data.ysearch.TurnSource
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.Json
 import java.util.UUID
 
 class ChatRepository(private val dao: ChatDao) {
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun observeConversations(): Flow<List<ConversationEntity>> = dao.observeConversations()
 
@@ -43,6 +47,7 @@ class ChatRepository(private val dao: ChatDao) {
         modelId: String? = null,
         isError: Boolean = false,
         timestamp: Long = System.currentTimeMillis(),
+        searchMode: String? = null,
     ): MessageEntity {
         val message = MessageEntity(
             id = UUID.randomUUID().toString(),
@@ -53,6 +58,7 @@ class ChatRepository(private val dao: ChatDao) {
             modelId = modelId,
             isError = isError,
             createdAt = timestamp,
+            searchMode = searchMode,
         )
         dao.upsertMessage(message)
         return message
@@ -60,6 +66,26 @@ class ChatRepository(private val dao: ChatDao) {
 
     suspend fun updateMessageContent(id: String, content: String, isError: Boolean = false) {
         dao.updateMessageContent(id, content, isError)
+    }
+
+    suspend fun updateMessageWithResearch(
+        id: String,
+        content: String,
+        isError: Boolean,
+        sourcesJson: String?,
+        followUpsJson: String?,
+        searchMode: String?,
+        activitySummaryJson: String?,
+    ) {
+        dao.updateMessageWithResearch(
+            id = id,
+            content = content,
+            isError = isError,
+            sourcesJson = sourcesJson,
+            followUpsJson = followUpsJson,
+            searchMode = searchMode,
+            activitySummaryJson = activitySummaryJson,
+        )
     }
 
     suspend fun touchConversation(id: String, providerId: String, modelId: String) {
@@ -102,6 +128,17 @@ class ChatRepository(private val dao: ChatDao) {
                 appendLine(label)
                 appendLine()
                 appendLine(msg.content)
+                if (!msg.sourcesJson.isNullOrBlank()) {
+                    val sources = runCatching { json.decodeFromString<List<TurnSource>>(msg.sourcesJson) }.getOrDefault(emptyList())
+                    if (sources.isNotEmpty()) {
+                        appendLine()
+                        appendLine("### Sources")
+                        sources.forEach { s ->
+                            val badge = if (s.isOfficial) " [Officiel]" else ""
+                            appendLine("${s.index}. [${s.title}](${s.url}) — `${s.domain}`$badge")
+                        }
+                    }
+                }
                 appendLine()
                 appendLine("---")
                 appendLine()

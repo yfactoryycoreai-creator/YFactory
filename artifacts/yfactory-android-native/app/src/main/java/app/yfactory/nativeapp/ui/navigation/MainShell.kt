@@ -361,7 +361,7 @@ fun MainShell(viewModel: ChatViewModel) {
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Clés API", color = TextPrimary) },
+                                text = { Text("Provider Center", color = TextPrimary) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Key, null, tint = GoldPrimary)
                                 },
@@ -387,6 +387,9 @@ fun MainShell(viewModel: ChatViewModel) {
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
             // Main workspace content (weight 1f)
+            val activeConversationTitle = remember(conversations, activeConversationId) {
+                conversations.firstOrNull { it.id == activeConversationId }?.title.orEmpty()
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeTab) {
                     WorkspaceTab.IMAGE -> ImageWorkspaceScreen(
@@ -398,7 +401,8 @@ fun MainShell(viewModel: ChatViewModel) {
                         streamingState = streamingState,
                         isStreaming = isStreaming,
                         settings = settings,
-                        hasActiveKey = hasActiveKey,
+                        hasAnySavedKey = configuredProviders.isNotEmpty(),
+                        conversationTitle = activeConversationTitle,
                         statusBanner = statusBanner,
                         listState = chatListState,
                         onDismissBanner = viewModel::clearBanner,
@@ -564,7 +568,7 @@ private fun ConversationsDrawerContent(
                         color = TextPrimary,
                     )
                     Text(
-                        text = "Native · Zero-Server",
+                        text = "BYOK · Local",
                         style = MaterialTheme.typography.labelSmall,
                         color = GoldPrimary,
                     )

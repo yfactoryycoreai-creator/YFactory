@@ -163,6 +163,80 @@ class AnthropicStreamClient(private val httpClient: OkHttpClient) {
             }
         }
 
+    suspend fun completeText(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double = 0.1,
+        maxTokens: Int = 700,
+        timeoutMs: Long = 12_000L,
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
+        val url = "$cleanBase/messages"
+
+        val bodyJson = buildJsonObject {
+            put("model", modelId.trim())
+            put("max_tokens", maxTokens)
+            put("temperature", temperature)
+            put("stream", false)
+            if (systemPrompt.isNotBlank()) {
+                put("system", systemPrompt)
+            }
+            put(
+                "messages",
+                buildJsonArray {
+                    addJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    }
+                },
+            )
+        }.toString()
+
+        val request = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .header("x-api-key", apiKey.trim())
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .build()
+
+        val client = httpClient.newBuilder()
+            .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val call = client.newCall(request)
+        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+                val root = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                    ?: return@withContext null
+                val contentArr = root["content"] as? kotlinx.serialization.json.JsonArray
+                    ?: return@withContext null
+                val sb = StringBuilder()
+                for (el in contentArr) {
+                    val obj = el as? kotlinx.serialization.json.JsonObject ?: continue
+                    val type = (obj["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    if (type == "text") {
+                        val txt = (obj["text"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        if (!txt.isNullOrEmpty()) sb.append(txt)
+                    }
+                }
+                sb.toString().ifBlank { null }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            handle.dispose()
+        }
+    }
+
     companion object {
         const val DEFAULT_BASE = "https://api.anthropic.com/v1"
         const val ANTHROPIC_VERSION = "2023-06-01"

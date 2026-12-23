@@ -42,7 +42,7 @@ data class AppSettings(
 
     companion object {
         const val DEFAULT_SYSTEM_PROMPT =
-            "Tu es YFactory Native, un assistant IA rapide, précis et direct. " +
+            "Tu es YFactory, un assistant IA rapide, précis et direct. " +
                 "Réponds dans la langue de l'utilisateur (français, arabe ou anglais) " +
                 "avec une mise en forme Markdown propre et structurée."
     }

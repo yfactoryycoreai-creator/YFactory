@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -33,6 +35,8 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -53,7 +57,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -67,6 +73,8 @@ import androidx.compose.ui.unit.sp
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.MessageEntity
 import app.yfactory.nativeapp.data.model.SearchMode
+import app.yfactory.nativeapp.data.ysearch.ActivitySummary
+import app.yfactory.nativeapp.data.ysearch.TurnSource
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
 import app.yfactory.nativeapp.theme.ObsidianBg
@@ -81,6 +89,14 @@ import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
 import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+
+private val chatJson = Json { ignoreUnknownKeys = true }
+
+private data class SourcesSheetState(
+    val sources: List<TurnSource>,
+    val highlightedIndex: Int? = null,
+)
 
 @Composable
 fun ChatScreen(
@@ -88,7 +104,8 @@ fun ChatScreen(
     streamingState: StreamingMessageState?,
     isStreaming: Boolean,
     settings: AppSettings,
-    hasActiveKey: Boolean,
+    hasAnySavedKey: Boolean,
+    conversationTitle: String,
     statusBanner: String?,
     listState: LazyListState,
     onDismissBanner: () -> Unit,
@@ -100,15 +117,15 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val activeStream = streamingState
+    var sourcesSheet by remember { mutableStateOf<SourcesSheetState?>(null) }
 
-    // Auto-scroll smoothly to the latest message only when near bottom or sending a new prompt
-    LaunchedEffect(messages.size, activeStream?.content?.length) {
+    LaunchedEffect(messages.size, activeStream?.content?.length, activeStream?.activitySummary?.headline) {
         if (messages.isNotEmpty()) {
             val lastIndex = messages.lastIndex
             val layoutInfo = listState.layoutInfo
             val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val nearBottom = lastIndex - lastVisible <= 2
-            if (nearBottom || activeStream != null && lastVisible >= lastIndex - 1) {
+            if (nearBottom || (activeStream != null && lastVisible >= lastIndex - 1)) {
                 listState.scrollToItem(lastIndex)
             }
         }
@@ -120,13 +137,10 @@ fun ChatScreen(
             .background(ObsidianBg)
             .imePadding(),
     ) {
-        // Message stream (weight 1f) completely isolated from composer text state
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
                 EmptyWelcomeState(
-                    providerName = settings.activeProvider.shortName,
-                    modelId = settings.activeModelId,
-                    hasActiveKey = hasActiveKey,
+                    hasAnySavedKey = hasAnySavedKey,
                     onQuickPrompt = onSendMessage,
                     onOpenApiKeys = onOpenApiKeys,
                 )
@@ -148,18 +162,44 @@ fun ChatScreen(
                         contentType = { it.role },
                     ) { msg ->
                         val isCurrentlyStreamingThis = activeStream != null && activeStream.messageId == msg.id
-                        val displayContent = if (isCurrentlyStreamingThis) {
-                            activeStream!!.content
-                        } else {
-                            msg.content
-                        }
+                        val displayContent = if (isCurrentlyStreamingThis) activeStream!!.content else msg.content
                         if (msg.role == "user") {
                             UserMessageBubble(content = displayContent)
                         } else {
+                            val activitySummary = remember(isCurrentlyStreamingThis, activeStream?.activitySummary, msg.activitySummaryJson) {
+                                if (isCurrentlyStreamingThis && activeStream?.activitySummary != null) {
+                                    activeStream.activitySummary
+                                } else if (!msg.activitySummaryJson.isNullOrBlank()) {
+                                    runCatching { chatJson.decodeFromString<ActivitySummary>(msg.activitySummaryJson) }.getOrNull()
+                                } else null
+                            }
+                            val sources = remember(isCurrentlyStreamingThis, activeStream?.liveSources, msg.sourcesJson) {
+                                if (isCurrentlyStreamingThis && activeStream != null && activeStream.liveSources.isNotEmpty()) {
+                                    activeStream.liveSources
+                                } else if (!msg.sourcesJson.isNullOrBlank()) {
+                                    runCatching { chatJson.decodeFromString<List<TurnSource>>(msg.sourcesJson) }.getOrDefault(emptyList())
+                                } else emptyList()
+                            }
+                            val followUps = remember(isCurrentlyStreamingThis, msg.followUpsJson) {
+                                if (isCurrentlyStreamingThis || msg.followUpsJson.isNullOrBlank()) emptyList()
+                                else runCatching { chatJson.decodeFromString<List<String>>(msg.followUpsJson) }.getOrDefault(emptyList())
+                            }
+
                             AssistantMessageBlock(
                                 message = msg,
                                 displayContent = displayContent,
+                                conversationTitle = conversationTitle,
                                 isStreamingThis = isCurrentlyStreamingThis && isStreaming,
+                                isSearchingThis = isCurrentlyStreamingThis && activeStream?.isSearching == true,
+                                activitySummary = activitySummary,
+                                sources = sources,
+                                followUps = followUps,
+                                onOpenSources = { highlight ->
+                                    if (sources.isNotEmpty()) {
+                                        sourcesSheet = SourcesSheetState(sources, highlight)
+                                    }
+                                },
+                                onSelectFollowUp = onSendMessage,
                                 onRegenerate = { onRegenerateMessage(msg) },
                             )
                         }
@@ -168,7 +208,6 @@ fun ChatScreen(
             }
         }
 
-        // Non-blocking status note (e.g. when Web/Deep selected in Batch 1)
         AnimatedVisibility(
             visible = !statusBanner.isNullOrBlank(),
             enter = fadeIn(),
@@ -201,7 +240,6 @@ fun ChatScreen(
             }
         }
 
-        // Isolated composer: typing NEVER recomposes the LazyColumn above!
         IsolatedComposer(
             searchMode = settings.searchMode,
             isStreaming = isStreaming,
@@ -210,21 +248,27 @@ fun ChatScreen(
             onStop = onStopGeneration,
         )
     }
+
+    sourcesSheet?.let { sheet ->
+        SourcesBottomSheet(
+            sources = sheet.sources,
+            highlightedIndex = sheet.highlightedIndex,
+            onDismiss = { sourcesSheet = null },
+        )
+    }
 }
 
 @Composable
 private fun EmptyWelcomeState(
-    providerName: String,
-    modelId: String,
-    hasActiveKey: Boolean,
+    hasAnySavedKey: Boolean,
     onQuickPrompt: (String) -> Unit,
     onOpenApiKeys: () -> Unit,
 ) {
     val suggestions = remember {
         listOf(
             "Résume un concept complexe",
-            "Écris un script Kotlin propre",
-            "Compare 3 options avec prix (\$25–\$35)",
+            "Écris une fonction Kotlin propre",
+            "Compare 3 services cloud avec prix",
             "اكتب خطة عمل مختصرة لليوم",
         )
     }
@@ -236,29 +280,31 @@ private fun EmptyWelcomeState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        YFactoryLogoBadge(size = 56.dp)
-        Spacer(modifier = Modifier.height(16.dp))
+        YFactoryLogoBadge(size = 64.dp)
+        Spacer(modifier = Modifier.height(18.dp))
         Text(
-            text = "YFactory Native",
-            style = MaterialTheme.typography.headlineMedium,
+            text = "Bonjour !",
+            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = TextPrimary,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Direct Zero-Server BYOK · 120fps · $providerName / $modelId",
-            style = MaterialTheme.typography.bodySmall,
+            text = "Comment puis-je vous aider ?",
+            style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
         )
 
-        if (!hasActiveKey) {
-            Spacer(modifier = Modifier.height(18.dp))
+        // Show CTA ONLY when zero API keys are saved
+        if (!hasAnySavedKey) {
+            Spacer(modifier = Modifier.height(20.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(100.dp))
                     .background(GoldPrimary)
                     .clickable { onOpenApiKeys() }
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
                 Text(
                     text = "Configurer une clé API",
@@ -268,7 +314,7 @@ private fun EmptyWelcomeState(
             }
         }
 
-        Spacer(modifier = Modifier.height(26.dp))
+        Spacer(modifier = Modifier.height(30.dp))
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -286,7 +332,7 @@ private fun EmptyWelcomeState(
                                 .background(ObsidianCard)
                                 .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
                                 .clickable { onQuickPrompt(prompt) }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
                         ) {
                             val isRtl = MarkdownParser.isRtlText(prompt)
                             CompositionLocalProvider(
@@ -343,7 +389,14 @@ private fun UserMessageBubble(content: String) {
 private fun AssistantMessageBlock(
     message: MessageEntity,
     displayContent: String,
+    conversationTitle: String,
     isStreamingThis: Boolean,
+    isSearchingThis: Boolean,
+    activitySummary: ActivitySummary?,
+    sources: List<TurnSource>,
+    followUps: List<String>,
+    onOpenSources: (Int?) -> Unit,
+    onSelectFollowUp: (String) -> Unit,
     onRegenerate: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -362,11 +415,11 @@ private fun AssistantMessageBlock(
             .fillMaxWidth()
             .padding(horizontal = 2.dp),
     ) {
-        // Subtle model tag
+        // Subtle brand + model header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(bottom = 5.dp),
+            modifier = Modifier.padding(bottom = 6.dp),
         ) {
             YFactoryLogoBadge(size = 20.dp)
             Text(
@@ -376,13 +429,21 @@ private fun AssistantMessageBlock(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (isStreamingThis) {
+            if (isStreamingThis && !isSearchingThis) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(11.dp),
                     strokeWidth = 1.6.dp,
                     color = GoldPrimary,
                 )
             }
+        }
+
+        // Collapsible Résumé d'activité for Web & Deep turns
+        if (activitySummary != null) {
+            ActivitySummaryCard(
+                summary = activitySummary,
+                isRunning = isSearchingThis,
+            )
         }
 
         if (message.isError && !isStreamingThis) {
@@ -402,20 +463,35 @@ private fun AssistantMessageBlock(
             }
         } else if (displayContent.isEmpty() && isStreamingThis) {
             Text(
-                text = "Réflexion…",
+                text = if (isSearchingThis) "Analyse des sources en cours…" else "Réflexion…",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
             )
         } else {
-            StreamingMarkdownText(markdown = displayContent)
+            StreamingMarkdownText(
+                markdown = displayContent,
+                sources = sources,
+                onCitationClick = { idx -> onOpenSources(idx) },
+            )
         }
 
-        // Action row under assistant message
+        // Sources pill + Action bar + Follow-up cards
         if (!isStreamingThis) {
+            if (sources.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                SourcesPillButton(
+                    sourcesCount = sources.size,
+                    onClick = { onOpenSources(null) },
+                )
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 MessageActionChip(
                     icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
@@ -435,7 +511,23 @@ private fun AssistantMessageBlock(
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, displayContent)
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Partager en Markdown"))
+                        context.startActivity(Intent.createChooser(sendIntent, "Partager"))
+                    },
+                )
+                MessageActionChip(
+                    icon = Icons.Rounded.Description,
+                    label = "MD",
+                    tint = TextTertiary,
+                    onClick = {
+                        ReportExporter.shareMarkdownFile(context, conversationTitle, displayContent, sources)
+                    },
+                )
+                MessageActionChip(
+                    icon = Icons.Rounded.PictureAsPdf,
+                    label = "PDF",
+                    tint = TextTertiary,
+                    onClick = {
+                        ReportExporter.printAsPdf(context, conversationTitle, displayContent, sources)
                     },
                 )
                 MessageActionChip(
@@ -445,15 +537,22 @@ private fun AssistantMessageBlock(
                     onClick = onRegenerate,
                 )
             }
+
+            if (followUps.isNotEmpty()) {
+                FollowUpCardsColumn(
+                    followUps = followUps,
+                    onSelectFollowUp = onSelectFollowUp,
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun MessageActionChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
-    tint: androidx.compose.ui.graphics.Color,
+    tint: Color,
     onClick: () -> Unit,
 ) {
     Row(
@@ -468,7 +567,7 @@ private fun MessageActionChip(
             imageVector = icon,
             contentDescription = label,
             tint = tint,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(14.dp),
         )
         Text(
             text = label,
@@ -496,7 +595,7 @@ private fun IsolatedComposer(
             .border(width = 0.5.dp, color = ObsidianBorder)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        // Slim single-line horizontal chip row: persistent Off | Web | Deep
+        // Clean single-line horizontal chip row: persisted Off | Web | Deep
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -517,7 +616,7 @@ private fun IsolatedComposer(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(100.dp))
-                            .background(if (selected) GoldContainer else androidx.compose.ui.graphics.Color.Transparent)
+                            .background(if (selected) GoldContainer else Color.Transparent)
                             .clickable { onSearchModeChange(mode) }
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -548,13 +647,6 @@ private fun IsolatedComposer(
                     }
                 }
             }
-            if (searchMode != SearchMode.OFF) {
-                Text(
-                    text = "Batch 2",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextTertiary,
-                )
-            }
         }
 
         // Sleek rounded input capsule
@@ -576,7 +668,11 @@ private fun IsolatedComposer(
             ) {
                 if (draft.isEmpty()) {
                     Text(
-                        text = "Écrivez un message...",
+                        text = when (searchMode) {
+                            SearchMode.WEB -> "Rechercher sur le web…"
+                            SearchMode.DEEP -> "Lancer une recherche approfondie…"
+                            SearchMode.OFF -> "Écrivez un message..."
+                        },
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                         color = TextTertiary,
                     )
@@ -596,16 +692,8 @@ private fun IsolatedComposer(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // Gold Send / Stop button
-            val buttonBg = when {
-                isStreaming -> GoldPrimary
-                canSend -> GoldPrimary
-                else -> ObsidianCard
-            }
-            val buttonTint = when {
-                isStreaming || canSend -> OnGold
-                else -> TextTertiary
-            }
+            val buttonBg = if (isStreaming || canSend) GoldPrimary else ObsidianCard
+            val buttonTint = if (isStreaming || canSend) OnGold else TextTertiary
             Box(
                 modifier = Modifier
                     .size(38.dp)
