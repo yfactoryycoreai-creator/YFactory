@@ -15,6 +15,12 @@ import app.yfactory.nativeapp.data.remote.AiProviderRouter
 import app.yfactory.nativeapp.data.remote.ChatTurn
 import app.yfactory.nativeapp.data.remote.ConnectionTestResult
 import app.yfactory.nativeapp.data.remote.StreamEvent
+import app.yfactory.nativeapp.data.ysearch.ActivitySummary
+import app.yfactory.nativeapp.data.ysearch.CitationUtils
+import app.yfactory.nativeapp.data.ysearch.FollowUpParser
+import app.yfactory.nativeapp.data.ysearch.LlmJsonCaller
+import app.yfactory.nativeapp.data.ysearch.TurnSource
+import app.yfactory.nativeapp.data.ysearch.YSearchEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -26,6 +32,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 data class StreamingMessageState(
     val messageId: String,
@@ -33,6 +41,10 @@ data class StreamingMessageState(
     val content: String,
     val modelId: String,
     val providerId: String,
+    val searchMode: String? = null,
+    val isSearching: Boolean = false,
+    val activitySummary: ActivitySummary? = null,
+    val liveSources: List<TurnSource> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -41,7 +53,10 @@ class ChatViewModel(
     private val preferencesManager: PreferencesManager,
     val vaultManager: VaultManager,
     private val providerRouter: AiProviderRouter,
+    private val ySearchEngine: YSearchEngine,
 ) : ViewModel() {
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     val settings: StateFlow<AppSettings> = preferencesManager.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
@@ -222,12 +237,7 @@ class ChatViewModel(
         val modelId = currentSettings.activeModelId.ifBlank {
             currentSettings.modelsFor(provider).firstOrNull().orEmpty()
         }
-
-        if (currentSettings.searchMode != SearchMode.OFF) {
-            _statusBanner.value = "YSearch Deep arrive dans Native Batch 2 — réponse directe active"
-        } else {
-            _statusBanner.value = null
-        }
+        _statusBanner.value = null
 
         streamJob = viewModelScope.launch {
             val convId = _activeConversationId.value ?: run {
@@ -248,6 +258,7 @@ class ChatViewModel(
                 providerId = provider.id,
                 modelId = modelId,
                 timestamp = userTs,
+                searchMode = currentSettings.searchMode.id,
             )
             repository.touchConversation(convId, provider.id, modelId)
 
@@ -257,10 +268,12 @@ class ChatViewModel(
 
             runStreamingAssistantTurn(
                 conversationId = convId,
+                userPrompt = prompt,
                 history = history,
                 provider = provider,
                 modelId = modelId,
                 currentSettings = currentSettings,
+                searchMode = currentSettings.searchMode,
                 timestamp = userTs + 1L,
             )
         }
@@ -274,6 +287,7 @@ class ChatViewModel(
         val modelId = currentSettings.activeModelId.ifBlank {
             currentSettings.modelsFor(provider).firstOrNull().orEmpty()
         }
+        val effectiveMode = SearchMode.fromId(assistantMessage.searchMode ?: currentSettings.searchMode.id)
 
         streamJob = viewModelScope.launch {
             repository.deleteMessagesFrom(convId, assistantMessage.createdAt)
@@ -281,13 +295,16 @@ class ChatViewModel(
                 .filter { !it.isError }
                 .map { ChatTurn(role = it.role, content = it.content) }
             if (history.isEmpty()) return@launch
+            val lastUserPrompt = history.lastOrNull { it.role == "user" }?.content.orEmpty()
 
             runStreamingAssistantTurn(
                 conversationId = convId,
+                userPrompt = lastUserPrompt,
                 history = history,
                 provider = provider,
                 modelId = modelId,
                 currentSettings = currentSettings,
+                searchMode = effectiveMode,
                 timestamp = System.currentTimeMillis(),
             )
         }
@@ -295,12 +312,15 @@ class ChatViewModel(
 
     private suspend fun runStreamingAssistantTurn(
         conversationId: String,
+        userPrompt: String,
         history: List<ChatTurn>,
         provider: AiProvider,
         modelId: String,
         currentSettings: AppSettings,
+        searchMode: SearchMode,
         timestamp: Long,
     ) {
+        val modeId = if (searchMode == SearchMode.OFF) null else searchMode.id
         val assistantMsg = repository.addMessage(
             conversationId = conversationId,
             role = "assistant",
@@ -309,13 +329,17 @@ class ChatViewModel(
             modelId = modelId,
             isError = false,
             timestamp = timestamp,
+            searchMode = modeId,
         )
 
         _isStreaming.value = true
-        val buffer = StringBuilder()
+        val rawBuffer = StringBuilder()
         var lastUiEmitMs = 0L
         var lastDbSaveMs = 0L
         var failedMessage: String? = null
+        var currentActivity: ActivitySummary? = null
+        var currentSources: List<TurnSource> = emptyList()
+        var systemPromptOverride: String? = null
 
         _streamingState.value = StreamingMessageState(
             messageId = assistantMsg.id,
@@ -323,33 +347,106 @@ class ChatViewModel(
             content = "",
             modelId = modelId,
             providerId = provider.id,
+            searchMode = modeId,
+            isSearching = searchMode != SearchMode.OFF,
+            activitySummary = if (searchMode != SearchMode.OFF) {
+                ActivitySummary(
+                    mode = searchMode.id,
+                    headline = if (searchMode == SearchMode.DEEP) "Démarrage de la recherche approfondie…" else "Recherche sur le web…",
+                )
+            } else null,
         )
 
         try {
+            // Phase 1: YSearch Web / Deep 3-Wave Engine
+            if (searchMode != SearchMode.OFF && userPrompt.isNotBlank()) {
+                val llmCaller: LlmJsonCaller = { sys, usr, temp, maxTok, timeout ->
+                    providerRouter.completeJson(
+                        provider = provider,
+                        modelId = modelId,
+                        settings = currentSettings,
+                        systemPrompt = sys,
+                        userPrompt = usr,
+                        temperature = temp,
+                        maxTokens = maxTok,
+                        timeoutMs = timeout,
+                    )
+                }
+
+                val response = ySearchEngine.search(
+                    rawQuery = userPrompt,
+                    mode = searchMode,
+                    llmJsonCaller = if (searchMode == SearchMode.DEEP) llmCaller else null,
+                    onActivityUpdate = { summary ->
+                        currentActivity = summary
+                        _streamingState.value = StreamingMessageState(
+                            messageId = assistantMsg.id,
+                            conversationId = conversationId,
+                            content = "",
+                            modelId = modelId,
+                            providerId = provider.id,
+                            searchMode = modeId,
+                            isSearching = true,
+                            activitySummary = summary,
+                            liveSources = currentSources,
+                        )
+                    },
+                )
+
+                currentActivity = response.activitySummary
+                currentSources = CitationUtils.buildTurnSources(response, "")
+                systemPromptOverride = YSearchEngine.buildSynthesisSystemPrompt(
+                    baseSystemPrompt = currentSettings.systemPrompt,
+                    response = response,
+                )
+
+                _streamingState.value = StreamingMessageState(
+                    messageId = assistantMsg.id,
+                    conversationId = conversationId,
+                    content = "",
+                    modelId = modelId,
+                    providerId = provider.id,
+                    searchMode = modeId,
+                    isSearching = false,
+                    activitySummary = currentActivity,
+                    liveSources = currentSources,
+                )
+            }
+
+            // Phase 2: Real-time SSE synthesis streaming
             providerRouter.streamChat(
                 provider = provider,
                 modelId = modelId,
                 history = history,
                 settings = currentSettings,
+                systemPromptOverride = systemPromptOverride,
             ).collect { event ->
                 when (event) {
                     is StreamEvent.Delta -> {
-                        buffer.append(event.text)
+                        rawBuffer.append(event.text)
+                        val visible = if (searchMode != SearchMode.OFF) {
+                            FollowUpParser.stripFollowUpMarkerStreaming(rawBuffer.toString())
+                        } else {
+                            rawBuffer.toString()
+                        }
                         val now = System.currentTimeMillis()
-                        // Smooth ~35ms UI cadence for crisp 120fps streaming without frame drops
                         if (now - lastUiEmitMs >= 35L) {
                             lastUiEmitMs = now
                             _streamingState.value = StreamingMessageState(
                                 messageId = assistantMsg.id,
                                 conversationId = conversationId,
-                                content = buffer.toString(),
+                                content = visible,
                                 modelId = modelId,
                                 providerId = provider.id,
+                                searchMode = modeId,
+                                isSearching = false,
+                                activitySummary = currentActivity,
+                                liveSources = currentSources,
                             )
                         }
                         if (now - lastDbSaveMs >= 650L) {
                             lastDbSaveMs = now
-                            repository.updateMessageContent(assistantMsg.id, buffer.toString(), false)
+                            repository.updateMessageContent(assistantMsg.id, visible, false)
                         }
                     }
 
@@ -361,28 +458,65 @@ class ChatViewModel(
                 }
             }
         } catch (ce: CancellationException) {
-            // User tapped Stop — persist partial output cleanly
-            val partial = buffer.toString()
-            if (partial.isNotBlank()) {
-                repository.updateMessageContent(assistantMsg.id, partial, false)
-            } else {
-                repository.updateMessageContent(assistantMsg.id, "Génération interrompue.", false)
-            }
+            val rawPartial = rawBuffer.toString()
+            val partialVisible = if (searchMode != SearchMode.OFF) {
+                FollowUpParser.stripFollowUpMarkerStreaming(rawPartial)
+            } else rawPartial
+            val contentToSave = partialVisible.ifBlank { "Génération interrompue." }
+            val sourcesJson = currentSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+            val activityJson = currentActivity?.let { json.encodeToString(it) }
+            repository.updateMessageWithResearch(
+                id = assistantMsg.id,
+                content = contentToSave,
+                isError = false,
+                sourcesJson = sourcesJson,
+                followUpsJson = null,
+                searchMode = modeId,
+                activitySummaryJson = activityJson,
+            )
             _streamingState.value = null
             _isStreaming.value = false
             throw ce
         }
 
-        val finalText = buffer.toString()
+        val rawFinal = rawBuffer.toString()
+        val (cleanText, followUps) = if (searchMode != SearchMode.OFF) {
+            FollowUpParser.extractFollowUpsAndCleanText(rawFinal)
+        } else {
+            rawFinal to emptyList()
+        }
+
+        val citedIndices = if (currentSources.isNotEmpty()) CitationUtils.extractCitedIndices(cleanText) else emptySet()
+        val finalSources = currentSources.map { src -> src.copy(citedInText = src.index in citedIndices) }
+        val sourcesJson = finalSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+        val followUpsJson = followUps.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+        val activityJson = currentActivity?.let { json.encodeToString(it) }
+
         if (failedMessage != null) {
-            val contentToPersist = if (finalText.isBlank()) {
+            val contentToPersist = if (cleanText.isBlank()) {
                 failedMessage.orEmpty()
             } else {
-                "$finalText\n\n---\n⚠️ $failedMessage"
+                "$cleanText\n\n---\n⚠️ $failedMessage"
             }
-            repository.updateMessageContent(assistantMsg.id, contentToPersist, isError = finalText.isBlank())
+            repository.updateMessageWithResearch(
+                id = assistantMsg.id,
+                content = contentToPersist,
+                isError = cleanText.isBlank(),
+                sourcesJson = sourcesJson,
+                followUpsJson = followUpsJson,
+                searchMode = modeId,
+                activitySummaryJson = activityJson,
+            )
         } else {
-            repository.updateMessageContent(assistantMsg.id, finalText, isError = false)
+            repository.updateMessageWithResearch(
+                id = assistantMsg.id,
+                content = cleanText,
+                isError = false,
+                sourcesJson = sourcesJson,
+                followUpsJson = followUpsJson,
+                searchMode = modeId,
+                activitySummaryJson = activityJson,
+            )
         }
         repository.touchConversation(conversationId, provider.id, modelId)
         _streamingState.value = null
@@ -394,10 +528,11 @@ class ChatViewModel(
         private val preferencesManager: PreferencesManager,
         private val vaultManager: VaultManager,
         private val providerRouter: AiProviderRouter,
+        private val ySearchEngine: YSearchEngine,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ChatViewModel(repository, preferencesManager, vaultManager, providerRouter) as T
+            return ChatViewModel(repository, preferencesManager, vaultManager, providerRouter, ySearchEngine) as T
         }
     }
 }

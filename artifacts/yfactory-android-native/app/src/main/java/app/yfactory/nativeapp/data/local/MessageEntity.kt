@@ -28,4 +28,8 @@ data class MessageEntity(
     val modelId: String? = null,
     val isError: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
+    val sourcesJson: String? = null,
+    val followUpsJson: String? = null,
+    val searchMode: String? = null,
+    val activitySummaryJson: String? = null,
 )

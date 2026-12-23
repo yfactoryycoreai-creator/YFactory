@@ -39,19 +39,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.yfactory.nativeapp.data.ysearch.CitationUtils
+import app.yfactory.nativeapp.data.ysearch.TurnSource
 import app.yfactory.nativeapp.theme.CodeBlockBg
 import app.yfactory.nativeapp.theme.CodeHeaderBg
+import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
 import app.yfactory.nativeapp.theme.MonospaceStyle
 import app.yfactory.nativeapp.theme.ObsidianBorder
@@ -59,15 +64,19 @@ import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
-import app.yfactory.nativeapp.theme.TextTertiary
 import kotlinx.coroutines.delay
+
+private val CITATION_CLUSTER_REGEX = Regex("(?:\\[\\d{1,2}(?:\\s*,\\s*\\d{1,2})*\\])+")
 
 @Composable
 fun StreamingMarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
+    sources: List<TurnSource> = emptyList(),
+    onCitationClick: ((Int) -> Unit)? = null,
 ) {
     val blocks = remember(markdown) { MarkdownParser.parseBlocks(markdown) }
+    val sourceByIndex = remember(sources) { sources.associateBy { it.index } }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -75,13 +84,13 @@ fun StreamingMarkdownText(
     ) {
         blocks.forEach { block ->
             when (block) {
-                is MarkdownBlock.Heading -> HeadingBlock(block)
-                is MarkdownBlock.Paragraph -> ParagraphBlock(block.text)
+                is MarkdownBlock.Heading -> HeadingBlock(block, sourceByIndex, onCitationClick)
+                is MarkdownBlock.Paragraph -> ParagraphBlock(block.text, sourceByIndex, onCitationClick)
                 is MarkdownBlock.CodeBlock -> CodeBlockCard(block)
-                is MarkdownBlock.BulletItem -> BulletItemBlock(block)
-                is MarkdownBlock.NumberedItem -> NumberedItemBlock(block)
-                is MarkdownBlock.BlockQuote -> BlockQuoteCard(block)
-                is MarkdownBlock.Table -> MarkdownTableBlock(block)
+                is MarkdownBlock.BulletItem -> BulletItemBlock(block, sourceByIndex, onCitationClick)
+                is MarkdownBlock.NumberedItem -> NumberedItemBlock(block, sourceByIndex, onCitationClick)
+                is MarkdownBlock.BlockQuote -> BlockQuoteCard(block, sourceByIndex, onCitationClick)
+                is MarkdownBlock.Table -> MarkdownTableBlock(block, sourceByIndex, onCitationClick)
                 MarkdownBlock.HorizontalRule -> HorizontalDivider(
                     modifier = Modifier.padding(vertical = 4.dp),
                     thickness = 1.dp,
@@ -105,7 +114,11 @@ private fun RtlAwareBlock(
 }
 
 @Composable
-private fun HeadingBlock(block: MarkdownBlock.Heading) {
+private fun HeadingBlock(
+    block: MarkdownBlock.Heading,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
     val style = when (block.level) {
         1 -> MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp)
         2 -> MaterialTheme.typography.titleMedium.copy(fontSize = 17.5.sp, lineHeight = 23.sp)
@@ -113,7 +126,7 @@ private fun HeadingBlock(block: MarkdownBlock.Heading) {
     }
     RtlAwareBlock(block.text) {
         Text(
-            text = buildInlineAnnotatedString(block.text),
+            text = buildInlineAnnotatedString(block.text, sourceByIndex, onCitationClick),
             style = style,
             color = TextPrimary,
             modifier = Modifier
@@ -124,10 +137,14 @@ private fun HeadingBlock(block: MarkdownBlock.Heading) {
 }
 
 @Composable
-private fun ParagraphBlock(text: String) {
+private fun ParagraphBlock(
+    text: String,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
     RtlAwareBlock(text) {
         Text(
-            text = buildInlineAnnotatedString(text),
+            text = buildInlineAnnotatedString(text, sourceByIndex, onCitationClick),
             style = MaterialTheme.typography.bodyLarge,
             color = TextPrimary,
             modifier = Modifier.fillMaxWidth(),
@@ -136,7 +153,11 @@ private fun ParagraphBlock(text: String) {
 }
 
 @Composable
-private fun BulletItemBlock(block: MarkdownBlock.BulletItem) {
+private fun BulletItemBlock(
+    block: MarkdownBlock.BulletItem,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
     RtlAwareBlock(block.text) {
         Row(
             modifier = Modifier
@@ -151,7 +172,7 @@ private fun BulletItemBlock(block: MarkdownBlock.BulletItem) {
                 modifier = Modifier.padding(end = 8.dp),
             )
             Text(
-                text = buildInlineAnnotatedString(block.text),
+                text = buildInlineAnnotatedString(block.text, sourceByIndex, onCitationClick),
                 style = MaterialTheme.typography.bodyLarge,
                 color = TextPrimary,
                 modifier = Modifier.weight(1f),
@@ -161,7 +182,11 @@ private fun BulletItemBlock(block: MarkdownBlock.BulletItem) {
 }
 
 @Composable
-private fun NumberedItemBlock(block: MarkdownBlock.NumberedItem) {
+private fun NumberedItemBlock(
+    block: MarkdownBlock.NumberedItem,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
     RtlAwareBlock(block.text) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -174,7 +199,7 @@ private fun NumberedItemBlock(block: MarkdownBlock.NumberedItem) {
                 modifier = Modifier.padding(end = 8.dp),
             )
             Text(
-                text = buildInlineAnnotatedString(block.text),
+                text = buildInlineAnnotatedString(block.text, sourceByIndex, onCitationClick),
                 style = MaterialTheme.typography.bodyLarge,
                 color = TextPrimary,
                 modifier = Modifier.weight(1f),
@@ -184,7 +209,11 @@ private fun NumberedItemBlock(block: MarkdownBlock.NumberedItem) {
 }
 
 @Composable
-private fun BlockQuoteCard(block: MarkdownBlock.BlockQuote) {
+private fun BlockQuoteCard(
+    block: MarkdownBlock.BlockQuote,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
     RtlAwareBlock(block.text) {
         Row(
             modifier = Modifier
@@ -202,7 +231,7 @@ private fun BlockQuoteCard(block: MarkdownBlock.BlockQuote) {
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = buildInlineAnnotatedString(block.text),
+                text = buildInlineAnnotatedString(block.text, sourceByIndex, onCitationClick),
                 style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                 color = TextSecondary,
                 modifier = Modifier.weight(1f),
@@ -223,7 +252,6 @@ private fun CodeBlockCard(block: MarkdownBlock.CodeBlock) {
         }
     }
 
-    // Code blocks always render LTR for readability even inside RTL Arabic responses
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(
             modifier = Modifier
@@ -287,7 +315,11 @@ private fun CodeBlockCard(block: MarkdownBlock.CodeBlock) {
 }
 
 @Composable
-private fun MarkdownTableBlock(block: MarkdownBlock.Table) {
+private fun MarkdownTableBlock(
+    block: MarkdownBlock.Table,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
     val sample = block.headers.joinToString(" ")
     RtlAwareBlock(sample) {
         Box(
@@ -298,7 +330,6 @@ private fun MarkdownTableBlock(block: MarkdownBlock.Table) {
                 .horizontalScroll(rememberScrollState()),
         ) {
             Column {
-                // Header row
                 Row(
                     modifier = Modifier
                         .background(ObsidianRaised)
@@ -306,7 +337,7 @@ private fun MarkdownTableBlock(block: MarkdownBlock.Table) {
                 ) {
                     block.headers.forEach { header ->
                         Text(
-                            text = buildInlineAnnotatedString(header),
+                            text = buildInlineAnnotatedString(header, sourceByIndex, onCitationClick),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = GoldPrimary,
                             modifier = Modifier
@@ -324,7 +355,7 @@ private fun MarkdownTableBlock(block: MarkdownBlock.Table) {
                     ) {
                         row.forEach { cell ->
                             Text(
-                                text = buildInlineAnnotatedString(cell),
+                                text = buildInlineAnnotatedString(cell, sourceByIndex, onCitationClick),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary,
                                 modifier = Modifier
@@ -342,24 +373,79 @@ private fun MarkdownTableBlock(block: MarkdownBlock.Table) {
     }
 }
 
+private fun AnnotatedString.Builder.appendPlainWithCitations(
+    text: String,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
+    if (sourceByIndex.isEmpty() || !text.contains('[')) {
+        append(text)
+        return
+    }
+    var lastEnd = 0
+    CITATION_CLUSTER_REGEX.findAll(text).forEach { match ->
+        if (match.range.first > lastEnd) {
+            append(text.substring(lastEnd, match.range.first))
+        }
+        val indices = CitationUtils.parseCitationCluster(match.value)
+        val firstSource = indices.firstNotNullOfOrNull { sourceByIndex[it] }
+        if (firstSource == null) {
+            append(match.value)
+        } else {
+            val extraCount = indices.count { it in sourceByIndex } - 1
+            val badgeLabel = if (extraCount > 0) " ${firstSource.publisherLabel} +$extraCount " else " ${firstSource.publisherLabel} "
+            val pillStyle = SpanStyle(
+                color = GoldPrimary,
+                background = GoldContainer,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (onCitationClick != null) {
+                val clickIndex = firstSource.index
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "cite_$clickIndex",
+                        styles = TextLinkStyles(style = pillStyle),
+                        linkInteractionListener = { onCitationClick(clickIndex) },
+                    ),
+                ) {
+                    append(badgeLabel)
+                }
+            } else {
+                withStyle(pillStyle) {
+                    append(badgeLabel)
+                }
+            }
+        }
+        lastEnd = match.range.last + 1
+    }
+    if (lastEnd < text.length) {
+        append(text.substring(lastEnd))
+    }
+}
+
 @Composable
-private fun buildInlineAnnotatedString(text: String): AnnotatedString {
-    return remember(text) {
+private fun buildInlineAnnotatedString(
+    text: String,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+): AnnotatedString {
+    return remember(text, sourceByIndex) {
         val spans = MarkdownParser.parseInline(text)
         buildAnnotatedString {
             spans.forEach { span ->
                 when (span) {
-                    is InlineSpan.Plain -> append(span.text)
+                    is InlineSpan.Plain -> appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
                     is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = TextPrimary)) {
-                        append(span.text)
+                        appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
                     }
                     is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(span.text)
+                        appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
                     }
                     is InlineSpan.BoldItalic -> withStyle(
                         SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic),
                     ) {
-                        append(span.text)
+                        appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
                     }
                     is InlineSpan.Code -> withStyle(
                         SpanStyle(
@@ -372,14 +458,19 @@ private fun buildInlineAnnotatedString(text: String): AnnotatedString {
                         append(" ${span.text} ")
                     }
                     is InlineSpan.Strike -> withStyle(
-                        SpanStyle(textDecoration = TextDecoration.LineThrough, color = TextTertiary),
+                        SpanStyle(textDecoration = TextDecoration.LineThrough, color = app.yfactory.nativeapp.theme.TextTertiary),
                     ) {
                         append(span.text)
                     }
-                    is InlineSpan.Link -> withStyle(
-                        SpanStyle(
-                            color = GoldPrimary,
-                            textDecoration = TextDecoration.Underline,
+                    is InlineSpan.Link -> withLink(
+                        LinkAnnotation.Url(
+                            url = span.url,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = GoldPrimary,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ),
                         ),
                     ) {
                         append(span.label)

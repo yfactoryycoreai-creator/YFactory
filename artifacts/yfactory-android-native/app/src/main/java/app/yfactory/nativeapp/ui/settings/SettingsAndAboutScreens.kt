@@ -172,7 +172,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleSmall.copy(color = GoldPrimary),
                 )
                 Text(
-                    text = "Gemini, OpenAI, Anthropic Claude, DeepSeek, OpenRouter et gateways compatibles.",
+                    text = "Gemini, OpenAI, Claude, DeepSeek, OpenRouter, Groq, Mistral, xAI (Grok), Together, Fireworks, Cohere, Qwen et endpoints personnalisés.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -203,11 +203,11 @@ fun AboutScreen(
             Spacer(modifier = Modifier.height(12.dp))
             YFactoryLogoBadge(size = 64.dp)
             Text(
-                text = "YFactory Native",
+                text = "YFactory",
                 style = MaterialTheme.typography.headlineMedium,
             )
             Text(
-                text = "Version ${BuildConfig.VERSION_NAME} (Batch 1) · app.yfactory.nativeapp",
+                text = "Version ${BuildConfig.VERSION_NAME} · app.yfactory.nativeapp",
                 style = MaterialTheme.typography.labelMedium,
                 color = GoldPrimary,
             )
