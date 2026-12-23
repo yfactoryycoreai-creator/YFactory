@@ -25,8 +25,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProviderKeyEntity::class,
         CustomEndpointEntity::class,
         PingHistoryEntity::class,
+        PublishedBookEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class YFactoryDatabase : RoomDatabase() {
@@ -299,6 +300,47 @@ abstract class YFactoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `generated_images` ADD COLUMN `mode` TEXT NOT NULL DEFAULT 'create'")
+                db.execSQL("ALTER TABLE `generated_images` ADD COLUMN `sourceImagePath` TEXT")
+                db.execSQL("ALTER TABLE `stories` ADD COLUMN `targetSceneCount` INTEGER NOT NULL DEFAULT 5")
+                db.execSQL("ALTER TABLE `stories` ADD COLUMN `visualStyle` TEXT NOT NULL DEFAULT 'illustration'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `published_books` (
+                        `id` TEXT NOT NULL,
+                        `sourceStoryId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `subtitle` TEXT NOT NULL,
+                        `authorName` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `templateId` TEXT NOT NULL,
+                        `pageSize` TEXT NOT NULL,
+                        `fontFamily` TEXT NOT NULL,
+                        `coverImagePath` TEXT,
+                        `prefaceTitle` TEXT NOT NULL,
+                        `prefaceText` TEXT NOT NULL,
+                        `backCoverTitle` TEXT NOT NULL,
+                        `backCoverSynopsis` TEXT NOT NULL,
+                        `authorBio` TEXT NOT NULL,
+                        `editionIsbn` TEXT NOT NULL,
+                        `publisherName` TEXT NOT NULL,
+                        `copyrightYear` INTEGER NOT NULL,
+                        `copyrightNotice` TEXT NOT NULL,
+                        `licenseType` TEXT NOT NULL,
+                        `chaptersJson` TEXT NOT NULL,
+                        `accountSyncStatus` TEXT NOT NULL,
+                        `lastExportedAt` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): YFactoryDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -306,7 +348,13 @@ abstract class YFactoryDatabase : RoomDatabase() {
                     YFactoryDatabase::class.java,
                     "yfactory_native.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                    )
                     .fallbackToDestructiveMigration()
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
