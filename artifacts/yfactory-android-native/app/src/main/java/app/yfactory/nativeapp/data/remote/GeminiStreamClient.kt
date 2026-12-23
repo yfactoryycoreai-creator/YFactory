@@ -65,7 +65,33 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
                             put(
                                 "parts",
                                 buildJsonArray {
-                                    addJsonObject { put("text", turn.content) }
+                                    turn.attachments.forEach { att ->
+                                        if (att.kind == "image" && !att.base64Data.isNullOrBlank()) {
+                                            addJsonObject {
+                                                put(
+                                                    "inlineData",
+                                                    buildJsonObject {
+                                                        put("mimeType", att.mimeType.ifBlank { "image/jpeg" })
+                                                        put("data", att.base64Data)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val combinedText = buildString {
+                                        if (turn.content.isNotBlank()) append(turn.content)
+                                        turn.attachments.forEach { att ->
+                                            if (att.kind == "file" && !att.textContent.isNullOrBlank()) {
+                                                if (isNotEmpty()) append("\n\n")
+                                                append("[Fichier: ${att.name}]\n")
+                                                append(att.textContent.take(24_000))
+                                            } else if (att.kind == "video") {
+                                                if (isNotEmpty()) append("\n\n")
+                                                append("[Vidéo jointe: ${att.name} (${att.mimeType})]")
+                                            }
+                                        }
+                                    }
+                                    addJsonObject { put("text", combinedText.ifEmpty { "Analyse cette pièce jointe." }) }
                                 },
                             )
                         }

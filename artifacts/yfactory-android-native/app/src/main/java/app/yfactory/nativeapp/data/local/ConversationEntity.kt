@@ -12,4 +12,5 @@ data class ConversationEntity(
     val modelId: String = "gemini-2.5-flash",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val projectId: String? = null,
 )

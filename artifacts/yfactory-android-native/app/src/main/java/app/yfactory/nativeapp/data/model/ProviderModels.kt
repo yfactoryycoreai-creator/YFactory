@@ -676,7 +676,8 @@ enum class AiProvider(
 enum class SearchMode(val id: String, val label: String) {
     OFF("off", "Off"),
     WEB("web", "Web"),
-    DEEP("deep", "Deep");
+    DEEP("deep", "Deep"),
+    AGENT("agent", "Agent IA");
 
     companion object {
         fun fromId(id: String?): SearchMode =

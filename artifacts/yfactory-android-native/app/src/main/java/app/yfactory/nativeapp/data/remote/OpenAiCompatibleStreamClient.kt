@@ -66,7 +66,45 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                     history.filter { it.role == "user" || it.role == "assistant" }.forEach { turn ->
                         addJsonObject {
                             put("role", turn.role)
-                            put("content", turn.content)
+                            val images = turn.attachments.filter { it.kind == "image" && !it.base64Data.isNullOrBlank() }
+                            val combinedText = buildString {
+                                if (turn.content.isNotBlank()) append(turn.content)
+                                turn.attachments.forEach { att ->
+                                    if (att.kind == "file" && !att.textContent.isNullOrBlank()) {
+                                        if (isNotEmpty()) append("\n\n")
+                                        append("[Fichier: ${att.name}]\n")
+                                        append(att.textContent.take(24_000))
+                                    } else if (att.kind == "video") {
+                                        if (isNotEmpty()) append("\n\n")
+                                        append("[Vidéo jointe: ${att.name} (${att.mimeType})]")
+                                    }
+                                }
+                            }
+                            if (images.isEmpty()) {
+                                put("content", combinedText)
+                            } else {
+                                put(
+                                    "content",
+                                    buildJsonArray {
+                                        addJsonObject {
+                                            put("type", "text")
+                                            put("text", combinedText.ifEmpty { "Analyse cette image." })
+                                        }
+                                        images.forEach { img ->
+                                            val mime = img.mimeType.ifBlank { "image/jpeg" }
+                                            addJsonObject {
+                                                put("type", "image_url")
+                                                put(
+                                                    "image_url",
+                                                    buildJsonObject {
+                                                        put("url", "data:$mime;base64,${img.base64Data}")
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 },

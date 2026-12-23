@@ -32,4 +32,5 @@ data class MessageEntity(
     val followUpsJson: String? = null,
     val searchMode: String? = null,
     val activitySummaryJson: String? = null,
+    val attachmentsJson: String? = null,
 )

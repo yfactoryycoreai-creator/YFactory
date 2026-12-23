@@ -3,6 +3,7 @@ package app.yfactory.nativeapp.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,6 +28,10 @@ data class AppSettings(
     val imageModelId: String = "",
     val higgsfieldWorkspaceUrl: String = "https://higgsfield.ai/create/video",
     val higgsfieldAccountLabel: String = "",
+    val agentFullAccess: Boolean = true,
+    val agentConnectStories: Boolean = false,
+    val autoMemoryEnabled: Boolean = true,
+    val userDisplayName: String = "Utilisateur local",
 ) {
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
 
@@ -80,6 +85,10 @@ class PreferencesManager(private val context: Context) {
                 ?.takeIf { it.startsWith("https://") }
                 ?: AppSettings.DEFAULT_HIGGSFIELD_URL,
             higgsfieldAccountLabel = prefs[KEY_HIGGSFIELD_LABEL].orEmpty(),
+            agentFullAccess = prefs[KEY_AGENT_FULL_ACCESS] ?: true,
+            agentConnectStories = prefs[KEY_AGENT_CONNECT_STORIES] ?: false,
+            autoMemoryEnabled = prefs[KEY_AUTO_MEMORY] ?: true,
+            userDisplayName = prefs[KEY_USER_DISPLAY_NAME]?.ifBlank { "Utilisateur local" } ?: "Utilisateur local",
         )
     }
 
@@ -162,6 +171,24 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    suspend fun setAgentFullAccess(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_FULL_ACCESS] = enabled }
+    }
+
+    suspend fun setAgentConnectStories(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_CONNECT_STORIES] = enabled }
+    }
+
+    suspend fun setAutoMemoryEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AUTO_MEMORY] = enabled }
+    }
+
+    suspend fun setUserDisplayName(name: String) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_USER_DISPLAY_NAME] = name.trim().take(60).ifEmpty { "Utilisateur local" }
+        }
+    }
+
     private fun decodeStringMap(raw: String?): Map<String, String> =
         if (raw.isNullOrBlank()) emptyMap()
         else runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
@@ -182,5 +209,9 @@ class PreferencesManager(private val context: Context) {
         private val KEY_IMAGE_MODEL = stringPreferencesKey("image_model_id")
         private val KEY_HIGGSFIELD_URL = stringPreferencesKey("higgsfield_workspace_url")
         private val KEY_HIGGSFIELD_LABEL = stringPreferencesKey("higgsfield_account_label")
+        private val KEY_AGENT_FULL_ACCESS = booleanPreferencesKey("agent_full_access")
+        private val KEY_AGENT_CONNECT_STORIES = booleanPreferencesKey("agent_connect_stories")
+        private val KEY_AUTO_MEMORY = booleanPreferencesKey("auto_memory_enabled")
+        private val KEY_USER_DISPLAY_NAME = stringPreferencesKey("user_display_name")
     }
 }

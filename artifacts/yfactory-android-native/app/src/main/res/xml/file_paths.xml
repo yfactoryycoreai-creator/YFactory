@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="exports" path="exports/" />
+    <cache-path name="camera_captures" path="camera/" />
     <files-path name="yfactory_images" path="yfactory_images/" />
     <files-path name="yfactory_stories" path="yfactory_stories/" />
+    <files-path name="ynotes_audio" path="ynotes_audio/" />
 </paths>

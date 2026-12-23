@@ -405,10 +405,12 @@ fun ImageWorkspaceScreen(
                                     val ratioSnap = aspectRatio
                                     val styleSnap = stylePreset
                                     scope.launch {
+                                        val appCtx = context.applicationContext as? app.yfactory.nativeapp.YFactoryApp
+                                        val skillPrompt = appCtx?.batch4Repository?.applySkillsToImagePrompt(promptSnap) ?: promptSnap
                                         val res = imageClient.generateImage(
                                             provider = opt.provider,
                                             modelId = opt.modelId,
-                                            prompt = promptSnap,
+                                            prompt = skillPrompt,
                                             aspectRatio = ratioSnap,
                                             style = styleSnap,
                                             settings = settings,

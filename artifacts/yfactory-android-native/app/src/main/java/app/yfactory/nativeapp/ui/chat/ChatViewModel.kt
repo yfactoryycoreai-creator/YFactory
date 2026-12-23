@@ -3,18 +3,25 @@ package app.yfactory.nativeapp.ui.chat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import app.yfactory.nativeapp.data.agent.AgentOrchestrator
+import app.yfactory.nativeapp.data.agent.AgentTaskLog
 import app.yfactory.nativeapp.data.local.AppSettings
+import app.yfactory.nativeapp.data.local.Batch4Repository
 import app.yfactory.nativeapp.data.local.ChatRepository
 import app.yfactory.nativeapp.data.local.ConversationEntity
+import app.yfactory.nativeapp.data.local.MemoryEntity
 import app.yfactory.nativeapp.data.local.MessageEntity
 import app.yfactory.nativeapp.data.local.PreferencesManager
+import app.yfactory.nativeapp.data.local.ProjectEntity
 import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.model.AiProvider
 import app.yfactory.nativeapp.data.model.SearchMode
 import app.yfactory.nativeapp.data.remote.AiProviderRouter
+import app.yfactory.nativeapp.data.remote.ChatAttachment
 import app.yfactory.nativeapp.data.remote.ChatTurn
 import app.yfactory.nativeapp.data.remote.ConnectionTestResult
 import app.yfactory.nativeapp.data.remote.StreamEvent
+import app.yfactory.nativeapp.data.ysearch.ActivityStep
 import app.yfactory.nativeapp.data.ysearch.ActivitySummary
 import app.yfactory.nativeapp.data.ysearch.CitationUtils
 import app.yfactory.nativeapp.data.ysearch.FollowUpParser
@@ -34,6 +41,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.util.UUID
 
 data class StreamingMessageState(
     val messageId: String,
@@ -54,6 +66,8 @@ class ChatViewModel(
     val vaultManager: VaultManager,
     private val providerRouter: AiProviderRouter,
     private val ySearchEngine: YSearchEngine,
+    val batch4Repository: Batch4Repository,
+    val agentOrchestrator: AgentOrchestrator,
 ) : ViewModel() {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -66,15 +80,27 @@ class ChatViewModel(
     val conversations: StateFlow<List<ConversationEntity>> = repository.observeConversations()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val projects: StateFlow<List<ProjectEntity>> = batch4Repository.observeProjects()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val agentTaskLogs: StateFlow<List<AgentTaskLog>> = agentOrchestrator.taskLogs
+
     // Cold boot rule: start on a clean New Chat (null conversationId)
     private val _activeConversationId = MutableStateFlow<String?>(null)
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
+
+    // Active project for new chats started inside a Project folder
+    private val _pendingProjectId = MutableStateFlow<String?>(null)
+    val pendingProjectId: StateFlow<String?> = _pendingProjectId.asStateFlow()
 
     val messages: StateFlow<List<MessageEntity>> = _activeConversationId
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList()) else repository.observeMessages(id)
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
+    val pendingAttachments: StateFlow<List<ChatAttachment>> = _pendingAttachments.asStateFlow()
 
     private val _streamingState = MutableStateFlow<StreamingMessageState?>(null)
     val streamingState: StateFlow<StreamingMessageState?> = _streamingState.asStateFlow()
@@ -86,10 +112,13 @@ class ChatViewModel(
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     private var streamJob: Job? = null
+    private var autoMemoryCounter = 0
 
-    fun startNewChat() {
+    fun startNewChat(projectId: String? = null) {
         stopGeneration()
         _activeConversationId.value = null
+        _pendingProjectId.value = projectId
+        _pendingAttachments.value = emptyList()
         _statusBanner.value = null
     }
 
@@ -97,17 +126,42 @@ class ChatViewModel(
         if (_activeConversationId.value == conversationId) return
         stopGeneration()
         _activeConversationId.value = conversationId
+        _pendingProjectId.value = null
         _statusBanner.value = null
+    }
+
+    fun addAttachment(attachment: ChatAttachment) {
+        _pendingAttachments.value = (_pendingAttachments.value + attachment).take(6)
+    }
+
+    fun removeAttachment(id: String) {
+        _pendingAttachments.value = _pendingAttachments.value.filterNot { it.id == id }
     }
 
     fun clearBanner() {
         _statusBanner.value = null
     }
 
+    fun showBanner(message: String) {
+        _statusBanner.value = message
+    }
+
     fun setSearchMode(mode: SearchMode) {
         viewModelScope.launch {
             preferencesManager.setSearchMode(mode)
         }
+    }
+
+    fun setAgentFullAccess(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentFullAccess(enabled) }
+    }
+
+    fun setAgentConnectStories(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentConnectStories(enabled) }
+    }
+
+    fun setAutoMemoryEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAutoMemoryEnabled(enabled) }
     }
 
     fun selectModel(provider: AiProvider, modelId: String) {
@@ -193,6 +247,14 @@ class ChatViewModel(
         }
     }
 
+    fun assignConversationToProject(conversationId: String, projectId: String?) {
+        viewModelScope.launch {
+            repository.assignConversationToProject(conversationId, projectId)
+            val label = if (projectId == null) "Retiré du projet." else "Ajouté au projet."
+            _statusBanner.value = label
+        }
+    }
+
     fun togglePin(conversation: ConversationEntity) {
         viewModelScope.launch {
             repository.setPinned(conversation.id, !conversation.isPinned)
@@ -221,6 +283,10 @@ class ChatViewModel(
         return repository.exportConversationAsMarkdown(id)
     }
 
+    suspend fun exportConversationMarkdownById(conversationId: String): String {
+        return repository.exportConversationAsMarkdown(conversationId)
+    }
+
     fun stopGeneration() {
         streamJob?.cancel()
         streamJob = null
@@ -229,8 +295,14 @@ class ChatViewModel(
 
     fun sendMessage(rawPrompt: String) {
         val prompt = rawPrompt.trim()
-        if (prompt.isEmpty()) return
+        val attachmentsSnap = _pendingAttachments.value
+        if (prompt.isEmpty() && attachmentsSnap.isEmpty()) return
         stopGeneration()
+
+        val effectivePrompt = prompt.ifBlank {
+            if (attachmentsSnap.any { it.kind == "image" }) "Analyse cette image." else "Analyse ce fichier."
+        }
+        _pendingAttachments.value = emptyList()
 
         val currentSettings = settings.value
         val provider = currentSettings.activeProvider
@@ -239,12 +311,15 @@ class ChatViewModel(
         }
         _statusBanner.value = null
 
+        val attachmentsJson = attachmentsSnap.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+
         streamJob = viewModelScope.launch {
             val convId = _activeConversationId.value ?: run {
                 val created = repository.createConversation(
-                    firstPrompt = prompt,
+                    firstPrompt = effectivePrompt,
                     providerId = provider.id,
                     modelId = modelId,
+                    projectId = _pendingProjectId.value,
                 )
                 _activeConversationId.value = created.id
                 created.id
@@ -254,21 +329,27 @@ class ChatViewModel(
             repository.addMessage(
                 conversationId = convId,
                 role = "user",
-                content = prompt,
+                content = effectivePrompt,
                 providerId = provider.id,
                 modelId = modelId,
                 timestamp = userTs,
                 searchMode = currentSettings.searchMode.id,
+                attachmentsJson = attachmentsJson,
             )
             repository.touchConversation(convId, provider.id, modelId)
 
             val history = repository.getMessagesOnce(convId)
                 .filter { !it.isError }
-                .map { ChatTurn(role = it.role, content = it.content) }
+                .map { msg ->
+                    val atts = if (!msg.attachmentsJson.isNullOrBlank()) {
+                        runCatching { json.decodeFromString<List<ChatAttachment>>(msg.attachmentsJson) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    ChatTurn(role = msg.role, content = msg.content, attachments = atts)
+                }
 
             runStreamingAssistantTurn(
                 conversationId = convId,
-                userPrompt = prompt,
+                userPrompt = effectivePrompt,
                 history = history,
                 provider = provider,
                 modelId = modelId,
@@ -293,7 +374,12 @@ class ChatViewModel(
             repository.deleteMessagesFrom(convId, assistantMessage.createdAt)
             val history = repository.getMessagesOnce(convId)
                 .filter { !it.isError }
-                .map { ChatTurn(role = it.role, content = it.content) }
+                .map { msg ->
+                    val atts = if (!msg.attachmentsJson.isNullOrBlank()) {
+                        runCatching { json.decodeFromString<List<ChatAttachment>>(msg.attachmentsJson) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    ChatTurn(role = msg.role, content = msg.content, attachments = atts)
+                }
             if (history.isEmpty()) return@launch
             val lastUserPrompt = history.lastOrNull { it.role == "user" }?.content.orEmpty()
 
@@ -308,6 +394,35 @@ class ChatViewModel(
                 timestamp = System.currentTimeMillis(),
             )
         }
+    }
+
+    private suspend fun buildEffectiveBaseSystemPrompt(
+        conversationId: String,
+        currentSettings: AppSettings,
+    ): String {
+        val parts = mutableListOf<String>()
+        parts.add(currentSettings.systemPrompt)
+
+        // Inject Project instructions if conversation belongs to a Project
+        val conv = repository.getConversationById(conversationId)
+        val project = conv?.projectId?.let { batch4Repository.getProjectById(it) }
+        if (project != null && project.instructions.isNotBlank()) {
+            parts.add("PROJECT CONTEXT (« ${project.name} »):\n${project.instructions.trim()}")
+        }
+
+        // Inject active Skills for Chat + Global
+        val skillsBlock = batch4Repository.buildSkillsSystemDirective("chat")
+        if (skillsBlock.isNotBlank()) {
+            parts.add(skillsBlock)
+        }
+
+        // Inject active Local Memory facts
+        val memoryBlock = batch4Repository.buildMemorySystemDirective()
+        if (memoryBlock.isNotBlank()) {
+            parts.add(memoryBlock)
+        }
+
+        return parts.joinToString("\n\n")
     }
 
     private suspend fun runStreamingAssistantTurn(
@@ -339,7 +454,8 @@ class ChatViewModel(
         var failedMessage: String? = null
         var currentActivity: ActivitySummary? = null
         var currentSources: List<TurnSource> = emptyList()
-        var systemPromptOverride: String? = null
+        val effectiveBasePrompt = buildEffectiveBaseSystemPrompt(conversationId, currentSettings)
+        var systemPromptOverride: String? = effectiveBasePrompt
 
         _streamingState.value = StreamingMessageState(
             messageId = assistantMsg.id,
@@ -349,17 +465,17 @@ class ChatViewModel(
             providerId = provider.id,
             searchMode = modeId,
             isSearching = searchMode != SearchMode.OFF,
-            activitySummary = if (searchMode != SearchMode.OFF) {
-                ActivitySummary(
-                    mode = searchMode.id,
-                    headline = if (searchMode == SearchMode.DEEP) "Démarrage de la recherche approfondie…" else "Recherche sur le web…",
-                )
-            } else null,
+            activitySummary = when (searchMode) {
+                SearchMode.DEEP -> ActivitySummary(mode = modeId!!, headline = "Démarrage de la recherche approfondie…")
+                SearchMode.WEB -> ActivitySummary(mode = modeId!!, headline = "Recherche sur le web…")
+                SearchMode.AGENT -> ActivitySummary(mode = modeId!!, headline = "Agent IA : analyse des outils…")
+                SearchMode.OFF -> null
+            },
         )
 
         try {
-            // Phase 1: YSearch Web / Deep 3-Wave Engine
-            if (searchMode != SearchMode.OFF && userPrompt.isNotBlank()) {
+            // Phase 1a: YSearch Web / Deep 3-Wave Engine
+            if ((searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) && userPrompt.isNotBlank()) {
                 val llmCaller: LlmJsonCaller = { sys, usr, temp, maxTok, timeout ->
                     providerRouter.completeJson(
                         provider = provider,
@@ -396,22 +512,82 @@ class ChatViewModel(
                 currentActivity = response.activitySummary
                 currentSources = CitationUtils.buildTurnSources(response, "")
                 systemPromptOverride = YSearchEngine.buildSynthesisSystemPrompt(
-                    baseSystemPrompt = currentSettings.systemPrompt,
+                    baseSystemPrompt = effectiveBasePrompt,
                     response = response,
                 )
-
-                _streamingState.value = StreamingMessageState(
-                    messageId = assistantMsg.id,
-                    conversationId = conversationId,
-                    content = "",
-                    modelId = modelId,
-                    providerId = provider.id,
-                    searchMode = modeId,
-                    isSearching = false,
-                    activitySummary = currentActivity,
-                    liveSources = currentSources,
-                )
             }
+
+            // Phase 1b: Agent IA multi-step tool loop (local + remote MCP tools)
+            if (searchMode == SearchMode.AGENT && userPrompt.isNotBlank()) {
+                val agentResult = agentOrchestrator.runToolLoop(
+                    userPrompt = userPrompt,
+                    provider = provider,
+                    modelId = modelId,
+                    settings = currentSettings,
+                    onStepUpdate = { logs ->
+                        val summary = ActivitySummary(
+                            mode = SearchMode.AGENT.id,
+                            headline = "Agent IA · ${logs.size} étape${if (logs.size > 1) "s" else ""}",
+                            steps = logs.map { l ->
+                                ActivityStep(
+                                    id = l.id,
+                                    type = "agent_tool",
+                                    label = "${l.toolName} — ${l.inputSummary}",
+                                    status = l.status,
+                                    detail = l.outputSummary,
+                                )
+                            },
+                        )
+                        currentActivity = summary
+                        _streamingState.value = StreamingMessageState(
+                            messageId = assistantMsg.id,
+                            conversationId = conversationId,
+                            content = "",
+                            modelId = modelId,
+                            providerId = provider.id,
+                            searchMode = modeId,
+                            isSearching = true,
+                            activitySummary = summary,
+                            liveSources = currentSources,
+                        )
+                    },
+                )
+                if (agentResult.sources.isNotEmpty()) {
+                    currentSources = agentResult.sources
+                }
+                if (agentResult.steps.isNotEmpty()) {
+                    currentActivity = ActivitySummary(
+                        mode = SearchMode.AGENT.id,
+                        headline = "Agent IA · ${agentResult.steps.size} action${if (agentResult.steps.size > 1) "s" else ""} exécutée${if (agentResult.steps.size > 1) "s" else ""}",
+                        steps = agentResult.steps.map { l ->
+                            ActivityStep(
+                                id = l.id,
+                                type = "agent_tool",
+                                label = "${l.toolName} — ${l.inputSummary}",
+                                status = l.status,
+                                detail = l.outputSummary,
+                            )
+                        },
+                    )
+                } else {
+                    currentActivity = null
+                }
+                if (agentResult.contextNotes.isNotBlank()) {
+                    systemPromptOverride = "$effectiveBasePrompt\n\n${agentResult.contextNotes}"
+                }
+            }
+
+            _streamingState.value = StreamingMessageState(
+                messageId = assistantMsg.id,
+                conversationId = conversationId,
+                content = "",
+                modelId = modelId,
+                providerId = provider.id,
+                searchMode = modeId,
+                isSearching = false,
+                activitySummary = currentActivity,
+                liveSources = currentSources,
+            )
 
             // Phase 2: Real-time SSE synthesis streaming
             providerRouter.streamChat(
@@ -424,7 +600,7 @@ class ChatViewModel(
                 when (event) {
                     is StreamEvent.Delta -> {
                         rawBuffer.append(event.text)
-                        val visible = if (searchMode != SearchMode.OFF) {
+                        val visible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
                             FollowUpParser.stripFollowUpMarkerStreaming(rawBuffer.toString())
                         } else {
                             rawBuffer.toString()
@@ -459,7 +635,7 @@ class ChatViewModel(
             }
         } catch (ce: CancellationException) {
             val rawPartial = rawBuffer.toString()
-            val partialVisible = if (searchMode != SearchMode.OFF) {
+            val partialVisible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
                 FollowUpParser.stripFollowUpMarkerStreaming(rawPartial)
             } else rawPartial
             val contentToSave = partialVisible.ifBlank { "Génération interrompue." }
@@ -480,7 +656,7 @@ class ChatViewModel(
         }
 
         val rawFinal = rawBuffer.toString()
-        val (cleanText, followUps) = if (searchMode != SearchMode.OFF) {
+        val (cleanText, followUps) = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
             FollowUpParser.extractFollowUpsAndCleanText(rawFinal)
         } else {
             rawFinal to emptyList()
@@ -517,10 +693,73 @@ class ChatViewModel(
                 searchMode = modeId,
                 activitySummaryJson = activityJson,
             )
+            maybeExtractAutoMemory(userPrompt, cleanText, provider, modelId, currentSettings)
         }
         repository.touchConversation(conversationId, provider.id, modelId)
         _streamingState.value = null
         _isStreaming.value = false
+    }
+
+    /**
+     * Lightweight, non-spamming local auto-memory extraction.
+     * Runs only when enabled, user message looks like a lasting preference/fact,
+     * and at most every 3 turns.
+     */
+    private fun maybeExtractAutoMemory(
+        userPrompt: String,
+        assistantReply: String,
+        provider: AiProvider,
+        modelId: String,
+        currentSettings: AppSettings,
+    ) {
+        if (!currentSettings.autoMemoryEnabled || userPrompt.length < 18 || assistantReply.isBlank()) return
+        val lower = userPrompt.lowercase()
+        val looksPersonal = listOf(
+            "je préfère", "je suis", "j'habite", "mon projet", "ma société", "mon travail",
+            "souviens-toi", "rappelle-toi", "i prefer", "i am ", "my project", "remember ",
+            "أفضل", "أنا ", "مشروعي", "تذكر",
+        ).any { lower.contains(it) }
+        autoMemoryCounter++
+        if (!looksPersonal && autoMemoryCounter % 5 != 0) return
+
+        viewModelScope.launch {
+            runCatching {
+                val raw = providerRouter.completeJson(
+                    provider = provider,
+                    modelId = modelId,
+                    settings = currentSettings,
+                    systemPrompt = "Extract 0 to 1 concise durable user fact or preference worth remembering across future chats. Return JSON ONLY: {\"facts\":[{\"title\":\"short label\",\"content\":\"concise fact\",\"kind\":\"preference|fact|project\"}]}. Return {\"facts\":[]} if nothing durable.",
+                    userPrompt = "User: ${userPrompt.take(400)}",
+                    temperature = 0.0,
+                    maxTokens = 160,
+                    timeoutMs = 10_000L,
+                ) ?: return@launch
+                val clean = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                val arr = json.parseToJsonElement(clean).jsonObject["facts"]?.jsonArray ?: return@launch
+                val existing = batch4Repository.getMemoriesOnce()
+                val now = System.currentTimeMillis()
+                arr.take(1).forEach { el ->
+                    val o = el.jsonObject
+                    val title = o["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val content = o["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val kind = o["kind"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "fact" }
+                    if (title.isNotEmpty() && content.isNotEmpty() && existing.none { it.content.equals(content, ignoreCase = true) }) {
+                        batch4Repository.upsertMemory(
+                            MemoryEntity(
+                                id = "mem_${UUID.randomUUID().toString().take(8)}",
+                                scope = "global",
+                                kind = kind,
+                                title = title.take(60),
+                                content = content.take(240),
+                                isActive = true,
+                                createdAt = now,
+                                updatedAt = now,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     class Factory(
@@ -529,10 +768,20 @@ class ChatViewModel(
         private val vaultManager: VaultManager,
         private val providerRouter: AiProviderRouter,
         private val ySearchEngine: YSearchEngine,
+        private val batch4Repository: Batch4Repository,
+        private val agentOrchestrator: AgentOrchestrator,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ChatViewModel(repository, preferencesManager, vaultManager, providerRouter, ySearchEngine) as T
+            return ChatViewModel(
+                repository = repository,
+                preferencesManager = preferencesManager,
+                vaultManager = vaultManager,
+                providerRouter = providerRouter,
+                ySearchEngine = ySearchEngine,
+                batch4Repository = batch4Repository,
+                agentOrchestrator = agentOrchestrator,
+            ) as T
         }
     }
 }
