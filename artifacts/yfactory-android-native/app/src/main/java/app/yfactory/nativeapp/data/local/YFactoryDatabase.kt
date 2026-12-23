@@ -15,13 +15,21 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StoryEntity::class,
         NoteEntity::class,
         MiniAppEntity::class,
+        ProjectEntity::class,
+        McpServerEntity::class,
+        SkillEntity::class,
+        MemoryEntity::class,
+        MemoryCheckpointEntity::class,
+        YMotionEntity::class,
+        YNoteTaskEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class YFactoryDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun studioDao(): StudioDao
+    abstract fun batch4Dao(): Batch4Dao
 
     companion object {
         @Volatile
@@ -106,6 +114,130 @@ abstract class YFactoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN projectId TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentsJson TEXT")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `projects` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `instructions` TEXT NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `mcp_servers` (
+                        `id` TEXT NOT NULL,
+                        `presetId` TEXT,
+                        `category` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `transportMode` TEXT NOT NULL,
+                        `customHeadersJson` TEXT NOT NULL,
+                        `roleDescription` TEXT NOT NULL,
+                        `requiresApproval` INTEGER NOT NULL,
+                        `toolsJson` TEXT NOT NULL,
+                        `enabledToolsJson` TEXT NOT NULL,
+                        `isConnected` INTEGER NOT NULL,
+                        `lastStatus` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `skills` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `nameAr` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `descriptionAr` TEXT NOT NULL,
+                        `scope` TEXT NOT NULL,
+                        `instructions` TEXT NOT NULL,
+                        `promptPrefix` TEXT NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `memories` (
+                        `id` TEXT NOT NULL,
+                        `scope` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `tagsCsv` TEXT NOT NULL,
+                        `importance` INTEGER NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `memory_checkpoints` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `snapshotJson` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ymotions` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `topic` TEXT NOT NULL,
+                        `track` TEXT NOT NULL,
+                        `aspectRatio` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `stage` TEXT NOT NULL,
+                        `scenesJson` TEXT NOT NULL,
+                        `htmlExplainer` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ynote_tasks` (
+                        `id` TEXT NOT NULL,
+                        `noteId` TEXT,
+                        `text` TEXT NOT NULL,
+                        `isDone` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): YFactoryDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -113,7 +245,7 @@ abstract class YFactoryDatabase : RoomDatabase() {
                     YFactoryDatabase::class.java,
                     "yfactory_native.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

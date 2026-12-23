@@ -21,6 +21,8 @@ class MainActivity : ComponentActivity() {
             vaultManager = app.vaultManager,
             providerRouter = app.providerRouter,
             ySearchEngine = app.ySearchEngine,
+            batch4Repository = app.batch4Repository,
+            agentOrchestrator = app.agentOrchestrator,
         )
     }
 

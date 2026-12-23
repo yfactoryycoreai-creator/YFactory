@@ -395,7 +395,9 @@ fun StoriesWorkspaceScreen(
                 busyMessage = "Écriture de l'histoire en $count chapitres…"
                 feedbackMessage = null
                 scope.launch {
-                    val res = storyGenerator.generateStory(topic, genre, language, count, settings)
+                    val appCtx = context.applicationContext as? app.yfactory.nativeapp.YFactoryApp
+                    val enrichedTopic = appCtx?.batch4Repository?.applySkillsToStoryPrompt(topic) ?: topic
+                    val res = storyGenerator.generateStory(enrichedTopic, genre, language, count, settings)
                     res.onSuccess { generated ->
                         var coverPath: String? = null
                         val updatedChapters = generated.chapters.toMutableList()
@@ -405,10 +407,11 @@ fun StoriesWorkspaceScreen(
 
                         if (imgOpt != null) {
                             busyMessage = "Illustration de la couverture…"
+                            val enrichedCover = appCtx?.batch4Repository?.applySkillsToStoryPrompt(generated.coverPrompt) ?: generated.coverPrompt
                             imageClient.generateImage(
                                 provider = imgOpt.provider,
                                 modelId = imgOpt.modelId,
-                                prompt = generated.coverPrompt,
+                                prompt = enrichedCover,
                                 aspectRatio = ImageAspectRatio.TALL,
                                 style = ImageStylePreset.ILLUSTRATION,
                                 settings = settings,
@@ -418,10 +421,11 @@ fun StoriesWorkspaceScreen(
                             updatedChapters.forEachIndexed { idx, ch ->
                                 busyMessage = "Illustration chapitre ${idx + 1}/${updatedChapters.size}…"
                                 val artPrompt = ch.imagePrompt.ifBlank { "${generated.title}: ${ch.title}" }
+                                val enrichedArt = appCtx?.batch4Repository?.applySkillsToStoryPrompt(artPrompt) ?: artPrompt
                                 imageClient.generateImage(
                                     provider = imgOpt.provider,
                                     modelId = imgOpt.modelId,
-                                    prompt = artPrompt,
+                                    prompt = enrichedArt,
                                     aspectRatio = ImageAspectRatio.LANDSCAPE,
                                     style = ImageStylePreset.ILLUSTRATION,
                                     settings = settings,

@@ -24,6 +24,7 @@ class ChatRepository(private val dao: ChatDao) {
         firstPrompt: String,
         providerId: String,
         modelId: String,
+        projectId: String? = null,
     ): ConversationEntity {
         val now = System.currentTimeMillis()
         val conversation = ConversationEntity(
@@ -34,9 +35,18 @@ class ChatRepository(private val dao: ChatDao) {
             modelId = modelId,
             createdAt = now,
             updatedAt = now,
+            projectId = projectId,
         )
         dao.upsertConversation(conversation)
         return conversation
+    }
+
+    suspend fun assignConversationToProject(conversationId: String, projectId: String?) {
+        dao.assignConversationToProject(conversationId, projectId)
+    }
+
+    suspend fun clearProjectFromConversations(projectId: String) {
+        dao.clearProjectFromConversations(projectId)
     }
 
     suspend fun addMessage(
@@ -48,6 +58,7 @@ class ChatRepository(private val dao: ChatDao) {
         isError: Boolean = false,
         timestamp: Long = System.currentTimeMillis(),
         searchMode: String? = null,
+        attachmentsJson: String? = null,
     ): MessageEntity {
         val message = MessageEntity(
             id = UUID.randomUUID().toString(),
@@ -59,6 +70,7 @@ class ChatRepository(private val dao: ChatDao) {
             isError = isError,
             createdAt = timestamp,
             searchMode = searchMode,
+            attachmentsJson = attachmentsJson,
         )
         dao.upsertMessage(message)
         return message

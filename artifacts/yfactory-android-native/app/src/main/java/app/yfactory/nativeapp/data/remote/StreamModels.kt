@@ -1,8 +1,23 @@
 package app.yfactory.nativeapp.data.remote
 
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ChatAttachment(
+    val id: String,
+    val kind: String, // "image" | "file" | "video"
+    val name: String,
+    val mimeType: String,
+    val base64Data: String? = null,
+    val textContent: String? = null,
+    val localPath: String? = null,
+    val sizeBytes: Long = 0L,
+)
+
 data class ChatTurn(
     val role: String, // "user" | "assistant" | "system"
     val content: String,
+    val attachments: List<ChatAttachment> = emptyList(),
 )
 
 sealed interface StreamEvent {

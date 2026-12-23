@@ -23,6 +23,12 @@ interface ChatDao {
     @Query("UPDATE conversations SET isPinned = :pinned WHERE id = :id")
     suspend fun setConversationPinned(id: String, pinned: Boolean)
 
+    @Query("UPDATE conversations SET projectId = :projectId, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun assignConversationToProject(id: String, projectId: String?, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE conversations SET projectId = NULL WHERE projectId = :projectId")
+    suspend fun clearProjectFromConversations(projectId: String)
+
     @Query("UPDATE conversations SET updatedAt = :updatedAt, providerId = :providerId, modelId = :modelId WHERE id = :id")
     suspend fun touchConversation(id: String, providerId: String, modelId: String, updatedAt: Long = System.currentTimeMillis())
 

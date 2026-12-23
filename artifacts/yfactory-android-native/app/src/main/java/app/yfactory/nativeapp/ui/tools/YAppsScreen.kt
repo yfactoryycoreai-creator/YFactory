@@ -123,19 +123,19 @@ private val STARTER_TEMPLATES = listOf(
         "Crée une mini-application de suivi des habitudes et des tâches avec séries (streaks), liste de tâches rapide, barre de progression et sauvegarde localStorage.",
     ),
     YAppStarter(
-        "Cartes mémoire (Flashcards)",
+        "Flashcards",
         YAppMode.APP,
-        "Crée une mini-application de cartes mémoire (Flashcards) avec ajout de questions/réponses, retournement animé au toucher et auto-évaluation.",
+        "Crée une mini-application de cartes mémoire (Flashcards) avec paquets, ajout de questions/réponses, retournement animé au toucher, auto-évaluation (À revoir / Bien / Facile) et sauvegarde localStorage.",
     ),
     YAppStarter(
-        "Bannière Pub Produit",
+        "Générateur de factures",
+        YAppMode.APP,
+        "Crée une mini-application de création rapide de factures freelance avec infos client, lignes (description, quantité, prix), calcul automatique HT/TVA/remise/TTC, historique localStorage et vue imprimable propre.",
+    ),
+    YAppStarter(
+        "Publicité HTML (Ads en HTML)",
         YAppMode.AD,
-        "Crée une publicité HTML interactive premium mobile-first (format story/vertical) pour le lancement d'un casque audio sans fil noir et or, avec compte à rebours, bénéfices clés et bouton CTA animé.",
-    ),
-    YAppStarter(
-        "Motion Logo & Intro SVG",
-        YAppMode.MOTION,
-        "Crée une animation HTML/SVG/CSS fluide en boucle (60fps) avec typographie moderne, halo doré minimaliste et transition cinématique de lancement de marque.",
+        "Crée une publicité HTML interactive premium mobile-first (format story/vertical) avec typographie élégante noir et or, compte à rebours, bénéfices clés et bouton CTA animé.",
     ),
 )
 

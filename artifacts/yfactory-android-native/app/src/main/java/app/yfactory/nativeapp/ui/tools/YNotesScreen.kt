@@ -1,9 +1,23 @@
 package app.yfactory.nativeapp.ui.tools
 
+import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.os.Build
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,14 +45,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,8 +72,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,13 +89,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.yfactory.nativeapp.data.local.AppSettings
+import app.yfactory.nativeapp.data.local.Batch4Repository
 import app.yfactory.nativeapp.data.local.NoteEntity
 import app.yfactory.nativeapp.data.local.StudioRepository
+import app.yfactory.nativeapp.data.local.YNoteTaskEntity
 import app.yfactory.nativeapp.data.remote.AiProviderRouter
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
@@ -84,8 +114,11 @@ import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.ui.chat.DocxExporter
 import app.yfactory.nativeapp.ui.chat.MarkdownParser
+import app.yfactory.nativeapp.ui.chat.ReportExporter
 import app.yfactory.nativeapp.ui.chat.StreamingMarkdownText
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -94,33 +127,52 @@ import java.util.Locale
 import java.util.UUID
 
 private val NOTE_COLORS = listOf(
-    "#E5B84B", // Gold
+    "#D4AF37", // Gold
     "#4CC38A", // Emerald
     "#5B9BF0", // Blue
     "#E87A90", // Rose
     "#9A9AA3", // Neutral
 )
 
+private enum class YNoteInputMode(val label: String) {
+    RECORD("Enregistrer"),
+    IMPORT("Importer"),
+    PASTE("Coller texte"),
+}
+
+private enum class YNoteLang(val code: String, val label: String) {
+    AUTO("auto", "Auto"),
+    AR("ar", "العربية"),
+    EN("en", "English"),
+    FR("fr", "Français"),
+}
+
 private enum class NoteAiAction(val label: String, val instruction: String) {
-    SUMMARIZE("Résumer", "Summarize this note clearly with concise bullet points in the same language as the note."),
-    FIX("Corriger", "Fix grammar, spelling, punctuation, and clarity without changing the meaning or language."),
-    EXPAND("Développer", "Expand this note with structured details, examples, and clear Markdown headings in the same language."),
-    TRANSLATE("Traduire", "If the note is in French or English, translate it into natural Arabic. If it is in Arabic, translate it into natural French."),
-    OUTLINE("Plan", "Transform this note into a clean actionable Markdown outline with checkboxes (- [ ]) in the same language."),
+    CLEAN("Transcrire / Nettoyer", "Clean and format this voice transcript or raw note cleanly with punctuation and headings in the requested language."),
+    SUMMARIZE("Résumer", "Summarize this note clearly with concise bullet points and key decisions."),
+    EXTRACT_TASKS("Extraire tâches", "Extract ONLY actionable to-do tasks as a plain list, one task per line, prefixed with '- '. No intro or outro."),
+    FIX("Corriger", "Fix grammar, spelling, punctuation, and clarity without changing the meaning."),
+    EXPAND("Développer", "Expand this note with structured details and clear Markdown headings."),
+    TRANSLATE("Traduire", "If Arabic, translate to natural French. Otherwise translate to natural Modern Standard Arabic."),
 }
 
 @Composable
 fun YNotesScreen(
     settings: AppSettings,
     studioRepository: StudioRepository,
+    batch4Repository: Batch4Repository,
     providerRouter: AiProviderRouter,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val notes by studioRepository.observeNotes().collectAsState(initial = emptyList())
+    val tasks by batch4Repository.observeYNoteTasks().collectAsState(initial = emptyList())
     var searchQuery by remember { mutableStateOf("") }
+    var showTasksTab by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<NoteEntity?>(null) }
+    var newTaskText by remember { mutableStateOf("") }
 
+    val openTasksCount = remember(tasks) { tasks.count { !it.isDone } }
     val filtered = remember(notes, searchQuery) {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) notes
@@ -135,6 +187,7 @@ fun YNotesScreen(
         NoteEditorScreen(
             initialNote = editingNote!!,
             settings = settings,
+            batch4Repository = batch4Repository,
             providerRouter = providerRouter,
             onSave = { updated ->
                 editingNote = updated
@@ -173,7 +226,7 @@ fun YNotesScreen(
                     color = TextPrimary,
                 )
                 Text(
-                    text = "${notes.size} note${if (notes.size > 1) "s" else ""} · Markdown & Actions IA",
+                    text = "${notes.size} note(s) · Audio, Transcript & Tâches",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextTertiary,
                 )
@@ -206,75 +259,232 @@ fun YNotesScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
-        // Search bar
+        // Notes | Tâches ouvertes tab bar with badge count
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-                .height(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(ObsidianCard)
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Search, null, tint = TextTertiary, modifier = Modifier.size(18.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                if (searchQuery.isEmpty()) {
-                    Text("Rechercher une note ou un tag…", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
-                }
-                BasicTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
-                    cursorBrush = SolidColor(GoldPrimary),
-                    modifier = Modifier.fillMaxWidth(),
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (!showTasksTab) GoldContainer else ObsidianCard)
+                    .border(1.dp, if (!showTasksTab) GoldPrimary else ObsidianBorder, RoundedCornerShape(10.dp))
+                    .clickable { showTasksTab = false }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Notes (${notes.size})",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (!showTasksTab) FontWeight.SemiBold else FontWeight.Medium),
+                    color = if (!showTasksTab) GoldPrimary else TextSecondary,
                 )
             }
-            if (searchQuery.isNotEmpty()) {
-                Icon(
-                    Icons.Rounded.Close,
-                    "Effacer",
-                    tint = TextTertiary,
-                    modifier = Modifier.size(16.dp).clickable { searchQuery = "" },
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (showTasksTab) GoldContainer else ObsidianCard)
+                    .border(1.dp, if (showTasksTab) GoldPrimary else ObsidianBorder, RoundedCornerShape(10.dp))
+                    .clickable { showTasksTab = true }
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Tâches ouvertes",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (showTasksTab) FontWeight.SemiBold else FontWeight.Medium),
+                    color = if (showTasksTab) GoldPrimary else TextSecondary,
                 )
+                if (openTasksCount > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(GoldPrimary)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    ) {
+                        Text("$openTasksCount", style = MaterialTheme.typography.labelSmall, color = OnGold, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
 
-        if (filtered.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Description, null, tint = GoldPrimary.copy(alpha = 0.7f), modifier = Modifier.size(32.dp))
-                    Text(
-                        text = if (searchQuery.isBlank()) "Aucune note pour le moment." else "Aucun résultat.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary,
-                    )
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        if (showTasksTab) {
+            // Quick-add task row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(filtered, key = { it.id }) { note ->
-                    NoteListCard(
-                        note = note,
-                        onOpen = { editingNote = note },
-                        onTogglePin = {
+                OutlinedTextField(
+                    value = newTaskText,
+                    onValueChange = { newTaskText = it },
+                    placeholder = { Text("Nouvelle tâche…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (newTaskText.isBlank()) ObsidianRaised else GoldPrimary)
+                        .clickable(enabled = newTaskText.isNotBlank()) {
+                            val text = newTaskText.trim()
+                            newTaskText = ""
+                            val now = System.currentTimeMillis()
                             scope.launch {
-                                studioRepository.upsertNote(
-                                    note.copy(isPinned = !note.isPinned, updatedAt = System.currentTimeMillis()),
+                                batch4Repository.upsertYNoteTask(
+                                    YNoteTaskEntity(
+                                        id = "task_${UUID.randomUUID().toString().take(8)}",
+                                        noteId = null,
+                                        text = text,
+                                        isDone = false,
+                                        createdAt = now,
+                                        updatedAt = now,
+                                    ),
                                 )
                             }
                         },
-                        onDelete = { scope.launch { studioRepository.deleteNote(note.id) } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Add, "Ajouter", tint = if (newTaskText.isBlank()) TextTertiary else OnGold)
+                }
+            }
+            if (tasks.any { it.isDone }) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        "Effacer les tâches terminées",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusRed,
+                        modifier = Modifier.clickable { scope.launch { batch4Repository.clearCompletedTasks() } }.padding(4.dp),
                     )
                 }
-                item(key = "notes_bottom") { Spacer(modifier = Modifier.height(20.dp)) }
+            }
+            if (tasks.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Checklist, null, tint = GoldPrimary.copy(alpha = 0.7f), modifier = Modifier.size(32.dp))
+                        Text("Aucune tâche extraite.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(tasks, key = { it.id }) { task ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianCard)
+                                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = task.isDone,
+                                onCheckedChange = { checked ->
+                                    scope.launch { batch4Repository.setYNoteTaskDone(task.id, checked) }
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = GoldPrimary, checkmarkColor = OnGold),
+                            )
+                            Text(
+                                text = task.text,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    textDecoration = if (task.isDone) TextDecoration.LineThrough else TextDecoration.None,
+                                ),
+                                color = if (task.isDone) TextTertiary else TextPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { scope.launch { batch4Repository.deleteYNoteTask(task.id) } }) {
+                                Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Search bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ObsidianCard)
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Search, null, tint = TextTertiary, modifier = Modifier.size(18.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text("Rechercher une note ou un tag…", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                        cursorBrush = SolidColor(GoldPrimary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        "Effacer",
+                        tint = TextTertiary,
+                        modifier = Modifier.size(16.dp).clickable { searchQuery = "" },
+                    )
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Description, null, tint = GoldPrimary.copy(alpha = 0.7f), modifier = Modifier.size(32.dp))
+                        Text(
+                            text = if (searchQuery.isBlank()) "Aucune note pour le moment." else "Aucun résultat.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filtered, key = { it.id }) { note ->
+                        NoteListCard(
+                            note = note,
+                            onOpen = { editingNote = note },
+                            onTogglePin = {
+                                scope.launch {
+                                    studioRepository.upsertNote(
+                                        note.copy(isPinned = !note.isPinned, updatedAt = System.currentTimeMillis()),
+                                    )
+                                }
+                            },
+                            onDelete = { scope.launch { studioRepository.deleteNote(note.id) } },
+                        )
+                    }
+                    item(key = "notes_bottom") { Spacer(modifier = Modifier.height(20.dp)) }
+                }
             }
         }
     }
@@ -312,13 +522,7 @@ private fun NoteListCard(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 5.dp)
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-            )
+            Box(modifier = Modifier.padding(top = 5.dp).size(9.dp).clip(CircleShape).background(accent))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = note.title.ifBlank { "Note sans titre" },
@@ -336,10 +540,7 @@ private fun NoteListCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(dateStr, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
                     tags.take(3).forEach { tag ->
                         Box(
@@ -355,12 +556,7 @@ private fun NoteListCard(
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(onClick = onTogglePin, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        Icons.Rounded.PushPin,
-                        "Épingler",
-                        tint = if (note.isPinned) GoldPrimary else TextTertiary,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(Icons.Rounded.PushPin, "Épingler", tint = if (note.isPinned) GoldPrimary else TextTertiary, modifier = Modifier.size(16.dp))
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = TextTertiary, modifier = Modifier.size(16.dp))
@@ -374,6 +570,7 @@ private fun NoteListCard(
 private fun NoteEditorScreen(
     initialNote: NoteEntity,
     settings: AppSettings,
+    batch4Repository: Batch4Repository,
     providerRouter: AiProviderRouter,
     onSave: (NoteEntity) -> Unit,
     onDelete: () -> Unit,
@@ -386,11 +583,39 @@ private fun NoteEditorScreen(
     var tagsCsv by remember(initialNote.id) { mutableStateOf(initialNote.tagsCsv) }
     var colorHex by remember(initialNote.id) { mutableStateOf(initialNote.colorHex) }
     var isPinned by remember(initialNote.id) { mutableStateOf(initialNote.isPinned) }
+    var inputMode by remember { mutableStateOf(YNoteInputMode.PASTE) }
+    var selectedLang by remember { mutableStateOf(YNoteLang.AUTO) }
     var showPreview by remember { mutableStateOf(false) }
     var aiBusy by remember { mutableStateOf(false) }
     var previousContent by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+
+    // Audio recording state
+    var isRecording by remember { mutableStateOf(false) }
+    var recordSeconds by remember { mutableIntStateOf(0) }
+    var recordedFilePath by remember { mutableStateOf<String?>(null) }
+    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                activeRecorder?.stop()
+                activeRecorder?.release()
+            }
+            activeRecorder = null
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            recordSeconds = 0
+            while (isRecording) {
+                delay(1000L)
+                recordSeconds++
+            }
+        }
+    }
 
     fun saveCurrent(t: String = title, c: String = content, tags: String = tagsCsv, col: String = colorHex, pin: Boolean = isPinned) {
         onSave(
@@ -405,13 +630,111 @@ private fun NoteEditorScreen(
         )
     }
 
+    fun startAudioRecording() {
+        val dir = File(context.filesDir, "ynotes_audio").apply { mkdirs() }
+        val file = File(dir, "rec_${System.currentTimeMillis()}.m4a")
+        runCatching {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(16000)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+            activeRecorder = recorder
+            recordedFilePath = file.absolutePath
+            isRecording = true
+            statusError = false
+            statusText = "Enregistrement audio local en cours…"
+        }.onFailure {
+            statusError = true
+            statusText = "Impossible de démarrer le micro : ${it.message?.take(60)}"
+        }
+    }
+
+    fun stopAudioRecording() {
+        runCatching {
+            activeRecorder?.stop()
+            activeRecorder?.release()
+        }
+        activeRecorder = null
+        isRecording = false
+        val name = recordedFilePath?.let { File(it).name } ?: "audio.m4a"
+        val stamp = String.format(Locale.getDefault(), "%02d:%02d", recordSeconds / 60, recordSeconds % 60)
+        val marker = "\n[Enregistrement audio: $name ($stamp)]"
+        content = (content + marker).trim()
+        saveCurrent(c = content)
+        statusError = false
+        statusText = "Audio sauvegardé ($stamp). Lancez la dictée ou collez la transcription."
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startAudioRecording() else {
+            statusError = true
+            statusText = "Permission microphone requise pour enregistrer."
+        }
+    }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                content = if (content.isBlank()) spoken else "$content\n$spoken"
+                saveCurrent(c = content)
+                statusError = false
+                statusText = "Transcription vocale ajoutée."
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val cr = context.contentResolver
+            val mime = cr.getType(uri).orEmpty()
+            val fileName = runCatching {
+                cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: "fichier"
+            if (mime.startsWith("audio/")) {
+                content = (content + "\n[Audio importé: $fileName]").trim()
+                if (title.isBlank()) title = fileName.substringBeforeLast('.')
+                saveCurrent()
+                statusError = false
+                statusText = "Fichier audio importé : $fileName"
+            } else {
+                val txt = runCatching {
+                    cr.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+                }.getOrDefault("").trim().take(24_000)
+                if (txt.isNotBlank()) {
+                    content = if (content.isBlank()) txt else "$content\n\n$txt"
+                    if (title.isBlank()) title = fileName.substringBeforeLast('.')
+                    saveCurrent()
+                    statusError = false
+                    statusText = "Texte importé depuis $fileName"
+                }
+            }
+        }
+    }
+
     val isRtl = remember(content, title) { MarkdownParser.isRtlText(content.ifBlank { title }) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBg),
-    ) {
+    Column(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
+        // Header bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -421,6 +744,7 @@ private fun NoteEditorScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = {
+                if (isRecording) stopAudioRecording()
                 if (title.isNotBlank() || content.isNotBlank()) saveCurrent()
                 onBack()
             }) {
@@ -439,32 +763,27 @@ private fun NoteEditorScreen(
                             .clip(RoundedCornerShape(100.dp))
                             .background(if (selected) GoldContainer else Color.Transparent)
                             .clickable { showPreview = isPrev }
-                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (selected) GoldPrimary else TextSecondary,
-                        )
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) GoldPrimary else TextSecondary)
                     }
                 }
             }
             Spacer(modifier = Modifier.weight(1f))
             IconButton(onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val text = listOf(title, content).filter { it.isNotBlank() }.joinToString("\n\n")
-                cm?.setPrimaryClip(ClipData.newPlainText("YNote", text))
-                statusError = false
-                statusText = "Note copiée."
+                ReportExporter.printAsPdf(context, title.ifBlank { "Note" }, content, emptyList())
             }) {
-                Icon(Icons.Rounded.ContentCopy, "Copier", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.PictureAsPdf, "PDF", tint = TextSecondary, modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = {
+                DocxExporter.shareDocxFile(context, title.ifBlank { "Note" }, content, emptyList())
+            }) {
+                Icon(Icons.Rounded.Description, "DOCX", tint = GoldPrimary, modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = {
                 exportMarkdownNote(context, title.ifBlank { "note" }, content)
             }) {
-                Icon(Icons.Rounded.Share, "Exporter .md", tint = GoldPrimary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Share, "Markdown", tint = TextSecondary, modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(18.dp))
@@ -472,32 +791,65 @@ private fun NoteEditorScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
-        // Color dots + AI Actions bar
+        // 3 Input Mode Tabs: Enregistrer | Importer | Coller texte
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ObsidianSurface)
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            YNoteInputMode.entries.forEach { mode ->
+                val sel = inputMode == mode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (sel) GoldContainer else ObsidianCard)
+                        .border(1.dp, if (sel) GoldPrimary else ObsidianBorder, RoundedCornerShape(9.dp))
+                        .clickable { inputMode = mode }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(mode.label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal), color = if (sel) GoldPrimary else TextSecondary)
+                }
+            }
+        }
+
+        // Language selector pills: Auto | العربية | English | Français
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ObsidianSurface)
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            NOTE_COLORS.forEach { hex ->
-                val c = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(GoldPrimary)
-                val selected = colorHex == hex
+            YNoteLang.entries.forEach { lang ->
+                val sel = selectedLang == lang
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(c)
-                        .border(if (selected) 2.dp else 0.dp, TextPrimary, CircleShape)
-                        .clickable {
-                            colorHex = hex
-                            saveCurrent(col = hex)
-                        },
-                )
+                        .clip(RoundedCornerShape(100.dp))
+                        .background(if (sel) GoldPrimary else ObsidianCard)
+                        .clickable { selectedLang = lang }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(lang.label, style = MaterialTheme.typography.labelSmall, color = if (sel) OnGold else TextSecondary, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                }
             }
-            Spacer(modifier = Modifier.width(4.dp))
+        }
+
+        // AI Actions bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ObsidianSurface)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
             if (previousContent != null) {
                 Row(
                     modifier = Modifier
@@ -507,7 +859,6 @@ private fun NoteEditorScreen(
                             content = previousContent!!
                             previousContent = null
                             saveCurrent(c = content)
-                            statusText = "Modification IA annulée."
                         }
                         .padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -525,30 +876,53 @@ private fun NoteEditorScreen(
                         .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
                         .clickable(enabled = !aiBusy && content.isNotBlank()) {
                             aiBusy = true
-                            statusText = "Action IA : ${action.label}…"
+                            statusText = "IA : ${action.label}…"
                             statusError = false
+                            val langHint = if (selectedLang == YNoteLang.AUTO) "in the same language as the input" else "in ${selectedLang.label}"
                             scope.launch {
                                 val target = providerRouter.resolveBestChatTarget(settings)
                                 if (target == null) {
                                     statusError = true
-                                    statusText = "Configurez une clé API dans Provider Center."
+                                    statusText = "Configurez une clé API dans Clés API."
                                 } else {
                                     val result = providerRouter.completeJson(
                                         provider = target.first,
                                         modelId = target.second,
                                         settings = settings,
-                                        systemPrompt = "${action.instruction} Output ONLY the resulting Markdown note text.",
+                                        systemPrompt = "${action.instruction} Output $langHint.",
                                         userPrompt = content,
-                                        temperature = 0.4,
+                                        temperature = 0.35,
                                         maxTokens = 1800,
                                         timeoutMs = 45_000L,
                                     )
                                     if (!result.isNullOrBlank()) {
-                                        previousContent = content
-                                        content = result.trim()
-                                        saveCurrent(c = content)
-                                        statusError = false
-                                        statusText = "${action.label} appliqué (${target.first.shortName})."
+                                        if (action == NoteAiAction.EXTRACT_TASKS) {
+                                            val lines = result.lines()
+                                                .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ").trim() }
+                                                .filter { it.length >= 3 }
+                                                .take(15)
+                                            val now = System.currentTimeMillis()
+                                            lines.forEach { t ->
+                                                batch4Repository.upsertYNoteTask(
+                                                    YNoteTaskEntity(
+                                                        id = "task_${UUID.randomUUID().toString().take(8)}",
+                                                        noteId = initialNote.id,
+                                                        text = t,
+                                                        isDone = false,
+                                                        createdAt = now,
+                                                        updatedAt = now,
+                                                    ),
+                                                )
+                                            }
+                                            statusError = false
+                                            statusText = "${lines.size} tâche(s) ajoutée(s) dans Tâches ouvertes !"
+                                        } else {
+                                            previousContent = content
+                                            content = result.trim()
+                                            saveCurrent(c = content)
+                                            statusError = false
+                                            statusText = "${action.label} appliqué."
+                                        }
                                     } else {
                                         statusError = true
                                         statusText = "Échec de l'action IA."
@@ -561,11 +935,8 @@ private fun NoteEditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (aiBusy) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = GoldPrimary)
-                    } else {
-                        Icon(Icons.Rounded.AutoAwesome, null, tint = GoldPrimary, modifier = Modifier.size(12.dp))
-                    }
+                    if (aiBusy) CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = GoldPrimary)
+                    else Icon(Icons.Rounded.AutoAwesome, null, tint = GoldPrimary, modifier = Modifier.size(12.dp))
                     Text(action.label, style = MaterialTheme.typography.labelSmall, color = TextPrimary)
                 }
             }
@@ -577,17 +948,187 @@ private fun NoteEditorScreen(
                 text = statusText.orEmpty(),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (statusError) StatusRed else StatusGreen,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
             )
         }
 
+        // Contextual input mode panel
+        when (inputMode) {
+            YNoteInputMode.RECORD -> {
+                val pulse = rememberInfiniteTransition(label = "wave").animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
+                    label = "waveVal",
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianCard)
+                        .border(1.dp, if (isRecording) StatusRed else ObsidianBorder, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // Waveform bar indicator
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        val heights = listOf(10, 18, 24, 14, 22, 16, 26, 12, 20, 10)
+                        heights.forEachIndexed { idx, baseH ->
+                            val mult = if (isRecording) (if (idx % 2 == 0) pulse.value else 1.25f - pulse.value) else 0.3f
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height((baseH * mult).dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (isRecording) StatusRed else GoldPrimary.copy(alpha = 0.5f)),
+                            )
+                        }
+                    }
+                    Text(
+                        text = String.format(Locale.getDefault(), "%02d:%02d", recordSeconds / 60, recordSeconds % 60),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(100.dp))
+                                .background(if (isRecording) StatusRed else GoldPrimary)
+                                .clickable {
+                                    if (isRecording) {
+                                        stopAudioRecording()
+                                    } else {
+                                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) startAudioRecording() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic, null, tint = if (isRecording) Color.White else OnGold, modifier = Modifier.size(16.dp))
+                            Text(if (isRecording) "Arrêter" else "Enregistrer", style = MaterialTheme.typography.labelLarge, color = if (isRecording) Color.White else OnGold)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(100.dp))
+                                .background(ObsidianRaised)
+                                .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
+                                .clickable {
+                                    val localeTag = when (selectedLang) {
+                                        YNoteLang.AR -> "ar-TN"
+                                        YNoteLang.EN -> "en-US"
+                                        YNoteLang.FR -> "fr-FR"
+                                        YNoteLang.AUTO -> Locale.getDefault().toLanguageTag()
+                                    }
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                                    }
+                                    runCatching { speechLauncher.launch(intent) }.onFailure {
+                                        statusError = true
+                                        statusText = "Dictée vocale indisponible."
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Mic, null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                            Text("Dicter texte", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        }
+                    }
+                }
+            }
+
+            YNoteInputMode.IMPORT -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianCard)
+                        .border(1.dp, GoldPrimary.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            importLauncher.launch(arrayOf("audio/*", "text/*", "application/json"))
+                        }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.UploadFile, null, tint = GoldPrimary, modifier = Modifier.size(24.dp))
+                    Column {
+                        Text("Importer audio / texte / Markdown", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("Sélectionnez un fichier .mp3, .m4a, .wav, .txt ou .md", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    }
+                }
+            }
+
+            YNoteInputMode.PASTE -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianCard)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                if (clip.isNotBlank()) {
+                                    content = if (content.isBlank()) clip else "$content\n\n$clip"
+                                    saveCurrent(c = content)
+                                    statusError = false
+                                    statusText = "Texte collé."
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
+                        Text("Coller transcription", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianCard)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("YNote", "$title\n\n$content".trim()))
+                                statusError = false
+                                statusText = "Note copiée."
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                        Text("Copier", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Main editor body
         CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedTextField(
@@ -609,26 +1150,38 @@ private fun NoteEditorScreen(
                         cursorColor = GoldPrimary,
                     ),
                 )
-
-                OutlinedTextField(
-                    value = tagsCsv,
-                    onValueChange = {
-                        tagsCsv = it
-                        saveCurrent(tags = it)
-                    },
-                    placeholder = { Text("Tags séparés par virgule (ex: idées, projet)") },
-                    singleLine = true,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    textStyle = MaterialTheme.typography.labelMedium.copy(color = GoldPrimary),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GoldPrimary,
-                        unfocusedBorderColor = ObsidianBorder,
-                        focusedContainerColor = ObsidianSurface,
-                        unfocusedContainerColor = ObsidianSurface,
-                        cursorColor = GoldPrimary,
-                    ),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NOTE_COLORS.forEach { hex ->
+                        val c = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(GoldPrimary)
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(c)
+                                .border(if (colorHex == hex) 2.dp else 0.dp, TextPrimary, CircleShape)
+                                .clickable {
+                                    colorHex = hex
+                                    saveCurrent(col = hex)
+                                },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = tagsCsv,
+                        onValueChange = {
+                            tagsCsv = it
+                            saveCurrent(tags = it)
+                        },
+                        placeholder = { Text("Tags (virgule)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        textStyle = MaterialTheme.typography.labelMedium.copy(color = GoldPrimary),
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                }
 
                 if (showPreview) {
                     Box(
@@ -639,9 +1192,7 @@ private fun NoteEditorScreen(
                             .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
                             .padding(14.dp),
                     ) {
-                        StreamingMarkdownText(
-                            markdown = content.ifBlank { "_Aucun contenu à prévisualiser._" },
-                        )
+                        StreamingMarkdownText(markdown = content.ifBlank { "_Aucun contenu._" })
                     }
                 } else {
                     OutlinedTextField(
@@ -650,10 +1201,8 @@ private fun NoteEditorScreen(
                             content = it
                             saveCurrent(c = it)
                         },
-                        placeholder = { Text("Écrivez en Markdown (titres #, listes, **gras**, RTL/LTR)…") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(380.dp),
+                        placeholder = { Text("Transcription, notes de réunion ou Markdown…") },
+                        modifier = Modifier.fillMaxWidth().height(320.dp),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
