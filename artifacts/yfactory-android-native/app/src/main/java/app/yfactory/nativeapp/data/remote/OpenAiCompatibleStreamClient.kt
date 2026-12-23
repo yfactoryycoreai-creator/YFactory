@@ -41,13 +41,15 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         history: List<ChatTurn>,
         systemPrompt: String,
         includeOpenRouterHeaders: Boolean = false,
+        chatPath: String = "/chat/completions",
     ): Flow<StreamEvent> = flow {
         val cleanBase = normalizeBaseUrl(baseUrl)
         if (cleanBase.isEmpty()) {
             emit(StreamEvent.Failed("URL de base manquante pour $providerName. Configurez-la dans Clés API."))
             return@flow
         }
-        val url = "$cleanBase/chat/completions"
+        val safePath = if (chatPath.startsWith("/")) chatPath else "/$chatPath"
+        val url = "$cleanBase$safePath"
 
         val bodyJson = buildJsonObject {
             put("model", modelId.trim())
@@ -142,6 +144,7 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         baseUrl: String,
         apiKey: String?,
         includeOpenRouterHeaders: Boolean = false,
+        modelsPath: String = "/models",
     ): ModelListResult = withContext(Dispatchers.IO) {
         val cleanBase = normalizeBaseUrl(baseUrl)
         if (cleanBase.isEmpty()) {
@@ -150,7 +153,8 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                 error = "URL de base manquante pour $providerName.",
             )
         }
-        val reqBuilder = Request.Builder().url("$cleanBase/models").get()
+        val safeModelsPath = if (modelsPath.startsWith("/")) modelsPath else "/$modelsPath"
+        val reqBuilder = Request.Builder().url("$cleanBase$safeModelsPath").get()
         if (!apiKey.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
         }
@@ -191,8 +195,9 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         baseUrl: String,
         apiKey: String?,
         includeOpenRouterHeaders: Boolean = false,
+        modelsPath: String = "/models",
     ): ConnectionTestResult {
-        val result = fetchModels(providerName, baseUrl, apiKey, includeOpenRouterHeaders)
+        val result = fetchModels(providerName, baseUrl, apiKey, includeOpenRouterHeaders, modelsPath)
         return if (result.success) {
             ConnectionTestResult(
                 success = true,
@@ -217,10 +222,12 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         maxTokens: Int = 700,
         timeoutMs: Long = 12_000L,
         includeOpenRouterHeaders: Boolean = false,
+        chatPath: String = "/chat/completions",
     ): String? = withContext(Dispatchers.IO) {
         val cleanBase = normalizeBaseUrl(baseUrl)
         if (cleanBase.isEmpty()) return@withContext null
-        val url = "$cleanBase/chat/completions"
+        val safePath = if (chatPath.startsWith("/")) chatPath else "/$chatPath"
+        val url = "$cleanBase$safePath"
 
         val bodyJson = buildJsonObject {
             put("model", modelId.trim())

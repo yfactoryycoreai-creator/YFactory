@@ -77,6 +77,10 @@ import app.yfactory.nativeapp.theme.GoldPrimary
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.ObsidianBorder
 import app.yfactory.nativeapp.theme.ObsidianCard
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.graphics.SolidColor
 import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.ObsidianSurface
 import app.yfactory.nativeapp.theme.OnGold
@@ -89,8 +93,9 @@ import kotlinx.coroutines.launch
 
 private enum class ProviderFilter(val label: String) {
     ALL("Tous"),
-    ACTIVE("Actifs"),
+    ACTIVE("Configurés"),
     FREE("Gratuit"),
+    IMAGE("Image"),
 }
 
 @Composable
@@ -107,15 +112,26 @@ fun ApiKeysScreen(
     onBack: () -> Unit,
 ) {
     var activeFilter by remember { mutableStateOf(ProviderFilter.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
     var expandedProviderId by remember {
         mutableStateOf<String?>(settings.activeProvider.id)
     }
 
-    val filteredProviders = remember(activeFilter, configuredProviders) {
-        when (activeFilter) {
+    val filteredProviders = remember(activeFilter, configuredProviders, searchQuery) {
+        val base = when (activeFilter) {
             ProviderFilter.ALL -> AiProvider.entries
             ProviderFilter.ACTIVE -> AiProvider.entries.filter { it.id in configuredProviders }
             ProviderFilter.FREE -> AiProvider.entries.filter { it.hasFreeTier }
+            ProviderFilter.IMAGE -> AiProvider.entries.filter { it.supportsImage }
+        }
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) base
+        else base.filter { p ->
+            p.displayName.lowercase().contains(q) ||
+                p.shortName.lowercase().contains(q) ||
+                p.id.lowercase().contains(q) ||
+                p.docsHint.lowercase().contains(q) ||
+                p.defaultModels.any { it.lowercase().contains(q) }
         }
     }
 
@@ -140,11 +156,18 @@ fun ApiKeysScreen(
                     tint = TextPrimary,
                 )
             }
-            Text(
-                text = "Provider Center",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Provider Center",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                )
+                Text(
+                    text = "${AiProvider.entries.size} fournisseurs · BYOK local",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextTertiary,
+                )
+            }
             if (configuredProviders.isNotEmpty()) {
                 Box(
                     modifier = Modifier
@@ -201,10 +224,59 @@ fun ApiKeysScreen(
                 }
             }
 
+            item(key = "search_bar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ObsidianCard)
+                        .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = TextTertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Rechercher un fournisseur...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextTertiary,
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                            cursorBrush = SolidColor(GoldPrimary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Effacer",
+                            tint = TextTertiary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { searchQuery = "" },
+                        )
+                    }
+                }
+            }
+
             item(key = "filter_chips") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -214,6 +286,7 @@ fun ApiKeysScreen(
                             ProviderFilter.ALL -> AiProvider.entries.size
                             ProviderFilter.ACTIVE -> AiProvider.entries.count { it.id in configuredProviders }
                             ProviderFilter.FREE -> AiProvider.entries.count { it.hasFreeTier }
+                            ProviderFilter.IMAGE -> AiProvider.entries.count { it.supportsImage }
                         }
                         Row(
                             modifier = Modifier
@@ -253,7 +326,11 @@ fun ApiKeysScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Aucun fournisseur actif pour le moment. Touchez « Tous » pour ajouter une clé API.",
+                            text = if (searchQuery.isNotBlank()) {
+                                "Aucun fournisseur pour « $searchQuery »."
+                            } else {
+                                "Aucun fournisseur configuré pour le moment. Touchez « Tous » pour ajouter une clé API."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -385,6 +462,20 @@ private fun ProviderKeyCard(
                                 text = "Gratuit",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = GoldPrimary,
+                            )
+                        }
+                    }
+                    if (provider.supportsImage) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(100.dp))
+                                .background(ObsidianRaised)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = if (provider.supportsChat) "IMG" else "IMAGE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
                             )
                         }
                     }

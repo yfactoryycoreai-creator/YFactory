@@ -99,6 +99,11 @@ import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
 import app.yfactory.nativeapp.ui.keys.ApiKeysScreen
 import app.yfactory.nativeapp.ui.settings.AboutScreen
 import app.yfactory.nativeapp.ui.settings.SettingsScreen
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Description
+import app.yfactory.nativeapp.YFactoryApp
+import app.yfactory.nativeapp.ui.tools.YAppsScreen
+import app.yfactory.nativeapp.ui.tools.YNotesScreen
 import app.yfactory.nativeapp.ui.workspaces.ImageWorkspaceScreen
 import app.yfactory.nativeapp.ui.workspaces.StoriesWorkspaceScreen
 import kotlinx.coroutines.launch
@@ -108,12 +113,15 @@ private enum class SubScreen {
     API_KEYS,
     SETTINGS,
     ABOUT,
+    YNOTES,
+    YAPPS,
 }
 
 @Composable
 fun MainShell(viewModel: ChatViewModel) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val yFactoryApp = remember(context) { context.applicationContext as YFactoryApp }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     val settings by viewModel.settings.collectAsState()
@@ -201,6 +209,42 @@ fun MainShell(viewModel: ChatViewModel) {
             return
         }
 
+        SubScreen.YNOTES -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianSurface)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                YNotesScreen(
+                    settings = settings,
+                    studioRepository = yFactoryApp.studioRepository,
+                    providerRouter = yFactoryApp.providerRouter,
+                    onBack = { activeSubScreen = SubScreen.NONE },
+                )
+            }
+            return
+        }
+
+        SubScreen.YAPPS -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianSurface)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                YAppsScreen(
+                    settings = settings,
+                    studioRepository = yFactoryApp.studioRepository,
+                    providerRouter = yFactoryApp.providerRouter,
+                    onBack = { activeSubScreen = SubScreen.NONE },
+                )
+            }
+            return
+        }
+
         SubScreen.NONE -> Unit
     }
 
@@ -224,6 +268,14 @@ fun MainShell(viewModel: ChatViewModel) {
                 onTogglePin = { viewModel.togglePin(it) },
                 onRequestRename = { renameTarget = it },
                 onDeleteConversation = { viewModel.deleteConversation(it.id) },
+                onOpenYNotes = {
+                    scope.launch { drawerState.close() }
+                    activeSubScreen = SubScreen.YNOTES
+                },
+                onOpenYApps = {
+                    scope.launch { drawerState.close() }
+                    activeSubScreen = SubScreen.YAPPS
+                },
                 onOpenApiKeys = {
                     scope.launch { drawerState.close() }
                     activeSubScreen = SubScreen.API_KEYS
@@ -393,6 +445,13 @@ fun MainShell(viewModel: ChatViewModel) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeTab) {
                     WorkspaceTab.IMAGE -> ImageWorkspaceScreen(
+                        settings = settings,
+                        configuredProviders = configuredProviders,
+                        studioRepository = yFactoryApp.studioRepository,
+                        imageClient = yFactoryApp.imageClient,
+                        providerRouter = yFactoryApp.providerRouter,
+                        preferencesManager = yFactoryApp.preferencesManager,
+                        onOpenApiKeys = { activeSubScreen = SubScreen.API_KEYS },
                         onSwitchToAgent = { activeTab = WorkspaceTab.AGENT },
                     )
 
@@ -414,6 +473,13 @@ fun MainShell(viewModel: ChatViewModel) {
                     )
 
                     WorkspaceTab.STORIES -> StoriesWorkspaceScreen(
+                        settings = settings,
+                        configuredProviders = configuredProviders,
+                        studioRepository = yFactoryApp.studioRepository,
+                        providerRouter = yFactoryApp.providerRouter,
+                        imageClient = yFactoryApp.imageClient,
+                        preferencesManager = yFactoryApp.preferencesManager,
+                        onOpenApiKeys = { activeSubScreen = SubScreen.API_KEYS },
                         onSwitchToAgent = { activeTab = WorkspaceTab.AGENT },
                     )
                 }
@@ -527,6 +593,8 @@ private fun ConversationsDrawerContent(
     onTogglePin: (ConversationEntity) -> Unit,
     onRequestRename: (ConversationEntity) -> Unit,
     onDeleteConversation: (ConversationEntity) -> Unit,
+    onOpenYNotes: () -> Unit,
+    onOpenYApps: () -> Unit,
     onOpenApiKeys: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -653,6 +721,65 @@ private fun ConversationsDrawerContent(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
+            // Outils section: YNotes & YApps
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                DrawerSectionHeader("Outils")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianCard)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                            .clickable { onOpenYNotes() }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.Description, null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "YNotes",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianCard)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                            .clickable { onOpenYApps() }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.Apps, null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "YApps",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary,
+                        )
+                    }
+                }
+            }
+
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
             // Conversations list

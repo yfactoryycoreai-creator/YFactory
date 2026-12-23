@@ -3,10 +3,18 @@ package app.yfactory.nativeapp.data.remote
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.model.AiProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.concurrent.TimeUnit
+
+data class CloudflareCredential(
+    val accountId: String,
+    val apiToken: String,
+)
 
 class AiProviderRouter(
     private val vaultManager: VaultManager,
@@ -22,6 +30,33 @@ class AiProviderRouter(
     private val openAiClient = OpenAiCompatibleStreamClient(httpClient)
     private val anthropicClient = AnthropicStreamClient(httpClient)
 
+    fun parseCloudflareCredential(raw: String?): CloudflareCredential? {
+        val clean = raw?.trim().orEmpty()
+        val idx = clean.indexOf(':')
+        if (idx <= 0 || idx >= clean.lastIndex) return null
+        val accountId = clean.substring(0, idx).trim()
+        val apiToken = clean.substring(idx + 1).trim()
+        if (accountId.isEmpty() || apiToken.isEmpty()) return null
+        return CloudflareCredential(accountId = accountId, apiToken = apiToken)
+    }
+
+    private fun resolveEffectiveEndpoint(
+        provider: AiProvider,
+        rawBaseUrl: String,
+        rawApiKey: String?,
+    ): Triple<String, String?, String> {
+        val cleanedBase = rawBaseUrl.trim().trimEnd('/').ifEmpty { provider.defaultBaseUrl }
+        if (provider == AiProvider.CLOUDFLARE) {
+            val cf = parseCloudflareCredential(rawApiKey)
+            if (cf != null) {
+                val root = cleanedBase.removeSuffix("/ai/v1").trimEnd('/')
+                val cfBase = if (root.contains("/accounts/")) root else "$root/accounts/${cf.accountId}"
+                return Triple(cfBase, cf.apiToken, "/ai/v1/chat/completions")
+            }
+        }
+        return Triple(cleanedBase, rawApiKey, provider.chatPath)
+    }
+
     fun streamChat(
         provider: AiProvider,
         modelId: String,
@@ -29,12 +64,27 @@ class AiProviderRouter(
         settings: AppSettings,
         systemPromptOverride: String? = null,
     ): Flow<StreamEvent> {
+        if (!provider.supportsChat) {
+            return flowOf(
+                StreamEvent.Failed(
+                    "${provider.displayName} est dédié à la génération d'images. " +
+                        "Utilisez-le dans l'onglet Image ou choisissez un modèle texte.",
+                ),
+            )
+        }
         val apiKey = vaultManager.getApiKey(provider.id)
         if (apiKey.isNullOrBlank() && provider != AiProvider.CUSTOM) {
             return flowOf(
                 StreamEvent.Failed(
                     "Aucune clé API configurée pour ${provider.displayName}. " +
                         "Ouvrez le menu ☰ → Provider Center pour l'ajouter localement.",
+                ),
+            )
+        }
+        if (provider == AiProvider.CLOUDFLARE && parseCloudflareCredential(apiKey) == null) {
+            return flowOf(
+                StreamEvent.Failed(
+                    "Format Cloudflare invalide. Enregistrez votre clé au format accountId:apiToken.",
                 ),
             )
         }
@@ -47,12 +97,12 @@ class AiProviderRouter(
                 ),
             )
         }
-        val baseUrl = settings.effectiveBaseUrl(provider)
+        val rawBaseUrl = settings.effectiveBaseUrl(provider)
         val systemPrompt = systemPromptOverride ?: settings.systemPrompt
 
         return when (provider) {
-            AiProvider.GEMINI -> geminiClient.streamChat(
-                baseUrl = baseUrl,
+            AiProvider.GEMINI, AiProvider.GOOGLE -> geminiClient.streamChat(
+                baseUrl = rawBaseUrl,
                 apiKey = apiKey.orEmpty(),
                 modelId = cleanModel,
                 history = history,
@@ -60,39 +110,32 @@ class AiProviderRouter(
             )
 
             AiProvider.ANTHROPIC -> anthropicClient.streamChat(
-                baseUrl = baseUrl,
+                baseUrl = rawBaseUrl,
                 apiKey = apiKey.orEmpty(),
                 modelId = cleanModel,
                 history = history,
                 systemPrompt = systemPrompt,
             )
 
-            AiProvider.OPENAI,
-            AiProvider.DEEPSEEK,
-            AiProvider.OPENROUTER,
-            AiProvider.GROQ,
-            AiProvider.MISTRAL,
-            AiProvider.XAI,
-            AiProvider.TOGETHER,
-            AiProvider.FIREWORKS,
-            AiProvider.COHERE,
-            AiProvider.ALIBABA,
-            AiProvider.CUSTOM,
-            -> openAiClient.streamChat(
-                providerName = provider.displayName,
-                baseUrl = baseUrl,
-                apiKey = apiKey,
-                modelId = cleanModel,
-                history = history,
-                systemPrompt = systemPrompt,
-                includeOpenRouterHeaders = provider == AiProvider.OPENROUTER,
-            )
+            else -> {
+                val (baseUrl, effectiveKey, chatPath) = resolveEffectiveEndpoint(provider, rawBaseUrl, apiKey)
+                openAiClient.streamChat(
+                    providerName = provider.displayName,
+                    baseUrl = baseUrl,
+                    apiKey = effectiveKey,
+                    modelId = cleanModel,
+                    history = history,
+                    systemPrompt = systemPrompt,
+                    includeOpenRouterHeaders = provider == AiProvider.OPENROUTER,
+                    chatPath = chatPath,
+                )
+            }
         }
     }
 
     /**
-     * Compact non-streaming completion powered by the user's OWN active AI model.
-     * Used by YSearch Wave-0 LLM Research Planner and Wave-3 Sub-Dimension Gap Auditor.
+     * Non-streaming completion powered by the user's OWN active AI model.
+     * Used by YSearch, Image prompt enhancement, Story generator, YNotes AI actions, and YApps.
      */
     suspend fun completeJson(
         provider: AiProvider,
@@ -104,15 +147,16 @@ class AiProviderRouter(
         maxTokens: Int = 700,
         timeoutMs: Long = 12_000L,
     ): String? {
+        if (!provider.supportsChat) return null
         val apiKey = vaultManager.getApiKey(provider.id)
         if (apiKey.isNullOrBlank() && provider != AiProvider.CUSTOM) return null
         val cleanModel = modelId.trim().ifEmpty { provider.defaultModels.firstOrNull().orEmpty() }
         if (cleanModel.isEmpty()) return null
-        val baseUrl = settings.effectiveBaseUrl(provider)
+        val rawBaseUrl = settings.effectiveBaseUrl(provider)
 
         return when (provider) {
-            AiProvider.GEMINI -> geminiClient.completeText(
-                baseUrl = baseUrl,
+            AiProvider.GEMINI, AiProvider.GOOGLE -> geminiClient.completeText(
+                baseUrl = rawBaseUrl,
                 apiKey = apiKey.orEmpty(),
                 modelId = cleanModel,
                 systemPrompt = systemPrompt,
@@ -123,7 +167,7 @@ class AiProviderRouter(
             )
 
             AiProvider.ANTHROPIC -> anthropicClient.completeText(
-                baseUrl = baseUrl,
+                baseUrl = rawBaseUrl,
                 apiKey = apiKey.orEmpty(),
                 modelId = cleanModel,
                 systemPrompt = systemPrompt,
@@ -133,18 +177,52 @@ class AiProviderRouter(
                 timeoutMs = timeoutMs,
             )
 
-            else -> openAiClient.completeText(
-                baseUrl = baseUrl,
-                apiKey = apiKey,
-                modelId = cleanModel,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                temperature = temperature,
-                maxTokens = maxTokens,
-                timeoutMs = timeoutMs,
-                includeOpenRouterHeaders = provider == AiProvider.OPENROUTER,
-            )
+            else -> {
+                val (baseUrl, effectiveKey, chatPath) = resolveEffectiveEndpoint(provider, rawBaseUrl, apiKey)
+                if (provider == AiProvider.CLOUDFLARE && parseCloudflareCredential(apiKey) == null) {
+                    return null
+                }
+                openAiClient.completeText(
+                    baseUrl = baseUrl,
+                    apiKey = effectiveKey,
+                    modelId = cleanModel,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    temperature = temperature,
+                    maxTokens = maxTokens,
+                    timeoutMs = timeoutMs,
+                    includeOpenRouterHeaders = provider == AiProvider.OPENROUTER,
+                    chatPath = chatPath,
+                )
+            }
         }
+    }
+
+    /**
+     * Picks the best available configured chat provider (active first, then any configured chat key).
+     */
+    fun resolveBestChatTarget(settings: AppSettings): Pair<AiProvider, String>? {
+        val active = settings.activeProvider
+        if (active.supportsChat && (vaultManager.hasKey(active.id) || active == AiProvider.CUSTOM)) {
+            val model = settings.activeModelId.ifBlank { settings.modelsFor(active).firstOrNull().orEmpty() }
+            if (model.isNotBlank()) return active to model
+        }
+        val preferred = listOf(
+            AiProvider.GEMINI,
+            AiProvider.GOOGLE,
+            AiProvider.OPENROUTER,
+            AiProvider.OPENAI,
+            AiProvider.GROQ,
+            AiProvider.ANTHROPIC,
+            AiProvider.DEEPSEEK,
+            AiProvider.MISTRAL,
+        )
+        for (p in preferred + AiProvider.chatProviders) {
+            if (!p.supportsChat || !vaultManager.hasKey(p.id)) continue
+            val m = settings.modelsFor(p).firstOrNull().orEmpty()
+            if (m.isNotBlank()) return p to m
+        }
+        return null
     }
 
     suspend fun testConnection(
@@ -161,18 +239,125 @@ class AiProviderRouter(
             )
         }
         return when (provider) {
-            AiProvider.GEMINI -> geminiClient.testConnection(baseUrl, key.orEmpty())
+            AiProvider.GEMINI, AiProvider.GOOGLE -> geminiClient.testConnection(baseUrl, key.orEmpty())
             AiProvider.ANTHROPIC -> anthropicClient.testConnection(
                 baseUrl = baseUrl,
                 apiKey = key.orEmpty(),
                 modelId = modelId ?: provider.defaultModels.lastOrNull().orEmpty(),
             )
+            AiProvider.CLOUDFLARE -> testCloudflareConnection(baseUrl, key.orEmpty())
+            AiProvider.BLACK_FOREST_LABS -> testSimpleGetAuth(
+                providerName = provider.displayName,
+                url = "https://api.bfl.ai/v1/get_result?id=ping",
+                headerName = "x-key",
+                headerValue = key.orEmpty(),
+                accept404AsValid = true,
+            )
+            AiProvider.STABILITY_AI -> testSimpleGetAuth(
+                providerName = provider.displayName,
+                url = "https://api.stability.ai/v1/user/balance",
+                headerName = "Authorization",
+                headerValue = "Bearer ${key.orEmpty()}",
+                accept404AsValid = false,
+            )
+            AiProvider.REPLICATE -> testSimpleGetAuth(
+                providerName = provider.displayName,
+                url = "https://api.replicate.com/v1/account",
+                headerName = "Authorization",
+                headerValue = "Bearer ${key.orEmpty()}",
+                accept404AsValid = false,
+            )
+            AiProvider.FAL -> ConnectionTestResult(
+                success = key.orEmpty().contains(':'),
+                message = if (key.orEmpty().contains(':')) {
+                    "Format clé fal.ai valide (utilisée dans l'onglet Image)."
+                } else {
+                    "Format attendu pour fal.ai : key_id:key_secret"
+                },
+            )
+            AiProvider.PERPLEXITY, AiProvider.MINIMAX -> {
+                val (resolvedBase, effectiveKey, chatPath) = resolveEffectiveEndpoint(provider, baseUrl, key)
+                val targetModel = modelId?.trim().takeUnless { it.isNullOrEmpty() }
+                    ?: provider.defaultModels.firstOrNull().orEmpty()
+                val text = openAiClient.completeText(
+                    baseUrl = resolvedBase,
+                    apiKey = effectiveKey,
+                    modelId = targetModel,
+                    systemPrompt = "",
+                    userPrompt = "OK",
+                    temperature = 0.0,
+                    maxTokens = 8,
+                    timeoutMs = 15_000L,
+                    chatPath = chatPath,
+                )
+                if (text != null) {
+                    ConnectionTestResult(true, "Connexion réussie ($targetModel)")
+                } else {
+                    ConnectionTestResult(false, "Échec du test de connexion ${provider.displayName}.")
+                }
+            }
             else -> openAiClient.testConnection(
                 providerName = provider.displayName,
                 baseUrl = baseUrl,
                 apiKey = key,
                 includeOpenRouterHeaders = provider == AiProvider.OPENROUTER,
+                modelsPath = provider.modelsPath,
             )
+        }
+    }
+
+    private suspend fun testCloudflareConnection(baseUrl: String, rawKey: String): ConnectionTestResult =
+        withContext(Dispatchers.IO) {
+            val cf = parseCloudflareCredential(rawKey)
+                ?: return@withContext ConnectionTestResult(
+                    success = false,
+                    message = "Format requis : accountId:apiToken",
+                )
+            val root = baseUrl.trim().trimEnd('/').ifEmpty { AiProvider.CLOUDFLARE.defaultBaseUrl }
+                .removeSuffix("/ai/v1").trimEnd('/')
+            val url = "$root/accounts/${cf.accountId}/ai/models/search?per_page=1"
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${cf.apiToken}")
+                .get()
+                .build()
+            runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        ConnectionTestResult(true, "Connexion Cloudflare Workers AI réussie.")
+                    } else {
+                        ConnectionTestResult(
+                            false,
+                            HttpErrorFormatter.formatHttpError("Cloudflare", resp.code, resp.body?.string()),
+                        )
+                    }
+                }
+            }.getOrElse {
+                ConnectionTestResult(false, HttpErrorFormatter.formatThrowable("Cloudflare", it))
+            }
+        }
+
+    private suspend fun testSimpleGetAuth(
+        providerName: String,
+        url: String,
+        headerName: String,
+        headerValue: String,
+        accept404AsValid: Boolean,
+    ): ConnectionTestResult = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url).header(headerName, headerValue).get().build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful || (accept404AsValid && resp.code in listOf(400, 404))) {
+                    ConnectionTestResult(true, "Clé $providerName acceptée (utilisable dans Image Studio).")
+                } else {
+                    ConnectionTestResult(
+                        false,
+                        HttpErrorFormatter.formatHttpError(providerName, resp.code, resp.body?.string()),
+                    )
+                }
+            }
+        }.getOrElse {
+            ConnectionTestResult(false, HttpErrorFormatter.formatThrowable(providerName, it))
         }
     }
 
@@ -189,16 +374,28 @@ class AiProviderRouter(
             )
         }
         return when (provider) {
-            AiProvider.GEMINI -> geminiClient.fetchModels(baseUrl, key.orEmpty())
+            AiProvider.GEMINI, AiProvider.GOOGLE -> geminiClient.fetchModels(baseUrl, key.orEmpty())
             AiProvider.ANTHROPIC -> ModelListResult(
                 success = false,
                 error = "Anthropic ne propose pas d'endpoint /models public. Ajoutez un ID de modèle manuellement.",
+            )
+            AiProvider.CLOUDFLARE,
+            AiProvider.PERPLEXITY,
+            AiProvider.MINIMAX,
+            AiProvider.BLACK_FOREST_LABS,
+            AiProvider.STABILITY_AI,
+            AiProvider.FAL,
+            AiProvider.REPLICATE,
+            -> ModelListResult(
+                success = false,
+                error = "${provider.displayName} utilise la liste de modèles intégrée (ajout manuel disponible).",
             )
             else -> openAiClient.fetchModels(
                 providerName = provider.displayName,
                 baseUrl = baseUrl,
                 apiKey = key,
                 includeOpenRouterHeaders = provider == AiProvider.OPENROUTER,
+                modelsPath = provider.modelsPath,
             )
         }
     }
