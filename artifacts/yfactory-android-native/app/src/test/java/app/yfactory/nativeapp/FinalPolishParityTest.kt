@@ -5,13 +5,10 @@ import app.yfactory.nativeapp.data.agent.AgentOrchestrator
 import app.yfactory.nativeapp.data.local.AppLocalization
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.model.SearchMode
-import app.yfactory.nativeapp.theme.GoldBadgeBg
-import app.yfactory.nativeapp.theme.GoldDeep
-import app.yfactory.nativeapp.theme.GoldPrimary
-import app.yfactory.nativeapp.theme.ObsidianBg
-import app.yfactory.nativeapp.theme.ObsidianBorder
-import app.yfactory.nativeapp.theme.ObsidianCard
-import app.yfactory.nativeapp.theme.ObsidianRaised
+import app.yfactory.nativeapp.theme.AmoledPurePalette
+import app.yfactory.nativeapp.theme.ObsidianGoldPalette
+import app.yfactory.nativeapp.theme.WarmIvoryLightPalette
+import app.yfactory.nativeapp.theme.paletteForThemeMode
 import app.yfactory.nativeapp.ui.components.PredictiveBackMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,14 +18,26 @@ import org.junit.Test
 class FinalPolishParityTest {
 
     @Test
-    fun warmObsidianAndRichAmberGoldPaletteMatchesExactSpec() {
-        assertEquals(0xFF0E0E11.toInt(), ObsidianBg.value.shr(32).toInt())
-        assertEquals(0xFF16161A.toInt(), ObsidianCard.value.shr(32).toInt())
-        assertEquals(0xFF1B1A1E.toInt(), ObsidianRaised.value.shr(32).toInt())
-        assertEquals(0xFF26252B.toInt(), ObsidianBorder.value.shr(32).toInt())
-        assertEquals(0xFFE5A93B.toInt(), GoldPrimary.value.shr(32).toInt())
-        assertEquals(0xFFD99B26.toInt(), GoldDeep.value.shr(32).toInt())
-        assertEquals(0xFF241F14.toInt(), GoldBadgeBg.value.shr(32).toInt())
+    fun warmObsidianAmoledAndLightPalettesMatchExactSpec() {
+        assertEquals(0xFF111110.toInt(), ObsidianGoldPalette.bg.value.shr(32).toInt())
+        assertEquals(0xFF1B1B1A.toInt(), ObsidianGoldPalette.card.value.shr(32).toInt())
+        assertEquals(0xFF232321.toInt(), ObsidianGoldPalette.raised.value.shr(32).toInt())
+        assertEquals(0x1CFFFFFF.toInt(), ObsidianGoldPalette.border.value.shr(32).toInt())
+        assertEquals(0xFFE5A93B.toInt(), ObsidianGoldPalette.goldPrimary.value.shr(32).toInt())
+        assertEquals(0xFFD99B26.toInt(), ObsidianGoldPalette.goldDeep.value.shr(32).toInt())
+        assertEquals(0xFF241F14.toInt(), ObsidianGoldPalette.goldBadgeBg.value.shr(32).toInt())
+        assertFalse(ObsidianGoldPalette.isLight)
+
+        assertEquals(0xFF000000.toInt(), AmoledPurePalette.bg.value.shr(32).toInt())
+        assertFalse(AmoledPurePalette.isLight)
+
+        assertTrue(WarmIvoryLightPalette.isLight)
+        assertEquals(0xFFF6F4EE.toInt(), WarmIvoryLightPalette.bg.value.shr(32).toInt())
+        assertEquals(0xFF181715.toInt(), WarmIvoryLightPalette.textPrimary.value.shr(32).toInt())
+
+        assertEquals(ObsidianGoldPalette, paletteForThemeMode("obsidian_gold"))
+        assertEquals(AmoledPurePalette, paletteForThemeMode("amoled_black"))
+        assertEquals(WarmIvoryLightPalette, paletteForThemeMode("light"))
     }
 
     @Test

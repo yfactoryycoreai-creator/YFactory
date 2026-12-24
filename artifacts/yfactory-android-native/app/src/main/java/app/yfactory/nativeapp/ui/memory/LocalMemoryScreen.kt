@@ -124,14 +124,13 @@ fun LocalMemoryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianSurface)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-            }
+            app.yfactory.nativeapp.ui.components.RoundedBackButton(onClick = onBack)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Mémoire locale",
@@ -394,7 +393,8 @@ fun LocalMemoryScreen(
         var cpName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddCheckpoint = false },
-            containerColor = ObsidianSurface,
+            shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
+            containerColor = ObsidianCard,
             titleContentColor = TextPrimary,
             title = { Text("Nouveau checkpoint mémoire") },
             text = {
@@ -404,6 +404,7 @@ fun LocalMemoryScreen(
                     label = { Text("Nom du snapshot") },
                     placeholder = { Text("Ex: Avant refonte produit") },
                     singleLine = true,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -436,9 +437,21 @@ private fun MemoryEditorDialog(
     var content by remember { mutableStateOf(initial?.content.orEmpty()) }
     var kind by remember { mutableStateOf(initial?.kind ?: "fact") }
 
+    if (initial != null) {
+        app.yfactory.nativeapp.ui.components.AutoSaveEffect(
+            value = listOf(title.trim(), content.trim(), kind),
+            savedValue = listOf(initial.title.trim(), initial.content.trim(), initial.kind),
+            debounceMs = 700L,
+            enabled = title.isNotBlank() || content.isNotBlank(),
+        ) {
+            onSave(title.trim(), content.trim(), kind)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
+        containerColor = ObsidianCard,
         titleContentColor = TextPrimary,
         title = { Text(if (initial == null) "Ajouter une mémoire" else "Modifier la mémoire") },
         text = {
@@ -450,7 +463,7 @@ private fun MemoryEditorDialog(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(100.dp))
                                 .background(if (sel) GoldContainer else ObsidianCard)
-                                .border(1.dp, if (sel) GoldPrimary else ObsidianBorder, RoundedCornerShape(100.dp))
+                                .border(0.6.dp, if (sel) GoldPrimary else ObsidianBorder, RoundedCornerShape(100.dp))
                                 .clickable { kind = k }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         ) {
@@ -463,6 +476,7 @@ private fun MemoryEditorDialog(
                     onValueChange = { title = it },
                     label = { Text("Titre") },
                     singleLine = true,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -471,6 +485,7 @@ private fun MemoryEditorDialog(
                     label = { Text("Fait / Préférence") },
                     minLines = 2,
                     maxLines = 5,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

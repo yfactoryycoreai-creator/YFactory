@@ -220,6 +220,12 @@ class VaultManager(context: Context) {
         deleteSecretByAlias(AUTH_TOKEN_ALIAS)
     }
 
+    /** Permanently erases all stored API keys, aliases, and tokens from the encrypted local vault. */
+    fun clearAllSecrets() {
+        prefs.edit().clear().apply()
+        _configuredProviders.value = emptySet()
+    }
+
     // --- Cloudinary credential helper ---
     fun parseCloudinaryCredential(rawOverride: String? = null): CloudinaryCredential? {
         val raw = (rawOverride ?: getApiKey("cloudinary"))?.trim().orEmpty()

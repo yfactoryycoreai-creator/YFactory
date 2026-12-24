@@ -106,6 +106,8 @@ import app.yfactory.nativeapp.data.local.YFactoryDatabase
 import app.yfactory.nativeapp.data.model.ProviderCatalog
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
+import app.yfactory.nativeapp.theme.GoldSatin
+import app.yfactory.nativeapp.theme.InputSurface
 import app.yfactory.nativeapp.theme.LocalUiStrings
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.ObsidianBorder
@@ -113,17 +115,24 @@ import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.ObsidianSurface
 import app.yfactory.nativeapp.theme.OnGold
+import app.yfactory.nativeapp.theme.OnGoldSatin
 import app.yfactory.nativeapp.theme.StatusGreen
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.theme.YFShapes
+import app.yfactory.nativeapp.ui.components.AutoSaveEffect
+import app.yfactory.nativeapp.ui.components.RoundedBackButton
+import app.yfactory.nativeapp.ui.components.UserAccountAvatar
+import app.yfactory.nativeapp.ui.components.YFIcons
 import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
+import app.yfactory.nativeapp.ui.components.pressScale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class SettingsSubview {
     HUB,
-    AGENT_PERMISSIONS,
     VAULT_SECURITY,
     LANGUAGE,
     FONT_SIZE,
@@ -184,13 +193,36 @@ fun SettingsScreen(
     var storageStats by remember { mutableStateOf<LocalStorageStats?>(null) }
     val cloudinaryCred = remember { vaultManager?.parseCloudinaryCredential() }
 
+    // Auto-dismiss transient notice cleanly
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(3200)
+            notice = null
+        }
+    }
+
+    // Global Auto-Save for AI Preferences (System Prompt & Temperature) on debounce, ON_PAUSE, ON_STOP, and Back exit
+    AutoSaveEffect(
+        value = promptDraft.trim(),
+        savedValue = settings.systemPrompt.trim(),
+        debounceMs = 650L,
+        enabled = promptDraft.trim().isNotEmpty(),
+    ) { updatedPrompt ->
+        onSaveSystemPrompt(updatedPrompt)
+    }
+    AutoSaveEffect(
+        value = tempDraft,
+        savedValue = settings.temperature,
+        debounceMs = 350L,
+    ) { updatedTemp ->
+        scope.launch { preferencesManager?.setTemperature(updatedTemp) }
+    }
+
     LaunchedEffect(database, subview) {
         if (database != null && subview == SettingsSubview.STORAGE_ABOUT) {
             storageStats = SettingsBackupManager.computeStats(context, database)
         }
     }
-
-    // Nested Settings subviews use PredictiveBackContainer below for interactive edge-swipe back.
 
     // Export recovery key (.txt)
     val exportKeyLauncher = rememberLauncherForActivityResult(
@@ -253,7 +285,6 @@ fun SettingsScreen(
 
     val topTitle = when (subview) {
         SettingsSubview.HUB -> strings.settings
-        SettingsSubview.AGENT_PERMISSIONS -> strings.agentPermissionsTitle
         SettingsSubview.VAULT_SECURITY -> strings.vaultSecurityTitle
         SettingsSubview.LANGUAGE -> strings.languageTitle
         SettingsSubview.FONT_SIZE -> strings.textSizeTitle
@@ -279,9 +310,9 @@ fun SettingsScreen(
         else -> strings.tabAgent
     }
     val currentThemeLabel = when (settings.themeMode) {
-        "amoled_black" -> "AMOLED"
+        "amoled_black" -> "AMOLED Pure"
         "light" -> if (isAr) "فاتح" else if (isEn) "Light" else "Clair"
-        else -> if (isAr) "داكن" else if (isEn) "Dark" else "Sombre"
+        else -> "Obsidian Gold"
     }
 
     Column(
@@ -289,56 +320,61 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(ObsidianBg),
     ) {
-        // Exact React Settings top bar: ← | Title | [sign-out icon on HUB]
+        // Exact React Settings top bar: rounded-square <- | Title | [sign-out icon on HUB]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianBg)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            IconButton(
+            RoundedBackButton(
+                contentDescription = strings.back,
                 onClick = {
                     if (subview == SettingsSubview.HUB) onBack() else {
                         subview = SettingsSubview.HUB
                         notice = null
                     }
                 },
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, strings.back, tint = TextPrimary)
-            }
+            )
             Text(
                 text = topTitle,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp),
                 color = TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (subview == SettingsSubview.HUB) {
-                IconButton(
-                    onClick = {
-                        if (settings.authMode == "google") {
-                            showSignOutDialog = true
-                        } else {
-                            onOpenProfile()
-                        }
-                    },
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .pressScale(0.95f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ObsidianCard)
+                        .border(0.5.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                        .clickable {
+                            if (settings.authMode == "google") showSignOutDialog = true else onOpenProfile()
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Logout,
+                        imageVector = YFIcons.LogOut,
                         contentDescription = if (isAr) "تسجيل الخروج" else if (isEn) "Sign out" else "Se déconnecter",
                         tint = TextSecondary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
         app.yfactory.nativeapp.ui.components.PredictiveBackContainer(
             enabled = subview != SettingsSubview.HUB,
+            screenKey = subview,
+            surfaceColor = ObsidianBg,
             onBack = {
                 subview = SettingsSubview.HUB
                 notice = null
@@ -354,44 +390,23 @@ fun SettingsScreen(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
-                        // Profile summary card (Avatar + Display Name + Email + >)
-                        val initials = remember(settings.userDisplayName) {
-                            settings.userDisplayName
-                                .split(" ")
-                                .mapNotNull { it.firstOrNull()?.uppercaseChar() }
-                                .take(2)
-                                .joinToString("")
-                                .ifEmpty { "YF" }
-                        }
-                        val avatarColor = remember(settings.profileAvatarColorHex) {
-                            runCatching { Color(android.graphics.Color.parseColor(settings.profileAvatarColorHex)) }
-                                .getOrDefault(GoldPrimary)
-                        }
+                        // Profile summary card (Real Avatar + Display Name + Email + >)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .pressScale(0.98f)
+                                .clip(YFShapes.Card)
                                 .background(ObsidianCard)
-                                .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                                .border(0.5.dp, ObsidianBorder, YFShapes.Card)
                                 .clickable { onOpenProfile() }
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                                .padding(horizontal = 16.dp, vertical = 15.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(ObsidianRaised)
-                                    .border(1.dp, ObsidianBorder, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = initials,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = avatarColor,
-                                )
-                            }
+                            UserAccountAvatar(
+                                photoUrl = settings.profilePhotoUrl,
+                                size = 46.dp,
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -419,32 +434,15 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Icon(Icons.Rounded.ChevronRight, null, tint = TextTertiary, modifier = Modifier.size(20.dp))
+                            Icon(YFIcons.ChevronRight, null, tint = TextTertiary, modifier = Modifier.size(18.dp))
                         }
 
-                        // Group 1: IA et fournisseurs
+                        // Group 1: IA et fournisseurs (exact React — NO invented 7/7 permissions row!)
                         SettingsGroupSection(
                             label = if (isAr) "الذكاء الاصطناعي والمزودون" else if (isEn) "AI & Providers" else "IA et fournisseurs",
                         ) {
-                            val activePermCount = listOf(
-                                settings.effectiveAgentCanImage,
-                                settings.effectiveAgentCanStories,
-                                settings.effectiveAgentCanVideo,
-                                settings.effectiveAgentCanSearch,
-                                settings.effectiveAgentCanYApps,
-                                settings.effectiveAgentCanYNotes,
-                                settings.effectiveAgentCanConnectors,
-                            ).count { it }
                             SettingsHubRow(
-                                icon = Icons.Rounded.VerifiedUser,
-                                title = strings.agentPermissionsTitle,
-                                subtitle = if (isAr) "الصور، القصص، الفيديو، البحث، الموصلات" else if (isEn) "Image, Stories, Video/YMotion, Search, Connectors" else "Image, Histoires, Vidéo / YMotion, YSearch, MCP",
-                                badge = "$activePermCount/7",
-                                onClick = { subview = SettingsSubview.AGENT_PERMISSIONS },
-                            )
-                            SettingsRowDivider()
-                            SettingsHubRow(
-                                icon = Icons.Rounded.AutoAwesome,
+                                icon = YFIcons.Sparkles,
                                 title = if (isAr) "المهارات (Skills)" else "Skills",
                                 subtitle = if (isAr) "تخصيص أسلوب وقواعد الذكاء الاصطناعي" else "Manage custom AI behaviors",
                                 badge = if (activeSkillCount > 0) "$activeSkillCount" else null,
@@ -452,14 +450,14 @@ fun SettingsScreen(
                             )
                             SettingsRowDivider()
                             SettingsHubRow(
-                                icon = Icons.Rounded.Lock,
+                                icon = YFIcons.Lock,
                                 title = strings.providerCenter,
                                 subtitle = if (isAr) "أدر مفاتيح API بأمان." else if (isEn) "Manage your API keys securely." else "Gérez vos clés API en toute sécurité.",
                                 onClick = onOpenApiKeys,
                             )
                             SettingsRowDivider()
                             SettingsHubRow(
-                                icon = Icons.Rounded.Key,
+                                icon = YFIcons.Key,
                                 title = strings.vaultSecurityTitle,
                                 subtitle = if (isAr) "مفتوح · v2 Zero-Knowledge" else if (isEn) "Unlocked · v2 Zero-Knowledge" else "Déverrouillé · v2 Zero-Knowledge",
                                 onClick = { subview = SettingsSubview.VAULT_SECURITY },
@@ -471,7 +469,7 @@ fun SettingsScreen(
                             label = if (isAr) "التخصيص والتجربة" else if (isEn) "Personalization" else "Personnalisation",
                         ) {
                             SettingsHubRow(
-                                icon = Icons.Rounded.Language,
+                                icon = YFIcons.Globe,
                                 title = strings.languageTitle,
                                 subtitle = currentLang.nativeName,
                                 onClick = {
@@ -482,21 +480,21 @@ fun SettingsScreen(
                             )
                             SettingsRowDivider()
                             SettingsHubRow(
-                                icon = Icons.Rounded.FormatSize,
+                                icon = YFIcons.TypeIcon,
                                 title = strings.textSizeTitle,
                                 subtitle = currentFontLabel,
                                 onClick = { subview = SettingsSubview.FONT_SIZE },
                             )
                             SettingsRowDivider()
                             SettingsHubRow(
-                                icon = Icons.Rounded.Home,
+                                icon = YFIcons.Home,
                                 title = strings.defaultScreenTitle,
                                 subtitle = currentDefaultLabel,
                                 onClick = { subview = SettingsSubview.DEFAULT_SCREEN },
                             )
                             SettingsRowDivider()
                             SettingsHubRow(
-                                icon = Icons.Rounded.Tune,
+                                icon = YFIcons.Sliders,
                                 title = strings.appearanceTitle,
                                 subtitle = "$currentThemeLabel · ${if (settings.autoNavigate) "Auto-navigate" else "Manuel"}",
                                 onClick = { subview = SettingsSubview.PREFERENCES },
@@ -508,14 +506,13 @@ fun SettingsScreen(
                             label = if (isAr) "التطبيق والتخزين" else if (isEn) "App & Storage" else "Application",
                         ) {
                             SettingsHubRow(
-                                icon = Icons.Rounded.Storage,
+                                icon = YFIcons.HardDrive,
                                 title = strings.storageAboutTitle,
                                 subtitle = if (isAr) "التخزين وحول YFactory" else if (isEn) "Storage usage & app info" else "Utilisation du stockage et infos",
                                 onClick = { subview = SettingsSubview.STORAGE_ABOUT },
                             )
                         }
 
-                        // Footer matching React .settings-footer
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -529,107 +526,6 @@ fun SettingsScreen(
                                 text = if (isAr) "مساحة المبدع" else if (isEn) "Creator Workspace" else "Espace créateur",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextTertiary,
-                            )
-                        }
-                    }
-                }
-
-                SettingsSubview.AGENT_PERMISSIONS -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(ObsidianBg)
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SettingsCard {
-                            ToggleRow(
-                                icon = Icons.Rounded.AutoAwesome,
-                                title = if (isAr) "وصول كامل للوكيل" else if (isEn) "Full Agent Access" else "Accès complet à l'agent",
-                                subtitle = if (isAr) "تفعيل جميع صلاحيات الأدوات تلقائياً" else if (isEn) "Automatically enable all capabilities below" else "Active automatiquement toutes les capacités ci-dessous.",
-                                checked = settings.agentFullAccess,
-                                onChange = { v -> scope.launch { preferencesManager?.setAgentFullAccess(v) } },
-                            )
-                        }
-                        SettingsCard {
-                            ToggleRow(
-                                icon = Icons.Rounded.Image,
-                                title = strings.tabImages,
-                                subtitle = if (isAr) "إنشاء وتعديل الصور مباشرة داخل المحادثة" else if (isEn) "Generate & edit images inline in chat" else "Générer et éditer des images directement dans le chat.",
-                                checked = settings.effectiveAgentCanImage,
-                                onChange = { v ->
-                                    scope.launch {
-                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
-                                        preferencesManager?.setAgentAllowImage(v)
-                                    }
-                                },
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                            ToggleRow(
-                                icon = Icons.Rounded.AutoStories,
-                                title = strings.tabStories,
-                                subtitle = if (isAr) "إنشاء وتحديث القصص والمشاهد والسرد" else if (isEn) "Create/update story projects, scenes & motion prompts" else "Créer/modifier histoires, scènes, narration et prompts vidéo.",
-                                checked = settings.effectiveAgentCanStories,
-                                onChange = { v ->
-                                    scope.launch {
-                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
-                                        preferencesManager?.setAgentConnectStories(v)
-                                    }
-                                },
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                            ToggleRow(
-                                icon = Icons.Rounded.ChatBubbleOutline,
-                                title = if (isAr) "الفيديو / YMotion" else if (isEn) "Video / YMotion" else "Vidéo / YMotion",
-                                subtitle = if (isAr) "مشاريع YMotion وربط Higgsfield بدون خادم" else if (isEn) "YMotion storyboards & Higgsfield workflows (zero server rendering)" else "Storyboards YMotion & workflows Higgsfield (0 rendu serveur).",
-                                checked = settings.effectiveAgentCanVideo,
-                                onChange = { v ->
-                                    scope.launch {
-                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
-                                        preferencesManager?.setAgentAllowVideo(v)
-                                    }
-                                },
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                            ToggleRow(
-                                icon = Icons.Rounded.Search,
-                                title = "YSearch (Web / Deep)",
-                                subtitle = if (isAr) "البحث على الويب والبحث العميق بالمصادر" else if (isEn) "Web & Deep multi-source research" else "Recherche web & approfondie avec citations vérifiées.",
-                                checked = settings.effectiveAgentCanSearch,
-                                onChange = { v ->
-                                    scope.launch {
-                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
-                                        preferencesManager?.setAgentAllowSearch(v)
-                                    }
-                                },
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                            ToggleRow(
-                                icon = Icons.Rounded.Tune,
-                                title = "YApps & YNotes",
-                                subtitle = if (isAr) "إنشاء تطبيقات مصغرة وحفظ الملاحظات والمهام" else if (isEn) "Build YApps mini-apps and manage YNotes & tasks" else "Créer des mini-apps YApps et gérer vos notes & tâches YNotes.",
-                                checked = settings.effectiveAgentCanYApps && settings.effectiveAgentCanYNotes,
-                                onChange = { v ->
-                                    scope.launch {
-                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
-                                        preferencesManager?.setAgentAllowYApps(v)
-                                        preferencesManager?.setAgentAllowYNotes(v)
-                                    }
-                                },
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                            ToggleRow(
-                                icon = Icons.Rounded.Psychology,
-                                title = "${strings.connectors} (MCP) & ${strings.localMemory}",
-                                subtitle = if (isAr) "أدوات MCP المتصلة والذاكرة المحلية" else if (isEn) "Connected MCP tools & local memory" else "Outils MCP connectés et mémoire locale.",
-                                checked = settings.effectiveAgentCanConnectors,
-                                onChange = { v ->
-                                    scope.launch {
-                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
-                                        preferencesManager?.setAgentAllowConnectors(v)
-                                    }
-                                },
                             )
                         }
                     }
@@ -1348,6 +1244,7 @@ fun SettingsScreen(
     if (showRegenConfirm && vaultManager != null) {
         AlertDialog(
             onDismissRequest = { showRegenConfirm = false },
+            shape = YFShapes.Dialog,
             containerColor = ObsidianCard,
             title = { Text("Régénérer la clé de récupération ?", color = TextPrimary) },
             text = { Text("L'ancienne clé YF-... ne sera plus affichée. Sauvegardez la nouvelle clé dans un endroit sûr.", color = TextSecondary) },
@@ -1368,9 +1265,10 @@ fun SettingsScreen(
     if (showSignOutDialog) {
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
+            shape = YFShapes.Dialog,
             containerColor = ObsidianCard,
             title = { Text(if (isAr) "تسجيل الخروج؟" else if (isEn) "Sign out?" else "Se déconnecter ?", color = TextPrimary) },
-            text = { Text("Vous reviendrez à votre profil local. Vos discussions et clés API restent enregistrées sur cet appareil.", color = TextSecondary) },
+            text = { Text("Vous reviendrez à l'écran de connexion. Vos discussions et clés API restent enregistrées sur cet appareil.", color = TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     showSignOutDialog = false
@@ -1400,14 +1298,14 @@ private fun SettingsGroupSection(
                 letterSpacing = 0.2.sp,
             ),
             color = TextSecondary,
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp),
         )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(YFShapes.Card)
                 .background(ObsidianCard)
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp)),
+                .border(0.5.dp, ObsidianBorder, YFShapes.Card),
         ) {
             content()
         }
@@ -1425,18 +1323,27 @@ private fun SettingsHubRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .pressScale(0.99f)
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        // Golden Tinted Icon Badge (#E5A93B inside #241F14 rounded square) on ALL Settings rows
-        app.yfactory.nativeapp.ui.components.GoldIconBadge(
-            icon = icon,
-            containerSize = 34.dp,
-            iconSize = 18.dp,
-            cornerRadius = 10.dp,
-        )
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(ObsidianRaised)
+                .border(0.5.dp, ObsidianBorder, RoundedCornerShape(11.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = TextSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1466,7 +1373,7 @@ private fun SettingsHubRow(
                 Text(badge, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = GoldPrimary)
             }
         }
-        Icon(Icons.Rounded.ChevronRight, null, tint = TextTertiary, modifier = Modifier.size(19.dp))
+        Icon(YFIcons.ChevronRight, null, tint = TextTertiary, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1475,7 +1382,7 @@ private fun SettingsRowDivider() {
     HorizontalDivider(
         thickness = 0.5.dp,
         color = ObsidianBorder,
-        modifier = Modifier.padding(start = 60.dp),
+        modifier = Modifier.padding(start = 64.dp),
     )
 }
 
@@ -1490,15 +1397,16 @@ private fun RadioOptionCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .pressScale(0.98f)
+            .clip(YFShapes.CardCompact)
             .background(ObsidianCard)
             .border(
-                width = 1.dp,
-                color = if (selected) GoldPrimary.copy(alpha = 0.6f) else ObsidianBorder,
-                shape = RoundedCornerShape(14.dp),
+                width = if (selected) 0.9.dp else 0.5.dp,
+                color = if (selected) GoldPrimary.copy(alpha = 0.65f) else ObsidianBorder,
+                shape = YFShapes.CardCompact,
             )
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+            .padding(horizontal = 15.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1506,7 +1414,7 @@ private fun RadioOptionCard(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(11.dp))
                     .background(if (selected) GoldContainer else ObsidianRaised),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1529,7 +1437,7 @@ private fun RadioOptionCard(
             modifier = Modifier
                 .size(20.dp)
                 .clip(CircleShape)
-                .border(2.dp, if (selected) GoldPrimary else TextTertiary, CircleShape),
+                .border(1.8.dp, if (selected) GoldPrimary else TextTertiary, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {
@@ -1553,9 +1461,10 @@ private fun NoticeBanner(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(YFShapes.Control)
                 .background(if (ok) StatusGreen.copy(alpha = 0.14f) else StatusRed.copy(alpha = 0.14f))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .border(0.5.dp, (if (ok) StatusGreen else StatusRed).copy(alpha = 0.35f), YFShapes.Control)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(msg, style = MaterialTheme.typography.labelMedium, color = if (ok) StatusGreen else StatusRed, modifier = Modifier.weight(1f))
@@ -1581,7 +1490,7 @@ private fun ProSearchKeyRow(
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(10.dp),
+            shape = YFShapes.Control,
         )
         TextButton(onClick = {
             if (draft.isNotBlank()) {
@@ -1653,10 +1562,10 @@ private fun SettingsCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(YFShapes.Card)
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+            .border(0.5.dp, ObsidianBorder, YFShapes.Card)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) { content() }
 }
@@ -1698,23 +1607,24 @@ private fun GridActionButton(
 ) {
     Row(
         modifier = modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isGold) GoldPrimary else ObsidianRaised)
-            .border(1.dp, if (isGold) GoldPrimary else ObsidianBorder, RoundedCornerShape(10.dp))
+            .height(44.dp)
+            .pressScale(0.97f)
+            .clip(YFShapes.Control)
+            .background(if (isGold) GoldSatin else ObsidianRaised)
+            .border(0.5.dp, if (isGold) GoldSatin else ObsidianBorder, YFShapes.Control)
             .clickable { onClick() }
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         if (icon != null) {
-            Icon(icon, null, tint = if (isGold) OnGold else TextPrimary, modifier = Modifier.size(15.dp))
+            Icon(icon, null, tint = if (isGold) OnGoldSatin else TextPrimary, modifier = Modifier.size(15.dp))
             Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = if (isGold) OnGold else TextPrimary,
+            color = if (isGold) OnGoldSatin else TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1726,11 +1636,11 @@ private fun InfoCard(title: String, body: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(YFShapes.Card)
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .border(0.5.dp, ObsidianBorder, YFShapes.Card)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
         Text(body, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -1745,15 +1655,18 @@ private fun SubScreenTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .height(58.dp)
             .background(ObsidianBg)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-        }
-        Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
+        RoundedBackButton(contentDescription = "Retour", onClick = onBack)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp),
+            color = TextPrimary,
+        )
     }
-    HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
+    HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 }

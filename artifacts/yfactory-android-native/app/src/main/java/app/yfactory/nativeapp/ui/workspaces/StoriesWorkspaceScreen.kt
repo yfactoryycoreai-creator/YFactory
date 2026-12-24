@@ -303,6 +303,7 @@ fun StoriesWorkspaceScreen(
         if (activeStory != null) {
             app.yfactory.nativeapp.ui.components.PredictiveBackContainer(
                 enabled = true,
+                screenKey = activeStory.id,
                 onBack = { activeStoryId = null },
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -496,6 +497,7 @@ fun StoriesWorkspaceScreen(
         var newStoryName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateModal = false },
+            shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
             containerColor = ObsidianCard,
             title = {
                 Text(
@@ -517,7 +519,7 @@ fun StoriesWorkspaceScreen(
                         placeholder = { Text("Ex : Le voyage des étoiles", color = TextTertiary) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = GoldPrimary,
                             unfocusedBorderColor = ObsidianBorder,
@@ -533,7 +535,7 @@ fun StoriesWorkspaceScreen(
             confirmButton = {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(app.yfactory.nativeapp.theme.YFShapes.Control)
                         .background(if (newStoryName.isBlank()) GoldPrimary.copy(alpha = 0.45f) else GoldPrimary)
                         .clickable(enabled = newStoryName.isNotBlank()) {
                             val cleanTitle = newStoryName.trim()
@@ -582,6 +584,7 @@ fun StoriesWorkspaceScreen(
         var draftName by remember(target.id) { mutableStateOf(target.title) }
         AlertDialog(
             onDismissRequest = { renamingStory = null },
+            shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
             containerColor = ObsidianCard,
             title = {
                 Text(
@@ -597,7 +600,7 @@ fun StoriesWorkspaceScreen(
                     label = { Text("Nom de l'histoire") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = GoldPrimary,
                         unfocusedBorderColor = ObsidianBorder,
@@ -640,6 +643,7 @@ fun StoriesWorkspaceScreen(
     deletingStory?.let { target ->
         AlertDialog(
             onDismissRequest = { deletingStory = null },
+            shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
             containerColor = ObsidianCard,
             title = {
                 Text(
@@ -686,7 +690,9 @@ fun StoriesWorkspaceScreen(
         ModalBottomSheet(
             onDismissRequest = { showHiggsfieldSheet = false },
             sheetState = sheetState,
-            containerColor = ObsidianSurface,
+            shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+            containerColor = app.yfactory.nativeapp.theme.SheetSurface,
+            scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
             dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Box(modifier = Modifier.heightIn(max = 620.dp)) {
@@ -1693,11 +1699,13 @@ private fun StoryWorkspaceDetail(
                                 DropdownMenu(
                                     expanded = openMenuIndex == ch.index,
                                     onDismissRequest = { openMenuIndex = null },
-                                    containerColor = ObsidianRaised,
+                                    shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+                                    containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, ObsidianBorder),
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Modifier la scène", color = TextPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = GoldPrimary) },
+                                        leadingIcon = { Icon(app.yfactory.nativeapp.ui.components.YFIcons.Pencil, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             openMenuIndex = null
                                             editingChapter = ch
@@ -1705,7 +1713,7 @@ private fun StoryWorkspaceDetail(
                                     )
                                     DropdownMenuItem(
                                         text = { Text(if (ch.imagePath.isNullOrBlank()) "Générer l'image" else "Régénérer l'image", color = TextPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = GoldPrimary) },
+                                        leadingIcon = { Icon(app.yfactory.nativeapp.ui.components.YFIcons.Sparkles, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             openMenuIndex = null
                                             val opt = imageOptions.firstOrNull() ?: ImageGenerationClient.AUTO_OPTION
@@ -1740,7 +1748,7 @@ private fun StoryWorkspaceDetail(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Télécharger l'image", color = TextPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Download, null, tint = TextSecondary) },
+                                        leadingIcon = { Icon(app.yfactory.nativeapp.ui.components.YFIcons.Save, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
                                         enabled = !ch.imagePath.isNullOrBlank(),
                                         onClick = {
                                             openMenuIndex = null
@@ -1754,15 +1762,20 @@ private fun StoryWorkspaceDetail(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Envoyer à Higgsfield", color = TextPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.MovieFilter, null, tint = GoldPrimary) },
+                                        leadingIcon = { Icon(app.yfactory.nativeapp.ui.components.YFIcons.Clapperboard, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             openMenuIndex = null
                                             onOpenHiggsfield(ch.motionPrompt.ifBlank { ch.imagePrompt.ifBlank { ch.title } })
                                         },
                                     )
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        thickness = 0.5.dp,
+                                        color = ObsidianBorder,
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Supprimer la scène", color = StatusRed) },
-                                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = StatusRed) },
+                                        leadingIcon = { Icon(app.yfactory.nativeapp.ui.components.YFIcons.Trash2, null, tint = StatusRed, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             openMenuIndex = null
                                             LocalImageStorage.deleteFileSafely(ch.imagePath)
@@ -1987,14 +2000,35 @@ private fun StoryWorkspaceDetail(
         }
     }
 
-    // Scene Editor Dialog
+    // Scene Editor Dialog (with global Auto-Save on debounce / pause / stop / dismiss)
     editingChapter?.let { target ->
         var titleDraft by remember(target) { mutableStateOf(target.title) }
         var textDraft by remember(target) { mutableStateOf(target.text) }
         var negDraft by remember(target) { mutableStateOf(target.negativePrompt) }
         var motionDraft by remember(target) { mutableStateOf(target.motionPrompt) }
+
+        app.yfactory.nativeapp.ui.components.AutoSaveEffect(
+            value = listOf(titleDraft.trim(), textDraft.trim(), motionDraft.trim(), negDraft.trim()),
+            savedValue = listOf(target.title.trim(), target.text.trim(), target.motionPrompt.trim(), target.negativePrompt.trim()),
+            debounceMs = 700L,
+        ) {
+            saveStoryMeta(
+                nextChapters = chapters.map {
+                    if (it.index == target.index) {
+                        it.copy(
+                            title = titleDraft.trim(),
+                            text = textDraft.trim(),
+                            motionPrompt = withMotionSuffix(motionDraft),
+                            negativePrompt = negDraft.trim().ifBlank { DEFAULT_NEGATIVE_PROMPT },
+                        )
+                    } else it
+                },
+            )
+        }
+
         AlertDialog(
             onDismissRequest = { editingChapter = null },
+            shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
             containerColor = ObsidianCard,
             title = { Text("Modifier scène ${target.effectiveOrder}", color = TextPrimary) },
             text = {
@@ -2002,10 +2036,10 @@ private fun StoryWorkspaceDetail(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedTextField(value = titleDraft, onValueChange = { titleDraft = it }, label = { Text("Titre") }, singleLine = true)
-                    OutlinedTextField(value = textDraft, onValueChange = { textDraft = it }, label = { Text("Narration") }, modifier = Modifier.heightIn(min = 90.dp, max = 200.dp))
-                    OutlinedTextField(value = motionDraft, onValueChange = { motionDraft = it }, label = { Text("Prompt de mouvement") }, minLines = 2, maxLines = 4)
-                    OutlinedTextField(value = negDraft, onValueChange = { negDraft = it }, label = { Text("Texte négatif") }, minLines = 2, maxLines = 3)
+                    OutlinedTextField(value = titleDraft, onValueChange = { titleDraft = it }, label = { Text("Titre") }, singleLine = true, shape = app.yfactory.nativeapp.theme.YFShapes.Control)
+                    OutlinedTextField(value = textDraft, onValueChange = { textDraft = it }, label = { Text("Narration") }, shape = app.yfactory.nativeapp.theme.YFShapes.Control, modifier = Modifier.heightIn(min = 90.dp, max = 200.dp))
+                    OutlinedTextField(value = motionDraft, onValueChange = { motionDraft = it }, label = { Text("Prompt de mouvement") }, shape = app.yfactory.nativeapp.theme.YFShapes.Control, minLines = 2, maxLines = 4)
+                    OutlinedTextField(value = negDraft, onValueChange = { negDraft = it }, label = { Text("Texte négatif") }, shape = app.yfactory.nativeapp.theme.YFShapes.Control, minLines = 2, maxLines = 3)
                 }
             },
             confirmButton = {

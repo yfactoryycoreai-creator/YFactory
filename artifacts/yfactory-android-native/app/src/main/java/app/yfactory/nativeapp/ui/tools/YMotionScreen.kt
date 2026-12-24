@@ -172,14 +172,13 @@ fun YMotionScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianSurface)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-            }
+            app.yfactory.nativeapp.ui.components.RoundedBackButton(onClick = onBack)
             Column(modifier = Modifier.weight(1f)) {
                 Text("YMotion", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
                 Text("3 pistes · Zéro rendu serveur", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
@@ -412,7 +411,8 @@ fun YMotionScreen(
         var keyDraft by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showPexelsDialog = false },
-            containerColor = ObsidianSurface,
+            shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
+            containerColor = ObsidianCard,
             titleContentColor = TextPrimary,
             title = { Text("Clé API Pexels (optionnelle)") },
             text = {
@@ -428,6 +428,7 @@ fun YMotionScreen(
                         label = { Text("Clé Pexels") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
+                        shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -462,7 +463,9 @@ private fun YMotionCreatorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+        containerColor = app.yfactory.nativeapp.theme.SheetSurface,
+        scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
         dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(

@@ -18,23 +18,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,24 +50,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import app.yfactory.nativeapp.data.local.AppLocalization
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.PreferencesManager
 import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.remote.GoogleAuthClient
 import app.yfactory.nativeapp.data.remote.GoogleSignInResult
-import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
 import app.yfactory.nativeapp.theme.LocalUiStrings
 import app.yfactory.nativeapp.theme.ObsidianBg
-import app.yfactory.nativeapp.theme.ObsidianBorder
 import app.yfactory.nativeapp.theme.ObsidianCard
-import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
-import app.yfactory.nativeapp.theme.TextSecondary
-import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.theme.YFShapes
 import app.yfactory.nativeapp.ui.components.YFactoryFramedSplashLogo
 import app.yfactory.nativeapp.ui.components.pressScale
 import kotlinx.coroutines.launch
@@ -88,10 +73,9 @@ private tailrec fun Context.findActivityForLogin(): Activity? = when (this) {
 }
 
 /**
- * Exact 1:1 mirror of YFactory React `pages/login.tsx`:
- * Matte obsidian (#0E0E11), refined 88dp framed gold Y logo, YFactory wordmark,
- * welcome copy matching React, prominent `Continuer avec Google` CTA (1-tap Credential Manager
- * + Chrome Custom Tabs fallback, ZERO developer configuration dialogs).
+ * Clean 1:1 React Login screen:
+ * Centered gold `Y` logo, `YFactory` wordmark, `Bienvenue sur YFactory`, and crisp white
+ * `Continuer avec Google` pill CTA — zero footer clutter or marketing taglines.
  */
 @Composable
 fun LoginScreen(
@@ -106,7 +90,6 @@ fun LoginScreen(
 
     var loading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
 
     val isAr = settings.languageCode == "ar"
     val isEn = settings.languageCode == "en"
@@ -166,47 +149,19 @@ fun LoginScreen(
             .background(ObsidianBg)
             .statusBarsPadding()
             .navigationBarsPadding(),
+        contentAlignment = Alignment.Center,
     ) {
-        // Subtle top-end language globe pill so RTL/LTR & language work right on the Login gate
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-                .clip(RoundedCornerShape(100.dp))
-                .background(ObsidianCard)
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-                .clickable { showLanguageDialog = true }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Language,
-                contentDescription = strings.languageTitle,
-                tint = GoldPrimary,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = AppLocalization.find(settings.languageCode).nativeName,
-                style = MaterialTheme.typography.labelMedium,
-                color = TextPrimary,
-            )
-        }
-
-        // Centered React login card
         Column(
             modifier = Modifier
-                .align(Alignment.Center)
-                .widthIn(max = 420.dp)
+                .widthIn(max = 400.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 28.dp),
+                .padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            YFactoryFramedSplashLogo(size = 88.dp)
+            YFactoryFramedSplashLogo(size = 86.dp)
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-            // Wordmark: gold "Y" + crisp white "Factory"
             Text(
                 text = buildAnnotatedString {
                     withStyle(SpanStyle(color = GoldPrimary, fontWeight = FontWeight.Bold)) {
@@ -221,24 +176,15 @@ fun LoginScreen(
                 textAlign = TextAlign.Center,
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Text(
                 text = strings.loginWelcome,
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 20.sp,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 18.sp,
                 ),
                 color = TextPrimary,
-                textAlign = TextAlign.Center,
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = strings.loginTagline,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
                 textAlign = TextAlign.Center,
             )
 
@@ -251,10 +197,10 @@ fun LoginScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 18.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(YFShapes.Control)
                         .background(ObsidianCard)
-                        .border(1.dp, StatusRed.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .border(0.6.dp, StatusRed.copy(alpha = 0.38f), YFShapes.Control)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
                 ) {
                     Text(
                         text = errorMessage.orEmpty(),
@@ -266,19 +212,18 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(30.dp))
 
-            // Exact React `.google-signin-button` (white surface, crisp 4-color G mark, 52dp pill)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(54.dp)
                     .pressScale(0.97f)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(100.dp))
                     .background(Color.White)
-                    .border(1.dp, Color(0x1F000000), RoundedCornerShape(14.dp))
+                    .border(0.6.dp, Color(0x1F000000), RoundedCornerShape(100.dp))
                     .clickable(enabled = !loading) { onGoogleSignIn() }
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 22.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -311,95 +256,6 @@ fun LoginScreen(
                 }
             }
         }
-
-        // Studio footer note matching React `.auth-corner-note`
-        Text(
-            text = strings.loginStudioTagline,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                letterSpacing = 1.4.sp,
-            ),
-            color = TextTertiary.copy(alpha = 0.7f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 20.dp),
-        )
-    }
-
-    if (showLanguageDialog) {
-        Dialog(onDismissRequest = { showLanguageDialog = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(ObsidianCard)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = strings.languageTitle,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = TextPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(ObsidianRaised)
-                            .clickable { showLanguageDialog = false },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Close, strings.cancel, tint = TextSecondary, modifier = Modifier.size(16.dp))
-                    }
-                }
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 340.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    items(AppLocalization.LANGUAGES, key = { it.code }) { lang ->
-                        val active = lang.code.equals(settings.languageCode, ignoreCase = true)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) GoldContainer else Color.Transparent)
-                                .clickable {
-                                    showLanguageDialog = false
-                                    scope.launch { preferencesManager.setLanguageCode(lang.code) }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = lang.nativeName,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (active) GoldPrimary else TextPrimary,
-                                )
-                                Text(
-                                    text = lang.englishName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextTertiary,
-                                )
-                            }
-                            if (active) {
-                                Icon(Icons.Rounded.Check, null, tint = GoldPrimary, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -413,7 +269,6 @@ fun GoogleGMark(modifier: Modifier = Modifier) {
         val topLeft = Offset(inset, inset)
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
 
-        // Red (top)
         drawArc(
             color = Color(0xFFEA4335),
             startAngle = 215f,
@@ -423,7 +278,6 @@ fun GoogleGMark(modifier: Modifier = Modifier) {
             size = arcSize,
             style = stroke,
         )
-        // Yellow (left)
         drawArc(
             color = Color(0xFFFBBC05),
             startAngle = 145f,
@@ -433,7 +287,6 @@ fun GoogleGMark(modifier: Modifier = Modifier) {
             size = arcSize,
             style = stroke,
         )
-        // Green (bottom)
         drawArc(
             color = Color(0xFF34A853),
             startAngle = 45f,
@@ -443,7 +296,6 @@ fun GoogleGMark(modifier: Modifier = Modifier) {
             size = arcSize,
             style = stroke,
         )
-        // Blue (right arc + horizontal bar)
         drawArc(
             color = Color(0xFF4285F4),
             startAngle = -5f,

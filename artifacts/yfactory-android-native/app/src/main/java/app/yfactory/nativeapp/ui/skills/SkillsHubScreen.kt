@@ -101,14 +101,13 @@ fun SkillsHubScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianSurface)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-            }
+            app.yfactory.nativeapp.ui.components.RoundedBackButton(onClick = onBack)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Skills Hub",
@@ -325,9 +324,21 @@ private fun SkillEditorDialog(
     var instructions by remember { mutableStateOf(initial?.instructions.orEmpty()) }
     var isActive by remember { mutableStateOf(initial?.isActive ?: true) }
 
+    if (initial != null && !initial.isBuiltIn) {
+        app.yfactory.nativeapp.ui.components.AutoSaveEffect(
+            value = listOf(name.trim(), skScope, desc.trim(), instructions.trim(), isActive.toString()),
+            savedValue = listOf(initial.name.trim(), initial.scope, initial.description.trim(), initial.instructions.trim(), initial.isActive.toString()),
+            debounceMs = 700L,
+            enabled = name.isNotBlank() && instructions.isNotBlank(),
+        ) {
+            onSave(name.trim(), skScope, desc.trim(), instructions.trim(), isActive)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
+        containerColor = ObsidianCard,
         titleContentColor = TextPrimary,
         title = { Text(if (initial == null) "Nouvelle Skill" else "Modifier la Skill") },
         text = {
@@ -337,6 +348,7 @@ private fun SkillEditorDialog(
                     onValueChange = { name = it },
                     label = { Text("Nom") },
                     singleLine = true,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
@@ -349,7 +361,7 @@ private fun SkillEditorDialog(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(100.dp))
                                 .background(if (sel) GoldContainer else ObsidianCard)
-                                .border(1.dp, if (sel) GoldPrimary else ObsidianBorder, RoundedCornerShape(100.dp))
+                                .border(0.6.dp, if (sel) GoldPrimary else ObsidianBorder, RoundedCornerShape(100.dp))
                                 .clickable { skScope = id }
                                 .padding(horizontal = 9.dp, vertical = 5.dp),
                         ) {
@@ -362,6 +374,7 @@ private fun SkillEditorDialog(
                     onValueChange = { desc = it },
                     label = { Text("Description") },
                     singleLine = true,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -370,6 +383,7 @@ private fun SkillEditorDialog(
                     label = { Text("Instructions système") },
                     minLines = 3,
                     maxLines = 6,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {

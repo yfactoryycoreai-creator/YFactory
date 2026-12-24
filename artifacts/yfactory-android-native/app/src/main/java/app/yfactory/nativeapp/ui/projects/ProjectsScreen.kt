@@ -115,14 +115,13 @@ fun ProjectsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(58.dp)
                     .background(ObsidianSurface)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-                }
+                app.yfactory.nativeapp.ui.components.RoundedBackButton(onClick = onBack)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Projets",
@@ -408,9 +407,21 @@ private fun ProjectEditorDialog(
     var instructions by remember { mutableStateOf(initial?.instructions.orEmpty()) }
     var colorHex by remember { mutableStateOf(initial?.colorHex ?: PROJECT_COLORS.first()) }
 
+    if (initial != null) {
+        app.yfactory.nativeapp.ui.components.AutoSaveEffect(
+            value = listOf(name.trim(), description.trim(), instructions.trim(), colorHex),
+            savedValue = listOf(initial.name.trim(), initial.description.trim(), initial.instructions.trim(), initial.colorHex),
+            debounceMs = 700L,
+            enabled = name.isNotBlank(),
+        ) {
+            onSave(name.trim(), description.trim(), instructions.trim(), colorHex)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
+        containerColor = ObsidianCard,
         titleContentColor = TextPrimary,
         title = { Text(if (initial == null) "Nouveau projet" else "Modifier le projet") },
         text = {
@@ -420,6 +431,7 @@ private fun ProjectEditorDialog(
                     onValueChange = { name = it },
                     label = { Text("Nom du projet") },
                     singleLine = true,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -427,6 +439,7 @@ private fun ProjectEditorDialog(
                     onValueChange = { description = it },
                     label = { Text("Description (optionnelle)") },
                     singleLine = true,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -435,6 +448,7 @@ private fun ProjectEditorDialog(
                     label = { Text("Instructions système du projet") },
                     minLines = 3,
                     maxLines = 5,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

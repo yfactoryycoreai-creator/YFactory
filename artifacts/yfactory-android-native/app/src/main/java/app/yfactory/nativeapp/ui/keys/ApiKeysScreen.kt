@@ -232,18 +232,18 @@ fun ApiKeysScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianBg)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(
+            app.yfactory.nativeapp.ui.components.RoundedBackButton(
                 onClick = {
                     if (selectedProvider != null) selectedProviderId = null else onBack()
                 },
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, strings.back, tint = TextPrimary)
-            }
+                contentDescription = strings.back,
+            )
             Text(
                 text = selectedProvider?.name ?: strings.providerCenter,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -251,7 +251,7 @@ fun ApiKeysScreen(
                 maxLines = 1,
             )
         }
-        HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
         if (selectedProvider != null) {
             // Dedicated Provider Detail View with Claude-style Predictive Back
@@ -259,6 +259,7 @@ fun ApiKeysScreen(
             val isConnected = selectedProvider.id in allConfiguredIds || pKeys.isNotEmpty()
             app.yfactory.nativeapp.ui.components.PredictiveBackContainer(
                 enabled = true,
+                screenKey = selectedProvider.id,
                 onBack = { selectedProviderId = null },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
@@ -1944,6 +1945,7 @@ private fun CustomEndpointDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
         containerColor = ObsidianCard,
         title = { Text(if (existing == null) "Nouvel endpoint" else "Modifier l'endpoint", color = TextPrimary) },
         text = {
@@ -1951,20 +1953,21 @@ private fun CustomEndpointDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nom") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (https://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nom") }, singleLine = true, shape = app.yfactory.nativeapp.theme.YFShapes.Control, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (https://...)") }, singleLine = true, shape = app.yfactory.nativeapp.theme.YFShapes.Control, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CatalogProtocol.entries.forEach { p ->
                         SmallChip(p.label, protocol == p) { protocol = p }
                     }
                 }
-                OutlinedTextField(value = modelsCsv, onValueChange = { modelsCsv = it }, label = { Text("IDs modèles (séparés par virgule)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = modelsCsv, onValueChange = { modelsCsv = it }, label = { Text("IDs modèles (séparés par virgule)") }, singleLine = true, shape = app.yfactory.nativeapp.theme.YFShapes.Control, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
                     label = { Text(if (existing == null) "Clé API" else "Nouvelle clé API (opt.)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("En-têtes HTTP chiffrés", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = TextSecondary)
@@ -1977,8 +1980,8 @@ private fun CustomEndpointDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = newHeaderKey, onValueChange = { newHeaderKey = it }, placeholder = { Text("X-Header") }, singleLine = true, modifier = Modifier.weight(0.45f))
-                    OutlinedTextField(value = newHeaderVal, onValueChange = { newHeaderVal = it }, placeholder = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(0.45f))
+                    OutlinedTextField(value = newHeaderKey, onValueChange = { newHeaderKey = it }, placeholder = { Text("X-Header") }, singleLine = true, shape = app.yfactory.nativeapp.theme.YFShapes.Control, modifier = Modifier.weight(0.45f))
+                    OutlinedTextField(value = newHeaderVal, onValueChange = { newHeaderVal = it }, placeholder = { Text("Valeur") }, singleLine = true, shape = app.yfactory.nativeapp.theme.YFShapes.Control, modifier = Modifier.weight(0.45f))
                     IconButton(onClick = {
                         if (newHeaderKey.isNotBlank() && newHeaderVal.isNotBlank()) {
                             headers.add(newHeaderKey.trim() to newHeaderVal.trim())
@@ -2068,9 +2071,9 @@ private fun RoutingTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(ObsidianSurface)
-                        .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                        .border(0.5.dp, ObsidianBorder, RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2092,7 +2095,12 @@ private fun RoutingTabContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     SmallChip(addProviderId, true) { providerMenuOpen = true }
-                    DropdownMenu(expanded = providerMenuOpen, onDismissRequest = { providerMenuOpen = false }, containerColor = ObsidianRaised) {
+                    DropdownMenu(
+                        expanded = providerMenuOpen,
+                        onDismissRequest = { providerMenuOpen = false },
+                        shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+                        containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+                    ) {
                         chatProviders.forEach { cp ->
                             DropdownMenuItem(
                                 text = { Text(cp.name, color = TextPrimary) },
@@ -2111,7 +2119,7 @@ private fun RoutingTabContent(
                     placeholder = { Text("model-id") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = app.yfactory.nativeapp.theme.YFShapes.Control,
                 )
                 IconButton(onClick = {
                     if (addModelId.isNotBlank()) {
@@ -2148,9 +2156,9 @@ private fun TaskRouteRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(ObsidianSurface)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(12.dp))
             .clickable { open = true }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2164,7 +2172,12 @@ private fun TaskRouteRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = ObsidianRaised) {
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+            containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+        ) {
             DropdownMenuItem(
                 text = { Text("Auto (modèle actif)", color = TextSecondary) },
                 onClick = { open = false; onSelect(null) },

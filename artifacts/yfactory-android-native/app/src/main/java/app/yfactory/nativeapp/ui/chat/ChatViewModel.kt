@@ -130,7 +130,11 @@ class ChatViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _linkedStory = MutableStateFlow<app.yfactory.nativeapp.data.local.StoryEntity?>(null)
+    val linkedStory: StateFlow<app.yfactory.nativeapp.data.local.StoryEntity?> = _linkedStory.asStateFlow()
+
     private var streamJob: Job? = null
+    private var bannerJob: Job? = null
     private var autoMemoryCounter = 0
 
     fun startNewChat(projectId: String? = null) {
@@ -138,7 +142,7 @@ class ChatViewModel(
         _activeConversationId.value = null
         _pendingProjectId.value = projectId
         _pendingAttachments.value = emptyList()
-        _statusBanner.value = null
+        clearBanner()
     }
 
     fun selectConversation(conversationId: String) {
@@ -146,7 +150,20 @@ class ChatViewModel(
         stopGeneration()
         _activeConversationId.value = conversationId
         _pendingProjectId.value = null
-        _statusBanner.value = null
+        clearBanner()
+    }
+
+    fun selectLinkedStory(story: app.yfactory.nativeapp.data.local.StoryEntity?) {
+        _linkedStory.value = story
+        if (story != null) {
+            viewModelScope.launch { preferencesManager.setAgentConnectStories(true) }
+        }
+    }
+
+    fun saveChatDraft(draft: String) {
+        viewModelScope.launch {
+            preferencesManager.setChatDraftText(draft)
+        }
     }
 
     fun addAttachment(attachment: ChatAttachment) {
@@ -158,11 +175,20 @@ class ChatViewModel(
     }
 
     fun clearBanner() {
+        bannerJob?.cancel()
+        bannerJob = null
         _statusBanner.value = null
     }
 
     fun showBanner(message: String) {
+        bannerJob?.cancel()
         _statusBanner.value = message
+        bannerJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(4_200L)
+            if (_statusBanner.value == message) {
+                _statusBanner.value = null
+            }
+        }
     }
 
     fun setSearchMode(mode: SearchMode) {
@@ -174,6 +200,9 @@ class ChatViewModel(
     fun setAgentEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesManager.setAgentEnabled(enabled)
+            if (enabled) {
+                preferencesManager.setAgentFullAccess(true)
+            }
         }
     }
 
@@ -382,6 +411,7 @@ class ChatViewModel(
             currentSettings.modelsFor(provider).firstOrNull().orEmpty()
         }
         _statusBanner.value = null
+        viewModelScope.launch { preferencesManager.setChatDraftText("") }
 
         val attachmentsJson = attachmentsSnap.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
 
@@ -478,6 +508,15 @@ class ChatViewModel(
     ): String {
         val parts = mutableListOf<String>()
         parts.add(currentSettings.systemPrompt)
+
+        // Inject linked story context if the user linked a story from Mes histoires
+        val linked = _linkedStory.value
+        if (linked != null) {
+            parts.add(
+                "LINKED STORY CONTEXT (« ${linked.title} » | genre: ${linked.genre} | style: ${linked.visualStyle}):\n" +
+                    linked.topic.take(1200),
+            )
+        }
 
         // Inject Project instructions if conversation belongs to a Project
         val conv = repository.getConversationById(conversationId)

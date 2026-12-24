@@ -1,8 +1,6 @@
 package app.yfactory.nativeapp.ui.chat
 
 import android.Manifest
-import android.app.Activity
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -27,7 +25,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,34 +56,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Animation
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoStories
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.TravelExplore
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -95,8 +65,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -116,6 +84,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -134,7 +103,9 @@ import app.yfactory.nativeapp.data.agent.AgentTaskLog
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.MessageEntity
 import app.yfactory.nativeapp.data.local.ProjectEntity
+import app.yfactory.nativeapp.data.local.StoryEntity
 import app.yfactory.nativeapp.data.model.SearchMode
+import app.yfactory.nativeapp.data.model.StoryChapter
 import app.yfactory.nativeapp.data.remote.ChatAttachment
 import app.yfactory.nativeapp.data.ysearch.ActivitySummary
 import app.yfactory.nativeapp.data.ysearch.TurnSource
@@ -142,19 +113,25 @@ import app.yfactory.nativeapp.theme.GoldBadgeBg
 import app.yfactory.nativeapp.theme.GoldBadgeBorder
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
+import app.yfactory.nativeapp.theme.InputSurface
 import app.yfactory.nativeapp.theme.LocalUiStrings
+import app.yfactory.nativeapp.theme.MenuSurface
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.ObsidianBorder
 import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.ObsidianSurface
 import app.yfactory.nativeapp.theme.OnGold
+import app.yfactory.nativeapp.theme.ScrimColor
+import app.yfactory.nativeapp.theme.SheetSurface
 import app.yfactory.nativeapp.theme.StatusGreen
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
-import app.yfactory.nativeapp.ui.components.GoldIconBadge
+import app.yfactory.nativeapp.theme.YFShapes
+import app.yfactory.nativeapp.ui.components.AutoSaveEffect
+import app.yfactory.nativeapp.ui.components.YFIcons
 import app.yfactory.nativeapp.ui.components.YFactoryDragHandle
 import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
 import app.yfactory.nativeapp.ui.components.pressScale
@@ -185,6 +162,9 @@ fun ChatScreen(
     hasAnySavedKey: Boolean,
     conversationTitle: String,
     activeProject: ProjectEntity?,
+    stories: List<StoryEntity> = emptyList(),
+    linkedStory: StoryEntity? = null,
+    connectedConnectorsCount: Int = 0,
     pendingAttachments: List<ChatAttachment>,
     statusBanner: String?,
     listState: LazyListState,
@@ -200,6 +180,8 @@ fun ChatScreen(
     onToggleAgentYApps: (Boolean) -> Unit = {},
     onToggleAgentYNotes: (Boolean) -> Unit = {},
     onToggleAgentConnectors: (Boolean) -> Unit = {},
+    onSelectLinkedStory: (StoryEntity?) -> Unit = {},
+    onSaveDraft: (String) -> Unit = {},
     onSendMessage: (String, Boolean) -> Unit,
     onStopGeneration: () -> Unit,
     onRegenerateMessage: (MessageEntity) -> Unit,
@@ -215,6 +197,7 @@ fun ChatScreen(
     onOpenAssignProject: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val _keepRefs = listOf(onToggleAgentFullAccess, onToggleAgentImage, onToggleAgentVideo, onToggleAgentSearch, onToggleAgentYApps, onToggleAgentYNotes, onToggleAgentConnectors, onOpenImageTab)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val strings = LocalUiStrings.current
@@ -222,12 +205,37 @@ fun ChatScreen(
     var sourcesSheet by remember { mutableStateOf<SourcesSheetState?>(null) }
     var activitySheet by remember { mutableStateOf<ActivitySheetState?>(null) }
     var showPlusSheet by remember { mutableStateOf(false) }
-    var draft by rememberSaveable { mutableStateOf("") }
-    var imageGenMode by rememberSaveable { mutableStateOf(false) }
+    var showStoryPickerSheet by remember { mutableStateOf(false) }
+
+    var draft by rememberSaveable { mutableStateOf(settings.chatDraftText) }
+    var draftHydrated by rememberSaveable { mutableStateOf(settings.chatDraftText.isNotEmpty()) }
+    LaunchedEffect(settings.chatDraftText) {
+        if (!draftHydrated && draft.isEmpty() && settings.chatDraftText.isNotEmpty()) {
+            draft = settings.chatDraftText
+            draftHydrated = true
+        }
+    }
+    AutoSaveEffect(
+        value = draft,
+        savedValue = settings.chatDraftText,
+        debounceMs = 500L,
+    ) { unsent ->
+        onSaveDraft(unsent)
+    }
+
+    // Individual React-style mode toggles in the composer mode bar
+    var imageMode by rememberSaveable { mutableStateOf(false) }
+    var storiesMode by rememberSaveable { mutableStateOf(false) }
+    var connectorsMode by rememberSaveable { mutableStateOf(false) }
+    var videoEditMode by rememberSaveable { mutableStateOf(false) }
+    var codeVideoMode by rememberSaveable { mutableStateOf(false) }
+
     var speakingMsgId by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraAction by remember { mutableStateOf<String?>(null) } // "photo" | "video"
 
-    // Sleek embedded in-app SpeechRecognizer state (zero external Google Speech popup!)
+    // Sleek embedded in-app SpeechRecognizer state
     var isVoiceListening by remember { mutableStateOf(false) }
     var voicePartialText by remember { mutableStateOf("") }
     var voiceRmsLevel by remember { mutableFloatStateOf(0.15f) }
@@ -358,7 +366,7 @@ fun ChatScreen(
         }
     }
 
-    // Native Android TTS for Read-Aloud & Voice Mode
+    // Native Android TTS for Read-Aloud
     var ttsReady by remember { mutableStateOf(false) }
     val tts = remember(context) {
         TextToSpeech(context) { status ->
@@ -404,6 +412,15 @@ fun ChatScreen(
         }
     }
 
+    val videoPickerFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            onAddAttachment(ChatAttachmentsHelper.loadVideoReference(context, uri))
+            onShowBanner("Vidéo ajoutée au message.")
+        }
+    }
+
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
@@ -417,6 +434,71 @@ fun ChatScreen(
         }
     }
 
+    // Real working CaptureVideo with valid FileProvider URI + graceful fallback to video picker!
+    val captureVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo(),
+    ) { success ->
+        val uri = pendingVideoUri
+        pendingVideoUri = null
+        if (success && uri != null) {
+            onAddAttachment(ChatAttachmentsHelper.loadVideoReference(context, uri))
+            onShowBanner("Vidéo enregistrée et jointe.")
+        }
+    }
+
+    fun launchPhotoCaptureNow() {
+        runCatching {
+            val (uri, _) = ChatAttachmentsHelper.createCameraImageUri(context)
+            pendingCameraUri = uri
+            takePictureLauncher.launch(uri)
+        }.onFailure {
+            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+    }
+
+    fun launchVideoCaptureNow() {
+        val probe = Intent(MediaStore.ACTION_VIDEO_CAPTURE)
+        val hasCameraApp = probe.resolveActivity(context.packageManager) != null
+        if (hasCameraApp) {
+            val launched = runCatching {
+                val (uri, _) = ChatAttachmentsHelper.createCameraVideoUri(context)
+                pendingVideoUri = uri
+                captureVideoLauncher.launch(uri)
+                true
+            }.getOrDefault(false)
+            if (launched) return
+        }
+        // Graceful fallback: open video file picker when no camera capture activity exists
+        runCatching { videoPickerFallbackLauncher.launch(arrayOf("video/*")) }.onFailure {
+            onShowBanner("Aucune application vidéo disponible sur cet appareil.")
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val action = pendingCameraAction
+        pendingCameraAction = null
+        if (granted) {
+            if (action == "video") launchVideoCaptureNow() else launchPhotoCaptureNow()
+        } else if (action == "video") {
+            // Permission declined -> fall back cleanly to picking a video file
+            runCatching { videoPickerFallbackLauncher.launch(arrayOf("video/*")) }
+        } else {
+            onShowBanner("Autorisation caméra requise pour prendre une photo.")
+        }
+    }
+
+    fun requestCameraAndRun(action: String) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            if (action == "video") launchVideoCaptureNow() else launchPhotoCaptureNow()
+        } else {
+            pendingCameraAction = action
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -424,18 +506,6 @@ fun ChatScreen(
             scope.launch {
                 val att = ChatAttachmentsHelper.loadFileAttachment(context, uri)
                 if (att != null) onAddAttachment(att) else onShowBanner("Impossible de lire ce fichier.")
-            }
-        }
-    }
-
-    val recordVideoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val uri = result.data?.data
-            if (uri != null) {
-                onAddAttachment(ChatAttachmentsHelper.loadVideoReference(context, uri))
-                onShowBanner("Vidéo jointe en référence.")
             }
         }
     }
@@ -458,18 +528,17 @@ fun ChatScreen(
             .background(ObsidianBg)
             .imePadding(),
     ) {
-        // Optional subtle active project badge
         if (activeProject != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(ObsidianSurface)
                     .clickable { onOpenAssignProject() }
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Rounded.Folder, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
+                Icon(YFIcons.Folder, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
                 Text(
                     text = "Projet : ${activeProject.name}",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
@@ -529,14 +598,14 @@ fun ChatScreen(
                                 } else null
                             }
                             val sources = remember(isCurrentlyStreamingThis, activeStream?.liveSources, msg.sourcesJson) {
-                                if (isCurrentlyStreamingThis && activeStream != null && activeStream.liveSources.isNotEmpty()) {
+                                if (isCurrentlyStreamingThis && activeStream?.liveSources?.isNotEmpty() == true) {
                                     activeStream.liveSources
                                 } else if (!msg.sourcesJson.isNullOrBlank()) {
                                     runCatching { chatJson.decodeFromString<List<TurnSource>>(msg.sourcesJson) }.getOrDefault(emptyList())
                                 } else emptyList()
                             }
                             val generatedAttachments = remember(isCurrentlyStreamingThis, activeStream?.liveAttachments, msg.attachmentsJson) {
-                                if (isCurrentlyStreamingThis && activeStream != null && activeStream.liveAttachments.isNotEmpty()) {
+                                if (isCurrentlyStreamingThis && activeStream?.liveAttachments?.isNotEmpty() == true) {
                                     activeStream.liveAttachments
                                 } else if (!msg.attachmentsJson.isNullOrBlank()) {
                                     runCatching { chatJson.decodeFromString<List<ChatAttachment>>(msg.attachmentsJson) }.getOrDefault(emptyList())
@@ -579,17 +648,17 @@ fun ChatScreen(
 
         AnimatedVisibility(
             visible = !statusBanner.isNullOrBlank(),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(YFShapes.Control)
                     .background(GoldContainer)
-                    .border(1.dp, GoldPrimary.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .border(0.5.dp, GoldPrimary.copy(alpha = 0.28f), YFShapes.Control)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -599,11 +668,11 @@ fun ChatScreen(
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = YFIcons.Close,
                     contentDescription = strings.cancel,
                     tint = GoldPrimary,
                     modifier = Modifier
-                        .size(16.dp)
+                        .size(15.dp)
                         .clickable { onDismissBanner() },
                 )
             }
@@ -613,7 +682,13 @@ fun ChatScreen(
             draft = draft,
             onDraftChange = { draft = it },
             settings = settings,
-            imageMode = imageGenMode,
+            imageMode = imageMode,
+            storiesMode = storiesMode,
+            connectorsMode = connectorsMode,
+            videoEditMode = videoEditMode,
+            codeVideoMode = codeVideoMode,
+            linkedStory = linkedStory,
+            connectedConnectorsCount = connectedConnectorsCount,
             pendingAttachments = pendingAttachments,
             isStreaming = isStreaming,
             isVoiceListening = isVoiceListening,
@@ -621,28 +696,35 @@ fun ChatScreen(
             voiceRmsLevel = voiceRmsLevel,
             onSearchModeChange = onSearchModeChange,
             onToggleAgentEnabled = onToggleAgentEnabled,
-            onToggleImageMode = { imageGenMode = !imageGenMode },
-            onToggleAgentFullAccess = onToggleAgentFullAccess,
-            onToggleAgentImage = onToggleAgentImage,
-            onToggleAgentStories = onToggleAgentStories,
-            onToggleAgentVideo = onToggleAgentVideo,
-            onToggleAgentSearch = onToggleAgentSearch,
-            onToggleAgentYApps = onToggleAgentYApps,
-            onToggleAgentYNotes = onToggleAgentYNotes,
-            onToggleAgentConnectors = onToggleAgentConnectors,
+            onToggleImageMode = { imageMode = !imageMode },
+            onToggleStoriesMode = {
+                storiesMode = !storiesMode
+                onToggleAgentStories(storiesMode || settings.agentEnabled)
+            },
+            onToggleConnectorsMode = { connectorsMode = !connectorsMode },
+            onToggleVideoEditMode = { videoEditMode = !videoEditMode },
+            onToggleCodeVideoMode = { codeVideoMode = !codeVideoMode },
+            onOpenStoryPicker = { showStoryPickerSheet = true },
+            onClearLinkedStory = { onSelectLinkedStory(null) },
             onOpenPlusMenu = { showPlusSheet = true },
             onRemoveAttachment = onRemoveAttachment,
             onVoiceInput = { toggleVoiceInput() },
             onCancelVoice = { stopInAppVoice(commitPartial = false) },
             onCommitVoice = { stopInAppVoice(commitPartial = true) },
-            onOpenImageTab = onOpenImageTab,
-            onOpenStoriesTab = onOpenStoriesTab,
-            onOpenConnectors = onOpenConnectors,
             onSend = {
-                val toSend = draft
-                val shouldForceImage = imageGenMode && toSend.isNotBlank()
+                val raw = draft.trim()
+                val shouldForceImage = imageMode && !settings.agentEnabled && raw.isNotBlank()
+                val promptWithMode = when {
+                    raw.isBlank() -> raw
+                    !settings.agentEnabled && storiesMode && !imageMode -> "[Mode Mes histoires] $raw"
+                    !settings.agentEnabled && videoEditMode -> "[Mode Montage vidéo] $raw"
+                    !settings.agentEnabled && codeVideoMode -> "[Mode Vidéo par code] $raw"
+                    !settings.agentEnabled && connectorsMode -> "[Mode Connecteurs MCP] $raw"
+                    else -> raw
+                }
                 draft = ""
-                onSendMessage(toSend, shouldForceImage)
+                onSaveDraft("")
+                onSendMessage(promptWithMode, shouldForceImage)
             },
             onStop = onStopGeneration,
         )
@@ -653,13 +735,7 @@ fun ChatScreen(
             onDismiss = { showPlusSheet = false },
             onCamera = {
                 showPlusSheet = false
-                runCatching {
-                    val (uri, _) = ChatAttachmentsHelper.createCameraImageUri(context)
-                    pendingCameraUri = uri
-                    takePictureLauncher.launch(uri)
-                }.onFailure {
-                    onShowBanner("Caméra indisponible sur cet appareil.")
-                }
+                requestCameraAndRun("photo")
             },
             onPhotos = {
                 showPlusSheet = false
@@ -682,12 +758,7 @@ fun ChatScreen(
             },
             onRecordVideo = {
                 showPlusSheet = false
-                val videoIntent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
-                    putExtra(MediaStore.EXTRA_DURATION_LIMIT, 30)
-                }
-                runCatching { recordVideoLauncher.launch(videoIntent) }.onFailure {
-                    onShowBanner("Enregistrement vidéo indisponible.")
-                }
+                requestCameraAndRun("video")
             },
             onAssignProject = {
                 showPlusSheet = false
@@ -701,6 +772,24 @@ fun ChatScreen(
                 showPlusSheet = false
                 onOpenConnectors()
             },
+        )
+    }
+
+    if (showStoryPickerSheet) {
+        StoryPickerBottomSheet(
+            stories = stories,
+            selectedStoryId = linkedStory?.id,
+            languageCode = settings.languageCode,
+            onSelect = { story ->
+                onSelectLinkedStory(story)
+                storiesMode = true
+                showStoryPickerSheet = false
+            },
+            onClear = {
+                onSelectLinkedStory(null)
+                showStoryPickerSheet = false
+            },
+            onDismiss = { showStoryPickerSheet = false },
         )
     }
 
@@ -741,10 +830,10 @@ private fun EmptyWelcomeState(
     ) {
         Box(
             modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .size(66.dp)
+                .clip(RoundedCornerShape(20.dp))
                 .background(ObsidianCard)
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp)),
+                .border(0.5.dp, ObsidianBorder, RoundedCornerShape(20.dp)),
             contentAlignment = Alignment.Center,
         ) {
             YFactoryLogoBadge(size = 56.dp)
@@ -761,7 +850,6 @@ private fun EmptyWelcomeState(
         )
         Spacer(modifier = Modifier.height(22.dp))
 
-        // Exact React 2-row dark pill chips: Row 1 [YApps] [YNotes], Row 2 centered [YMotion]
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -772,18 +860,18 @@ private fun EmptyWelcomeState(
             ) {
                 QuickToolLaunchCard(
                     label = "YApps",
-                    icon = Icons.Rounded.Apps,
+                    icon = YFIcons.LayoutGrid,
                     onClick = onOpenYApps,
                 )
                 QuickToolLaunchCard(
                     label = "YNotes",
-                    icon = Icons.Rounded.Mic,
+                    icon = YFIcons.Mic,
                     onClick = onOpenYNotes,
                 )
             }
             QuickToolLaunchCard(
                 label = "YMotion",
-                icon = Icons.Rounded.Animation,
+                icon = YFIcons.Clapperboard,
                 onClick = onOpenYMotion,
             )
         }
@@ -799,16 +887,17 @@ private fun QuickToolLaunchCard(
 ) {
     Row(
         modifier = modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(100.dp))
+            .height(42.dp)
+            .pressScale(0.96f)
+            .clip(YFShapes.Pill)
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
+            .border(0.5.dp, ObsidianBorder, YFShapes.Pill)
             .clickable { onClick() }
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, contentDescription = label, tint = GoldPrimary, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = label, tint = TextSecondary, modifier = Modifier.size(16.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
@@ -857,24 +946,24 @@ private fun UserMessageBubble(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(82.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp)),
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(16.dp)),
                                     )
                                 }
                             } else {
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(ObsidianCard)
-                                        .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        .border(0.5.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Icon(
-                                        if (att.kind == "video") Icons.Rounded.Videocam else Icons.Rounded.AttachFile,
+                                        if (att.kind == "video") YFIcons.Video else YFIcons.Paperclip,
                                         null,
-                                        tint = GoldPrimary,
+                                        tint = TextSecondary,
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Text(
@@ -892,14 +981,14 @@ private fun UserMessageBubble(
                 Box(
                     modifier = Modifier
                         .widthIn(max = 310.dp)
-                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
+                        .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp))
                         .background(ObsidianRaised)
                         .border(
-                            width = 1.dp,
+                            width = 0.5.dp,
                             color = ObsidianBorder,
-                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+                            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp),
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 15.dp, vertical = 11.dp),
                 ) {
                     Text(
                         text = content,
@@ -938,10 +1027,10 @@ private fun AssistantMessageBlock(
     var contextMenuOpen by remember { mutableStateOf(false) }
     var entered by remember(message.id) { mutableStateOf(false) }
     LaunchedEffect(message.id) { entered = true }
-    val entranceAlpha by animateFloatAsState(
+    val entranceProgress by animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "msg_enter_alpha",
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "msg_enter_progress",
     )
 
     LaunchedEffect(copied) {
@@ -951,18 +1040,22 @@ private fun AssistantMessageBlock(
         }
     }
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier.graphicsLayer {
+            alpha = entranceProgress
+            translationY = (1f - entranceProgress) * 16f
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .combinedClickable(
                     onClick = {},
                     onLongClick = { if (!isStreamingThis && displayContent.isNotBlank()) contextMenuOpen = true },
                 )
                 .padding(horizontal = 2.dp),
         ) {
-            // Gold YFactory badge + model subtitle header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -971,9 +1064,9 @@ private fun AssistantMessageBlock(
                 YFactoryLogoBadge(size = 22.dp)
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(7.dp))
                         .background(GoldBadgeBg)
-                        .border(0.6.dp, GoldBadgeBorder, RoundedCornerShape(6.dp))
+                        .border(0.5.dp, GoldBadgeBorder, RoundedCornerShape(7.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
@@ -1005,7 +1098,6 @@ private fun AssistantMessageBlock(
                 }
             }
 
-            // Interactive Résumé d'activité > card opening ActivitySummaryBottomSheet
             if (activitySummary != null) {
                 ActivitySummaryCard(
                     summary = activitySummary,
@@ -1014,7 +1106,6 @@ private fun AssistantMessageBlock(
                 )
             }
 
-            // Inline Agent-generated images rendered right inside the conversation!
             val inlineImages = remember(generatedAttachments) {
                 generatedAttachments.filter {
                     (it.kind == "generated_image" || it.kind == "image") && !it.localPath.isNullOrBlank()
@@ -1037,9 +1128,9 @@ private fun AssistantMessageBlock(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(YFShapes.Card)
                                     .background(ObsidianCard)
-                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp)),
+                                    .border(0.5.dp, ObsidianBorder, YFShapes.Card),
                             ) {
                                 Image(
                                     bitmap = bmp,
@@ -1048,16 +1139,16 @@ private fun AssistantMessageBlock(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 180.dp, max = 380.dp)
-                                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
+                                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
                                 )
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Image, null, tint = GoldPrimary, modifier = Modifier.size(15.dp))
+                                    Icon(YFIcons.ImageIcon, null, tint = TextSecondary, modifier = Modifier.size(15.dp))
                                     Text(
                                         text = att.name,
                                         style = MaterialTheme.typography.labelSmall,
@@ -1085,7 +1176,7 @@ private fun AssistantMessageBlock(
                                         },
                                         modifier = Modifier.size(28.dp),
                                     ) {
-                                        Icon(Icons.Rounded.Share, "Partager", tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                                        Icon(YFIcons.Share, "Partager", tint = TextPrimary, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -1098,9 +1189,9 @@ private fun AssistantMessageBlock(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(YFShapes.Control)
                         .background(StatusRed.copy(alpha = 0.12f))
-                        .border(1.dp, StatusRed.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .border(0.6.dp, StatusRed.copy(alpha = 0.35f), YFShapes.Control)
                         .padding(12.dp),
                 ) {
                     Text(
@@ -1115,7 +1206,7 @@ private fun AssistantMessageBlock(
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
-            } else if (displayContent.isNotEmpty() || entranceAlpha > 0f) {
+            } else if (displayContent.isNotEmpty()) {
                 StreamingMarkdownText(
                     markdown = displayContent,
                     sources = sources,
@@ -1123,7 +1214,6 @@ private fun AssistantMessageBlock(
                 )
             }
 
-            // Sources pill + sleek non-clipping icon-first action bar + follow-up cards
             if (!isStreamingThis) {
                 if (sources.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1142,7 +1232,7 @@ private fun AssistantMessageBlock(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     CompactActionIcon(
-                        icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        icon = if (copied) YFIcons.Check else YFIcons.Copy,
                         contentDescription = "Copier",
                         tint = if (copied) GoldPrimary else TextTertiary,
                         onClick = {
@@ -1151,13 +1241,13 @@ private fun AssistantMessageBlock(
                         },
                     )
                     CompactActionIcon(
-                        icon = if (isSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                        icon = if (isSpeaking) YFIcons.Square else YFIcons.Volume2,
                         contentDescription = "Lire à voix haute",
                         tint = if (isSpeaking) GoldPrimary else TextTertiary,
                         onClick = onToggleSpeak,
                     )
                     CompactActionIcon(
-                        icon = Icons.Rounded.Share,
+                        icon = YFIcons.Share,
                         contentDescription = "Partager",
                         tint = TextTertiary,
                         onClick = {
@@ -1170,24 +1260,18 @@ private fun AssistantMessageBlock(
                     )
                     CompactFormatBadge(
                         label = "MD",
-                        onClick = {
-                            ReportExporter.shareMarkdownFile(context, conversationTitle, displayContent, sources)
-                        },
+                        onClick = { ReportExporter.shareMarkdownFile(context, conversationTitle, displayContent, sources) },
                     )
                     CompactFormatBadge(
                         label = "PDF",
-                        onClick = {
-                            ReportExporter.printAsPdf(context, conversationTitle, displayContent, sources)
-                        },
+                        onClick = { ReportExporter.printAsPdf(context, conversationTitle, displayContent, sources) },
                     )
                     CompactFormatBadge(
                         label = "DOCX",
-                        onClick = {
-                            DocxExporter.shareDocxFile(context, conversationTitle, displayContent, sources)
-                        },
+                        onClick = { DocxExporter.shareDocxFile(context, conversationTitle, displayContent, sources) },
                     )
                     CompactActionIcon(
-                        icon = Icons.Rounded.Refresh,
+                        icon = YFIcons.RefreshCw,
                         contentDescription = "Régénérer",
                         tint = TextTertiary,
                         onClick = onRegenerate,
@@ -1203,15 +1287,16 @@ private fun AssistantMessageBlock(
             }
         }
 
-        // Long-press context menu
         DropdownMenu(
             expanded = contextMenuOpen,
             onDismissRequest = { contextMenuOpen = false },
-            containerColor = ObsidianRaised,
+            shape = YFShapes.Menu,
+            containerColor = MenuSurface,
+            modifier = Modifier.border(0.5.dp, ObsidianBorder, YFShapes.Menu),
         ) {
             DropdownMenuItem(
                 text = { Text("Copier", color = TextPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = TextSecondary) },
+                leadingIcon = { Icon(YFIcons.Copy, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
                 onClick = {
                     contextMenuOpen = false
                     clipboard.setText(AnnotatedString(displayContent))
@@ -1220,7 +1305,7 @@ private fun AssistantMessageBlock(
             )
             DropdownMenuItem(
                 text = { Text(if (isSpeaking) "Arrêter la lecture" else "Lire à voix haute", color = TextPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.VolumeUp, null, tint = TextSecondary) },
+                leadingIcon = { Icon(YFIcons.Volume2, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
                 onClick = {
                     contextMenuOpen = false
                     onToggleSpeak()
@@ -1228,7 +1313,7 @@ private fun AssistantMessageBlock(
             )
             DropdownMenuItem(
                 text = { Text("Exporter DOCX", color = TextPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.Description, null, tint = GoldPrimary) },
+                leadingIcon = { Icon(YFIcons.FileCode2, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
                 onClick = {
                     contextMenuOpen = false
                     DocxExporter.shareDocxFile(context, conversationTitle, displayContent, sources)
@@ -1236,7 +1321,7 @@ private fun AssistantMessageBlock(
             )
             DropdownMenuItem(
                 text = { Text("Régénérer", color = TextPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = TextSecondary) },
+                leadingIcon = { Icon(YFIcons.RefreshCw, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
                 onClick = {
                     contextMenuOpen = false
                     onRegenerate()
@@ -1256,7 +1341,8 @@ private fun CompactActionIcon(
     Box(
         modifier = Modifier
             .size(32.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .pressScale(0.94f)
+            .clip(RoundedCornerShape(9.dp))
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
@@ -1276,11 +1362,12 @@ private fun CompactFormatBadge(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
+            .pressScale(0.95f)
+            .clip(RoundedCornerShape(8.dp))
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(7.dp))
+            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(8.dp))
             .clickable { onClick() }
-            .padding(horizontal = 7.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1297,13 +1384,26 @@ private fun CompactFormatBadge(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Exact React Agent IA Composer:
+ * - Optional golden active pill strip above mode bar: `Accès complet à l'agent ×` & linked story pill
+ * - Smooth horizontally scrollable mode bar:
+ *   `[Off | Web | Deep]` | `Agent IA` | `Image` | `Mes histoires` | `Connecteurs` | `Montage vidéo` | `Vidéo par code` | `Lier une histoire`
+ * - Tactile rounded composer bar with subtle warm-gold highlight when Agent IA is active
+ * - Dynamic placeholders + `Connecté à vos histoires` footer indicator when Agent IA or Stories is active
+ */
 @Composable
 private fun IsolatedComposer(
     draft: String,
     onDraftChange: (String) -> Unit,
     settings: AppSettings,
     imageMode: Boolean,
+    storiesMode: Boolean,
+    connectorsMode: Boolean,
+    videoEditMode: Boolean,
+    codeVideoMode: Boolean,
+    linkedStory: StoryEntity?,
+    connectedConnectorsCount: Int,
     pendingAttachments: List<ChatAttachment>,
     isStreaming: Boolean,
     isVoiceListening: Boolean,
@@ -1312,30 +1412,55 @@ private fun IsolatedComposer(
     onSearchModeChange: (SearchMode) -> Unit,
     onToggleAgentEnabled: (Boolean) -> Unit,
     onToggleImageMode: () -> Unit,
-    onToggleAgentFullAccess: (Boolean) -> Unit,
-    onToggleAgentImage: (Boolean) -> Unit,
-    onToggleAgentStories: (Boolean) -> Unit,
-    onToggleAgentVideo: (Boolean) -> Unit,
-    onToggleAgentSearch: (Boolean) -> Unit,
-    onToggleAgentYApps: (Boolean) -> Unit,
-    onToggleAgentYNotes: (Boolean) -> Unit,
-    onToggleAgentConnectors: (Boolean) -> Unit,
+    onToggleStoriesMode: () -> Unit,
+    onToggleConnectorsMode: () -> Unit,
+    onToggleVideoEditMode: () -> Unit,
+    onToggleCodeVideoMode: () -> Unit,
+    onOpenStoryPicker: () -> Unit,
+    onClearLinkedStory: () -> Unit,
     onOpenPlusMenu: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onVoiceInput: () -> Unit,
     onCancelVoice: () -> Unit,
     onCommitVoice: () -> Unit,
-    onOpenImageTab: () -> Unit,
-    onOpenStoriesTab: () -> Unit,
-    onOpenConnectors: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
     val strings = LocalUiStrings.current
+    val isAr = settings.languageCode == "ar"
+    val isEn = settings.languageCode == "en"
     val searchMode = settings.searchMode
     val agentEnabled = settings.agentEnabled
+    val effectiveCanStories = agentEnabled || storiesMode
     val canSend = draft.trim().isNotEmpty() || pendingAttachments.isNotEmpty()
-    var showAgentOptionsSheet by remember { mutableStateOf(false) }
+
+    val dynamicPlaceholder = when {
+        agentEnabled ->
+            if (isAr) "اطلب أي مهمة من الوكيل الذكي..."
+            else if (isEn) "Ask AI Agent to run any task..."
+            else "Demandez n'importe quelle tâche à l'Agent IA..."
+        imageMode && !storiesMode ->
+            if (isAr) "صِف الصورة المراد إنشاؤها..."
+            else if (isEn) "Describe the image to generate..."
+            else "Décrivez l'image à générer..."
+        storiesMode && !imageMode ->
+            if (isAr) "صِف القصة، عدد الصور والشخصيات..."
+            else if (isEn) "Describe story, image count & characters..."
+            else "Décrivez histoire, nb images et personnages..."
+        videoEditMode ->
+            if (isAr) "صِف مونتاج الفيديو المطلوب..."
+            else if (isEn) "Describe the video edit..."
+            else "Décrivez le montage vidéo souhaité..."
+        codeVideoMode ->
+            if (isAr) "صِف الفيديو البرمجي المطلوب..."
+            else if (isEn) "Describe the coded video animation..."
+            else "Décrivez la vidéo par code..."
+        connectorsMode ->
+            if (isAr) "اطلب إجراءً عبر الموصلات..."
+            else if (isEn) "Run a task with your connectors..."
+            else "Demandez une action à vos connecteurs..."
+        else -> strings.composerPlaceholder
+    }
 
     Column(
         modifier = Modifier
@@ -1344,21 +1469,87 @@ private fun IsolatedComposer(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Removable pending attachment chips
-        if (pendingAttachments.isNotEmpty()) {
+        // Pending strip: compact golden `Accès complet à l'agent ×` pill + linked story pill + attachments
+        val showPendingStrip = agentEnabled || (effectiveCanStories && linkedStory != null) || pendingAttachments.isNotEmpty()
+        AnimatedVisibility(
+            visible = showPendingStrip,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
+                if (agentEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .clip(YFShapes.Pill)
+                            .background(GoldContainer)
+                            .border(0.6.dp, GoldPrimary.copy(alpha = 0.55f), YFShapes.Pill)
+                            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(YFIcons.ShieldCheck, null, tint = GoldPrimary, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = if (isAr) "صلاحية كاملة للوكيل" else if (isEn) "Full agent access" else "Accès complet à l'agent",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = GoldPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable { onToggleAgentEnabled(false) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(YFIcons.Close, strings.cancel, tint = GoldPrimary, modifier = Modifier.size(12.dp))
+                        }
+                    }
+                }
+
+                if (effectiveCanStories && linkedStory != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(YFShapes.Pill)
+                            .background(ObsidianCard)
+                            .border(0.6.dp, GoldPrimary.copy(alpha = 0.45f), YFShapes.Pill)
+                            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(YFIcons.BookOpen, null, tint = GoldPrimary, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = linkedStory.title.take(24),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable { onClearLinkedStory() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(YFIcons.Close, strings.cancel, tint = TextSecondary, modifier = Modifier.size(12.dp))
+                        }
+                    }
+                }
+
                 pendingAttachments.forEach { att ->
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(ObsidianCard)
-                            .border(1.dp, GoldPrimary.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                            .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            .border(0.6.dp, GoldPrimary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .padding(start = 6.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -1374,15 +1565,15 @@ private fun IsolatedComposer(
                                     bitmap = thumb,
                                     contentDescription = att.name,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)),
+                                    modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)),
                                 )
                             }
                         } else {
                             Icon(
-                                if (att.kind == "video") Icons.Rounded.Videocam else Icons.Rounded.AttachFile,
+                                if (att.kind == "video") YFIcons.Video else YFIcons.Paperclip,
                                 null,
                                 tint = GoldPrimary,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                         Text(
@@ -1392,11 +1583,11 @@ private fun IsolatedComposer(
                             maxLines = 1,
                         )
                         Icon(
-                            Icons.Rounded.Close,
+                            YFIcons.Close,
                             "Retirer",
                             tint = TextTertiary,
                             modifier = Modifier
-                                .size(15.dp)
+                                .size(14.dp)
                                 .clickable { onRemoveAttachment(att.id) },
                         )
                     }
@@ -1404,7 +1595,6 @@ private fun IsolatedComposer(
             }
         }
 
-        // Sleek embedded in-app SpeechRecognizer waveform bar (replaces jarring external Google dialog!)
         AnimatedVisibility(
             visible = isVoiceListening,
             enter = expandVertically() + fadeIn(),
@@ -1419,8 +1609,8 @@ private fun IsolatedComposer(
             )
         }
 
-        // Row 1 (single clean non-clipping row mirroring React):
-        // [Off | Web | Deep] segmented control + independent [✨ Agent IA] pill + independent [🖼️ Image] toggle pill + [Tune]
+        // Exact React Smooth Horizontally Scrollable Mode Bar:
+        // [Off | Web | Deep] | Agent IA | Image | Mes histoires | Connecteurs | Montage vidéo | Vidéo par code | Lier une histoire
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1431,12 +1621,12 @@ private fun IsolatedComposer(
             val effectiveSearch = if (searchMode == SearchMode.AGENT) SearchMode.OFF else searchMode
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(100.dp))
+                    .clip(YFShapes.Pill)
                     .background(ObsidianCard)
                     .border(
-                        1.dp,
-                        if (effectiveSearch != SearchMode.OFF) GoldPrimary.copy(alpha = 0.45f) else ObsidianBorder,
-                        RoundedCornerShape(100.dp),
+                        0.5.dp,
+                        if (effectiveSearch != SearchMode.OFF) GoldPrimary.copy(alpha = 0.5f) else ObsidianBorder,
+                        YFShapes.Pill,
                     )
                     .padding(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1445,23 +1635,27 @@ private fun IsolatedComposer(
                     val selected = effectiveSearch == mode
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(100.dp))
+                            .clip(YFShapes.Pill)
                             .background(if (selected) ObsidianRaised else Color.Transparent)
                             .clickable { onSearchModeChange(mode) }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (mode == SearchMode.WEB) {
                             Icon(
-                                Icons.Rounded.Public,
+                                YFIcons.Globe,
                                 null,
                                 tint = if (selected) GoldPrimary else TextTertiary,
                                 modifier = Modifier.size(12.dp),
                             )
                         }
                         Text(
-                            text = mode.label,
+                            text = when (mode) {
+                                SearchMode.OFF -> if (isAr) "إيقاف" else "Off"
+                                SearchMode.WEB -> if (isAr) "ويب" else "Web"
+                                else -> if (isAr) "عميق" else "Deep"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             ),
@@ -1477,115 +1671,70 @@ private fun IsolatedComposer(
                 }
             }
 
-            // Independent Agent IA toggle pill
-            Row(
-                modifier = Modifier
-                    .pressScale(0.97f)
-                    .clip(RoundedCornerShape(100.dp))
-                    .background(if (agentEnabled) GoldContainer else ObsidianCard)
-                    .border(
-                        1.dp,
-                        if (agentEnabled) GoldPrimary.copy(alpha = 0.6f) else ObsidianBorder,
-                        RoundedCornerShape(100.dp),
-                    )
-                    .clickable { onToggleAgentEnabled(!agentEnabled) }
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = if (agentEnabled) GoldPrimary else TextSecondary,
-                    modifier = Modifier.size(13.dp),
-                )
-                Text(
-                    text = "Agent IA",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (agentEnabled) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = if (agentEnabled) GoldPrimary else TextPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-
-            // Independent Image toggle pill (mirrors React button-chat-pill-image)
-            Row(
-                modifier = Modifier
-                    .pressScale(0.97f)
-                    .clip(RoundedCornerShape(100.dp))
-                    .background(if (imageMode) GoldContainer else ObsidianCard)
-                    .border(
-                        1.dp,
-                        if (imageMode) GoldPrimary.copy(alpha = 0.6f) else ObsidianBorder,
-                        RoundedCornerShape(100.dp),
-                    )
-                    .clickable { onToggleImageMode() }
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Image,
-                    contentDescription = null,
-                    tint = if (imageMode) GoldPrimary else TextSecondary,
-                    modifier = Modifier.size(13.dp),
-                )
-                Text(
-                    text = strings.tabImages,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (imageMode) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = if (imageMode) GoldPrimary else TextPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-
-            if (agentEnabled) {
-                val activeCount = listOf(
-                    settings.effectiveAgentCanImage,
-                    settings.effectiveAgentCanStories,
-                    settings.effectiveAgentCanVideo,
-                    settings.effectiveAgentCanSearch,
-                    settings.effectiveAgentCanYApps,
-                    settings.effectiveAgentCanYNotes,
-                    settings.effectiveAgentCanConnectors,
-                ).count { it }
-                Row(
-                    modifier = Modifier
-                        .pressScale(0.97f)
-                        .clip(RoundedCornerShape(100.dp))
-                        .background(ObsidianCard)
-                        .border(
-                            1.dp,
-                            if (activeCount > 0) GoldPrimary.copy(alpha = 0.45f) else ObsidianBorder,
-                            RoundedCornerShape(100.dp),
-                        )
-                        .clickable { showAgentOptionsSheet = true }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.Tune,
-                        strings.agentPermissionsTitle,
-                        tint = if (activeCount > 0) GoldPrimary else TextSecondary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = "$activeCount/7",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (activeCount > 0) GoldPrimary else TextTertiary,
-                    )
-                }
-            }
-
+            ComposerModePill(
+                label = if (isAr) "الوكيل الشامل" else if (isEn) "AI Agent" else "Agent IA",
+                icon = YFIcons.Wand2,
+                active = agentEnabled,
+                inherited = false,
+                enabled = !isStreaming,
+                onClick = { onToggleAgentEnabled(!agentEnabled) },
+            )
+            ComposerModePill(
+                label = strings.tabImages,
+                icon = YFIcons.ImageIcon,
+                active = imageMode,
+                inherited = !imageMode && agentEnabled,
+                enabled = !isStreaming,
+                onClick = onToggleImageMode,
+            )
+            ComposerModePill(
+                label = strings.tabStories,
+                icon = YFIcons.BookOpen,
+                active = storiesMode,
+                inherited = !storiesMode && agentEnabled,
+                enabled = !isStreaming,
+                onClick = onToggleStoriesMode,
+            )
+            ComposerModePill(
+                label = buildString {
+                    append(strings.connectors)
+                    if (connectedConnectorsCount > 0) append(" ($connectedConnectorsCount)")
+                },
+                icon = YFIcons.Puzzle,
+                active = connectorsMode,
+                inherited = !connectorsMode && agentEnabled,
+                enabled = !isStreaming,
+                onClick = onToggleConnectorsMode,
+            )
+            ComposerModePill(
+                label = if (isAr) "مونتاج الفيديو" else if (isEn) "Video Edit" else "Montage vidéo",
+                icon = YFIcons.Scissors,
+                active = videoEditMode,
+                inherited = !videoEditMode && agentEnabled,
+                enabled = !isStreaming,
+                onClick = onToggleVideoEditMode,
+            )
+            ComposerModePill(
+                label = if (isAr) "فيديو بالكود" else if (isEn) "Code Video" else "Vidéo par code",
+                icon = YFIcons.FileCode2,
+                active = codeVideoMode,
+                inherited = !codeVideoMode && agentEnabled,
+                enabled = !isStreaming,
+                onClick = onToggleCodeVideoMode,
+            )
+            ComposerModePill(
+                label = if (isAr) "ربط قصة" else if (isEn) "Link a story" else "Lier une histoire",
+                icon = YFIcons.Folder,
+                active = linkedStory != null,
+                inherited = false,
+                enabled = !isStreaming,
+                onClick = onOpenStoryPicker,
+            )
             Spacer(modifier = Modifier.width(4.dp))
         }
 
-        // Row 2: [+] circular button | clean non-truncated placeholder | Mic icon | solid gold circular Voice-Wave button
+        // Composer input bar
+        val highlightComposer = agentEnabled || isVoiceListening
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
@@ -1597,24 +1746,24 @@ private fun IsolatedComposer(
                     .pressScale(0.95f)
                     .clip(CircleShape)
                     .background(ObsidianCard)
-                    .border(1.dp, ObsidianBorder, CircleShape)
+                    .border(0.5.dp, ObsidianBorder, CircleShape)
                     .clickable { onOpenPlusMenu() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Add, strings.addToMessage, tint = TextPrimary, modifier = Modifier.size(20.dp))
+                Icon(YFIcons.Plus, strings.addToMessage, tint = TextPrimary, modifier = Modifier.size(19.dp))
             }
 
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(26.dp))
                     .background(ObsidianCard)
                     .border(
-                        1.dp,
-                        if (isVoiceListening) GoldPrimary.copy(alpha = 0.65f) else ObsidianBorder,
-                        RoundedCornerShape(24.dp),
+                        width = if (highlightComposer) 1.dp else 0.5.dp,
+                        color = if (highlightComposer) GoldPrimary.copy(alpha = 0.58f) else ObsidianBorder,
+                        shape = RoundedCornerShape(26.dp),
                     )
-                    .padding(start = 14.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                    .padding(start = 15.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -1626,15 +1775,11 @@ private fun IsolatedComposer(
                 ) {
                     if (draft.isEmpty()) {
                         Text(
-                            text = when {
-                                imageMode && !agentEnabled -> strings.composerPlaceholderImage
-                                agentEnabled -> strings.composerPlaceholderAgent
-                                else -> strings.composerPlaceholder
-                            },
+                            text = dynamicPlaceholder,
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                             color = TextTertiary,
                             maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     BasicTextField(
@@ -1655,17 +1800,17 @@ private fun IsolatedComposer(
                     modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
-                        imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        imageVector = if (isVoiceListening) YFIcons.Square else YFIcons.Mic,
                         contentDescription = "Dictée vocale",
                         tint = if (isVoiceListening) GoldPrimary else TextSecondary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
 
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .pressScale(0.95f)
+                        .pressScale(0.94f)
                         .clip(CircleShape)
                         .background(GoldPrimary)
                         .clickable {
@@ -1679,10 +1824,10 @@ private fun IsolatedComposer(
                 ) {
                     Icon(
                         imageVector = when {
-                            isStreaming -> Icons.Rounded.Stop
-                            canSend -> Icons.Rounded.ArrowUpward
-                            isVoiceListening -> Icons.Rounded.Check
-                            else -> Icons.Rounded.GraphicEq
+                            isStreaming -> YFIcons.Square
+                            canSend -> YFIcons.ArrowUp
+                            isVoiceListening -> YFIcons.Check
+                            else -> YFIcons.AudioLines
                         },
                         contentDescription = when {
                             isStreaming -> "Arrêter"
@@ -1690,115 +1835,95 @@ private fun IsolatedComposer(
                             else -> "Mode vocal"
                         },
                         tint = OnGold,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
         }
-    }
 
-    // Complete Agent Permissions Bottom Sheet (mirrors React `chatAgent.ts` permissions with native DragHandle)
-    if (showAgentOptionsSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        ModalBottomSheet(
-            onDismissRequest = { showAgentOptionsSheet = false },
-            sheetState = sheetState,
-            containerColor = ObsidianSurface,
-            dragHandle = { YFactoryDragHandle() },
+        // Exact React footer hint below composer when Agent IA or Stories is active
+        AnimatedVisibility(
+            visible = effectiveCanStories,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                Icon(YFIcons.BookOpen, null, tint = TextTertiary, modifier = Modifier.size(12.dp))
                 Text(
-                    text = strings.agentPermissionsTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = TextPrimary,
-                )
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.AutoAwesome,
-                    title = "Accès complet à l'agent",
-                    subtitle = "Active toutes les capacités ci-dessous automatiquement.",
-                    checked = settings.agentFullAccess,
-                    onCheckedChange = onToggleAgentFullAccess,
-                )
-                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.Image,
-                    title = "Image",
-                    subtitle = "Générer et éditer des images directement dans le chat (rendu inline).",
-                    checked = settings.effectiveAgentCanImage,
-                    onCheckedChange = { enabled ->
-                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
-                        onToggleAgentImage(enabled)
+                    text = if (linkedStory != null) {
+                        if (isAr) "القصة المربوطة : ${linkedStory.title}"
+                        else if (isEn) "Story linked: ${linkedStory.title}"
+                        else "Histoire liée : ${linkedStory.title}"
+                    } else {
+                        if (isAr) "متصل بقصصك"
+                        else if (isEn) "Connected to your stories"
+                        else "Connecté à vos histoires"
                     },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = TextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.AutoStories,
-                    title = "Mes histoires (Stories)",
-                    subtitle = "Créer/modifier des histoires, scènes, narrations et prompts vidéo.",
-                    checked = settings.effectiveAgentCanStories,
-                    onCheckedChange = { enabled ->
-                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
-                        onToggleAgentStories(enabled)
-                    },
-                )
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.Animation,
-                    title = "Vidéo / YMotion",
-                    subtitle = "Créer des storyboards YMotion et workflows Higgsfield (0 rendu serveur).",
-                    checked = settings.effectiveAgentCanVideo,
-                    onCheckedChange = { enabled ->
-                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
-                        onToggleAgentVideo(enabled)
-                    },
-                )
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.TravelExplore,
-                    title = "YSearch (Web / Deep)",
-                    subtitle = "Recherche web multi-sources avec citations vérifiées.",
-                    checked = settings.effectiveAgentCanSearch,
-                    onCheckedChange = { enabled ->
-                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
-                        onToggleAgentSearch(enabled)
-                    },
-                )
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.Apps,
-                    title = "YApps",
-                    subtitle = "Créer et enregistrer des mini-apps HTML interactives.",
-                    checked = settings.effectiveAgentCanYApps,
-                    onCheckedChange = { enabled ->
-                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
-                        onToggleAgentYApps(enabled)
-                    },
-                )
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.Mic,
-                    title = "YNotes",
-                    subtitle = "Enregistrer et lire vos notes vocales et tâches.",
-                    checked = settings.effectiveAgentCanYNotes,
-                    onCheckedChange = { enabled ->
-                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
-                        onToggleAgentYNotes(enabled)
-                    },
-                )
-                AgentToggleSheetRow(
-                    icon = Icons.Rounded.Hub,
-                    title = "Connecteurs (MCP) & Mémoire",
-                    subtitle = "Exécuter les outils MCP connectés et la mémoire locale.",
-                    checked = settings.effectiveAgentCanConnectors,
-                    onCheckedChange = { enabled ->
-                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
-                        onToggleAgentConnectors(enabled)
-                    },
-                )
-                Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun ComposerModePill(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    inherited: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val bgColor = when {
+        active -> GoldContainer
+        inherited -> GoldContainer.copy(alpha = 0.45f)
+        else -> ObsidianCard
+    }
+    val borderColor = when {
+        active -> GoldPrimary.copy(alpha = 0.65f)
+        inherited -> GoldPrimary.copy(alpha = 0.30f)
+        else -> ObsidianBorder
+    }
+    val contentTint = when {
+        active -> GoldPrimary
+        inherited -> GoldPrimary.copy(alpha = 0.85f)
+        else -> TextPrimary
+    }
+    val iconTint = when {
+        active || inherited -> GoldPrimary
+        else -> TextSecondary
+    }
+    Row(
+        modifier = Modifier
+            .pressScale(0.96f)
+            .clip(YFShapes.Pill)
+            .background(bgColor)
+            .border(0.6.dp, borderColor, YFShapes.Pill)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(13.5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = contentTint,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -1814,14 +1939,13 @@ private fun InAppVoiceWaveformBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(YFShapes.CardCompact)
             .background(GoldBadgeBg)
-            .border(1.dp, GoldPrimary.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .border(0.6.dp, GoldPrimary.copy(alpha = 0.45f), YFShapes.CardCompact)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Animated live audio waveform bars
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1860,7 +1984,7 @@ private fun InAppVoiceWaveformBar(
                 .clickable { onCancel() },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Close, "Annuler", tint = TextSecondary, modifier = Modifier.size(16.dp))
+            Icon(YFIcons.Close, "Annuler", tint = TextSecondary, modifier = Modifier.size(15.dp))
         }
         Box(
             modifier = Modifier
@@ -1870,46 +1994,189 @@ private fun InAppVoiceWaveformBar(
                 .clickable { onCommit() },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Check, "Valider", tint = OnGold, modifier = Modifier.size(16.dp))
+            Icon(YFIcons.Check, "Valider", tint = OnGold, modifier = Modifier.size(15.dp))
         }
     }
 }
 
+/** Exact React `Choisir une histoire` bottom sheet with native Material3 DragHandle & `X / Y images` counts. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AgentToggleSheetRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+private fun StoryPickerBottomSheet(
+    stories: List<StoryEntity>,
+    selectedStoryId: String?,
+    languageCode: String,
+    onSelect: (StoryEntity) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(ObsidianCard)
-            .border(1.dp, if (checked) GoldPrimary.copy(alpha = 0.4f) else ObsidianBorder, RoundedCornerShape(14.dp))
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        GoldIconBadge(
-            icon = icon,
-            containerSize = 34.dp,
-            iconSize = 18.dp,
-            iconTint = if (checked) GoldPrimary else TextTertiary,
-            backgroundColor = if (checked) GoldBadgeBg else ObsidianRaised,
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+    val isAr = languageCode == "ar"
+    val isEn = languageCode == "en"
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(stories, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) stories
+        else stories.filter {
+            it.title.lowercase().contains(q) || it.topic.lowercase().contains(q)
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = OnGold, checkedTrackColor = GoldPrimary),
-        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = YFShapes.Sheet,
+        containerColor = SheetSurface,
+        scrimColor = ScrimColor,
+        dragHandle = { YFactoryDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isAr) "اختر قصة من قصصك" else if (isEn) "Choose a story" else "Choisir une histoire",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (selectedStoryId != null) {
+                    Text(
+                        text = if (isAr) "إزالة" else if (isEn) "Detach" else "Retirer",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = StatusRed,
+                        modifier = Modifier
+                            .clip(YFShapes.Pill)
+                            .clickable { onClear() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(YFShapes.Control)
+                    .background(InputSurface)
+                    .border(0.5.dp, ObsidianBorder, YFShapes.Control)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(YFIcons.Search, null, tint = TextTertiary, modifier = Modifier.size(16.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = if (isAr) "ابحث في قصصك..." else if (isEn) "Search your stories..." else "Rechercher vos histoires...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextTertiary,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+                        cursorBrush = SolidColor(GoldPrimary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(
+                        YFIcons.Close,
+                        null,
+                        tint = TextTertiary,
+                        modifier = Modifier.size(15.dp).clickable { query = "" },
+                    )
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                Text(
+                    text = if (isAr) "لا توجد قصص محفوظة بعد." else if (isEn) "No saved stories yet." else "Aucune histoire enregistrée pour le moment.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(vertical = 22.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filtered, key = { it.id }) { story ->
+                        val chapters = remember(story.chaptersJson) {
+                            runCatching { chatJson.decodeFromString<List<StoryChapter>>(story.chaptersJson) }.getOrDefault(emptyList())
+                        }
+                        val totalScenes = maxOf(chapters.size, story.targetSceneCount)
+                        val renderedImages = chapters.count { !it.imagePath.isNullOrBlank() }
+                        val selected = story.id == selectedStoryId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressScale(0.98f)
+                                .clip(YFShapes.CardCompact)
+                                .background(if (selected) GoldContainer else ObsidianCard)
+                                .border(
+                                    width = if (selected) 0.9.dp else 0.5.dp,
+                                    color = if (selected) GoldPrimary.copy(alpha = 0.65f) else ObsidianBorder,
+                                    shape = YFShapes.CardCompact,
+                                )
+                                .clickable { onSelect(story) }
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (selected) GoldBadgeBg else ObsidianRaised)
+                                    .border(0.5.dp, ObsidianBorder, RoundedCornerShape(11.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    YFIcons.BookOpen,
+                                    null,
+                                    tint = if (selected) GoldPrimary else TextSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = story.title.ifBlank { "Histoire sans titre" },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "$renderedImages / $totalScenes ${if (isAr) "صور" else "images"} · ${story.genre}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (selected) {
+                                Icon(YFIcons.Check, null, tint = GoldPrimary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
     }
 }
 
@@ -1931,14 +2198,17 @@ private fun ComposerPlusBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = YFShapes.Sheet,
+        containerColor = SheetSurface,
+        scrimColor = ScrimColor,
         dragHandle = { YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -1946,18 +2216,18 @@ private fun ComposerPlusBottomSheet(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = TextPrimary,
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SheetActionTile(strings.camera, Icons.Rounded.CameraAlt, onCamera, Modifier.weight(1f))
-                SheetActionTile(strings.photos, Icons.Rounded.PhotoLibrary, onPhotos, Modifier.weight(1f))
-                SheetActionTile(strings.files, Icons.Rounded.AttachFile, onFiles, Modifier.weight(1f))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SheetActionTile(strings.camera, YFIcons.Camera, onCamera, Modifier.weight(1f))
+                SheetActionTile(strings.photos, YFIcons.ImageIcon, onPhotos, Modifier.weight(1f))
+                SheetActionTile(strings.files, YFIcons.Paperclip, onFiles, Modifier.weight(1f))
             }
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-            SheetActionRow(strings.pasteClipboard, Icons.Rounded.ContentPaste, onPasteClipboard)
-            SheetActionRow(strings.recordVideo, Icons.Rounded.Videocam, onRecordVideo)
-            SheetActionRow(strings.addToProject, Icons.Rounded.Folder, onAssignProject)
-            SheetActionRow(strings.tabStories, Icons.Rounded.AutoStories, onOpenStories)
-            SheetActionRow(strings.connectors, Icons.Rounded.Hub, onOpenConnectors)
-            Spacer(modifier = Modifier.height(16.dp))
+            SheetActionRow(strings.pasteClipboard, YFIcons.Clipboard, onPasteClipboard)
+            SheetActionRow(strings.recordVideo, YFIcons.Video, onRecordVideo)
+            SheetActionRow(strings.addToProject, YFIcons.FolderPlus, onAssignProject)
+            SheetActionRow(strings.tabStories, YFIcons.BookOpen, onOpenStories)
+            SheetActionRow(strings.connectors, YFIcons.Puzzle, onOpenConnectors)
+            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 }
@@ -1972,15 +2242,24 @@ private fun SheetActionTile(
     Column(
         modifier = modifier
             .pressScale(0.96f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(YFShapes.CardCompact)
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .border(0.5.dp, ObsidianBorder, YFShapes.CardCompact)
             .clickable { onClick() }
-            .padding(vertical = 14.dp, horizontal = 6.dp),
+            .padding(vertical = 15.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        GoldIconBadge(icon = icon, contentDescription = label, containerSize = 40.dp, iconSize = 20.dp, cornerRadius = 12.dp)
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(ObsidianRaised)
+                .border(0.5.dp, ObsidianBorder, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = label, tint = TextPrimary, modifier = Modifier.size(19.dp))
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
@@ -2001,15 +2280,15 @@ private fun SheetActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .pressScale(0.98f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(YFShapes.Control)
             .background(ObsidianCard)
-            .border(0.75.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+            .border(0.5.dp, ObsidianBorder, YFShapes.Control)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        GoldIconBadge(icon = icon, containerSize = 32.dp, iconSize = 17.dp, cornerRadius = 9.dp)
+        Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
     }
 }
@@ -2026,14 +2305,17 @@ fun AgentTasksBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = YFShapes.Sheet,
+        containerColor = SheetSurface,
+        scrimColor = ScrimColor,
         dragHandle = { YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2069,10 +2351,10 @@ fun AgentTasksBottomSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(YFShapes.CardCompact)
                             .background(ObsidianCard)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
+                            .border(0.5.dp, ObsidianBorder, YFShapes.CardCompact)
+                            .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2090,7 +2372,7 @@ fun AgentTasksBottomSheet(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 }
@@ -2109,14 +2391,17 @@ fun AssignProjectSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = YFShapes.Sheet,
+        containerColor = SheetSurface,
+        scrimColor = ScrimColor,
         dragHandle = { YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -2125,7 +2410,7 @@ fun AssignProjectSheet(
                 color = TextPrimary,
             )
             if (currentProjectId != null) {
-                SheetActionRow("Retirer du projet actuel", Icons.Rounded.Close) { onSelect(null) }
+                SheetActionRow("Retirer du projet actuel", YFIcons.Close) { onSelect(null) }
             }
             if (projects.isEmpty()) {
                 Text(
@@ -2140,11 +2425,12 @@ fun AssignProjectSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .pressScale(0.98f)
+                            .clip(YFShapes.CardCompact)
                             .background(if (selected) GoldContainer else ObsidianCard)
-                            .border(1.dp, if (selected) GoldPrimary else ObsidianBorder, RoundedCornerShape(12.dp))
+                            .border(0.6.dp, if (selected) GoldPrimary else ObsidianBorder, YFShapes.CardCompact)
                             .clickable { onSelect(proj.id) }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -2156,11 +2442,11 @@ fun AssignProjectSheet(
                                 Text(proj.description, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        if (selected) Icon(Icons.Rounded.Check, null, tint = GoldPrimary, modifier = Modifier.size(18.dp))
+                        if (selected) Icon(YFIcons.Check, null, tint = GoldPrimary, modifier = Modifier.size(17.dp))
                     }
                 }
             }
-            SheetActionRow("+ Gérer / Créer un projet", Icons.Rounded.Add, onCreateProjectClick)
+            SheetActionRow("+ Gérer / Créer un projet", YFIcons.Plus, onCreateProjectClick)
             Spacer(modifier = Modifier.height(14.dp))
         }
     }

@@ -376,6 +376,7 @@ private fun MarkdownTableBlock(
 private fun AnnotatedString.Builder.appendPlainWithCitations(
     text: String,
     sourceByIndex: Map<Int, TurnSource>,
+    palette: app.yfactory.nativeapp.theme.YFactoryColorPalette,
     onCitationClick: ((Int) -> Unit)?,
 ) {
     if (sourceByIndex.isEmpty() || !text.contains('[')) {
@@ -395,8 +396,8 @@ private fun AnnotatedString.Builder.appendPlainWithCitations(
             val extraCount = indices.count { it in sourceByIndex } - 1
             val badgeLabel = if (extraCount > 0) " ${firstSource.publisherLabel} +$extraCount " else " ${firstSource.publisherLabel} "
             val pillStyle = SpanStyle(
-                color = GoldPrimary,
-                background = GoldContainer,
+                color = palette.goldPrimary,
+                background = palette.goldContainer,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -430,35 +431,36 @@ private fun buildInlineAnnotatedString(
     sourceByIndex: Map<Int, TurnSource>,
     onCitationClick: ((Int) -> Unit)?,
 ): AnnotatedString {
-    return remember(text, sourceByIndex) {
+    val palette = app.yfactory.nativeapp.theme.LocalYFactoryColors.current
+    return remember(text, sourceByIndex, palette) {
         val spans = MarkdownParser.parseInline(text)
         buildAnnotatedString {
             spans.forEach { span ->
                 when (span) {
-                    is InlineSpan.Plain -> appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
-                    is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = TextPrimary)) {
-                        appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
+                    is InlineSpan.Plain -> appendPlainWithCitations(span.text, sourceByIndex, palette, onCitationClick)
+                    is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.textPrimary)) {
+                        appendPlainWithCitations(span.text, sourceByIndex, palette, onCitationClick)
                     }
                     is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
+                        appendPlainWithCitations(span.text, sourceByIndex, palette, onCitationClick)
                     }
                     is InlineSpan.BoldItalic -> withStyle(
                         SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic),
                     ) {
-                        appendPlainWithCitations(span.text, sourceByIndex, onCitationClick)
+                        appendPlainWithCitations(span.text, sourceByIndex, palette, onCitationClick)
                     }
                     is InlineSpan.Code -> withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 13.5.sp,
-                            background = ObsidianRaised,
-                            color = GoldPrimary,
+                            background = palette.raised,
+                            color = palette.goldPrimary,
                         ),
                     ) {
                         append(" ${span.text} ")
                     }
                     is InlineSpan.Strike -> withStyle(
-                        SpanStyle(textDecoration = TextDecoration.LineThrough, color = app.yfactory.nativeapp.theme.TextTertiary),
+                        SpanStyle(textDecoration = TextDecoration.LineThrough, color = palette.textTertiary),
                     ) {
                         append(span.text)
                     }
@@ -467,7 +469,7 @@ private fun buildInlineAnnotatedString(
                             url = span.url,
                             styles = TextLinkStyles(
                                 style = SpanStyle(
-                                    color = GoldPrimary,
+                                    color = palette.goldPrimary,
                                     textDecoration = TextDecoration.Underline,
                                 ),
                             ),
