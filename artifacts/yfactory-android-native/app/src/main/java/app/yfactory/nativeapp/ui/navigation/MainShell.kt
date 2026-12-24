@@ -113,6 +113,8 @@ import app.yfactory.nativeapp.ui.chat.ChatViewModel
 import app.yfactory.nativeapp.ui.chat.DocxExporter
 import app.yfactory.nativeapp.ui.chat.ModelPickerSheet
 import app.yfactory.nativeapp.ui.chat.ReportExporter
+import app.yfactory.nativeapp.ui.components.LucideSquarePen
+import app.yfactory.nativeapp.ui.components.SharedAppHeader
 import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
 import app.yfactory.nativeapp.ui.connectors.ConnectorsScreen
 import app.yfactory.nativeapp.ui.keys.ApiKeysScreen
@@ -160,6 +162,7 @@ fun MainShell(viewModel: ChatViewModel) {
     val ymotions by yFactoryApp.batch4Repository.observeYMotions().collectAsState(initial = emptyList())
     val mcpServers by yFactoryApp.batch4Repository.observeMcpServers().collectAsState(initial = emptyList())
     val memories by yFactoryApp.batch4Repository.observeMemories().collectAsState(initial = emptyList())
+    val skills by yFactoryApp.batch4Repository.observeSkills().collectAsState(initial = emptyList())
     val activeConversationId by viewModel.activeConversationId.collectAsState()
     val pendingProjectId by viewModel.pendingProjectId.collectAsState()
     val messages by viewModel.messages.collectAsState()
@@ -230,7 +233,7 @@ fun MainShell(viewModel: ChatViewModel) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ObsidianSurface)
+                .background(ObsidianBg)
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
@@ -261,7 +264,9 @@ fun MainShell(viewModel: ChatViewModel) {
                     vaultManager = viewModel.vaultManager,
                     database = yFactoryApp.database,
                     preferencesManager = yFactoryApp.preferencesManager,
+                    activeSkillCount = skills.count { it.isActive },
                     onSaveSystemPrompt = viewModel::saveSystemPrompt,
+                    onOpenSkills = { activeSubScreen = SubScreen.SKILLS },
                     onOpenApiKeys = { activeSubScreen = SubScreen.API_KEYS },
                     onOpenMemory = { activeSubScreen = SubScreen.MEMORY },
                     onOpenProfile = { activeSubScreen = SubScreen.ACCOUNT },
@@ -437,18 +442,18 @@ fun MainShell(viewModel: ChatViewModel) {
                 .fillMaxSize()
                 .background(ObsidianBg),
         ) {
-            // Render Chat top bar strictly when Agent tab is active (no double headers on Image / Stories!)
+            // Exact React top bar: Agent gets [≡ | ● model ⌄ | SquarePen + ⋮]; Image & Mes histoires share [Y YFactory | 🌐 Avatar ⚙️]
             if (activeTab == WorkspaceTab.AGENT) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(ObsidianSurface)
+                        .background(ObsidianBg)
                         .statusBarsPadding(),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .height(54.dp)
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -460,7 +465,7 @@ fun MainShell(viewModel: ChatViewModel) {
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(100.dp))
-                                    .background(ObsidianRaised)
+                                    .background(ObsidianCard)
                                     .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
                                     .clickable { showModelPicker = true }
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -490,7 +495,12 @@ fun MainShell(viewModel: ChatViewModel) {
                                 activeTab = WorkspaceTab.AGENT
                             },
                         ) {
-                            Icon(Icons.Rounded.Add, "Nouvelle discussion", tint = GoldPrimary)
+                            Icon(
+                                imageVector = LucideSquarePen,
+                                contentDescription = "Nouvelle discussion",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(19.dp),
+                            )
                         }
 
                         // Complete top ⋮ Chat Menu
@@ -571,7 +581,27 @@ fun MainShell(viewModel: ChatViewModel) {
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
+            } else {
+                SharedAppHeader(
+                    settings = settings,
+                    onSelectLanguage = { code ->
+                        scope.launch { yFactoryApp.preferencesManager.setLanguageCode(code) }
+                    },
+                    onOpenSettings = { activeSubScreen = SubScreen.SETTINGS },
+                    onOpenSkills = { activeSubScreen = SubScreen.SKILLS },
+                    onOpenProfile = { activeSubScreen = SubScreen.ACCOUNT },
+                    onSignOutOrAccount = {
+                        if (settings.authMode == "google") {
+                            scope.launch {
+                                viewModel.vaultManager.clearAuthToken()
+                                yFactoryApp.preferencesManager.signOutAccount()
+                            }
+                        } else {
+                            activeSubScreen = SubScreen.ACCOUNT
+                        }
+                    },
+                )
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -640,8 +670,8 @@ fun MainShell(viewModel: ChatViewModel) {
                 }
             }
 
-            // Sleek 3-tab bottom navigation bar
-            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+            // Exact 3-tab bottom navigation bar matching React: Image | Agent | Mes histoires
+            HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -653,7 +683,7 @@ fun MainShell(viewModel: ChatViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BottomTabItem(uiStrings.tabImages, Icons.Rounded.Image, activeTab == WorkspaceTab.IMAGE, { activeTab = WorkspaceTab.IMAGE }, Modifier.weight(1f))
-                    BottomTabItem(uiStrings.tabAgent, Icons.Rounded.AutoAwesome, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
+                    BottomTabItem(uiStrings.tabAgent, Icons.Rounded.ChatBubbleOutline, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
                     BottomTabItem(uiStrings.tabStories, Icons.Rounded.AutoStories, activeTab == WorkspaceTab.STORIES, { activeTab = WorkspaceTab.STORIES }, Modifier.weight(1f))
                 }
             }
@@ -717,26 +747,20 @@ private fun BottomTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tint = if (selected) GoldPrimary else TextTertiary
+    val tint = if (selected) GoldPrimary else TextSecondary
     Column(
-        modifier = modifier.fillMaxHeight().clickable { onClick() },
+        modifier = modifier
+            .fillMaxHeight()
+            .clickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(100.dp))
-                .background(if (selected) GoldContainer else Color.Transparent)
-                .padding(horizontal = 14.dp, vertical = 3.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, label, tint = tint, modifier = Modifier.size(20.dp))
-        }
-        Spacer(modifier = Modifier.height(2.dp))
+        Icon(icon, label, tint = tint, modifier = Modifier.size(19.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
             color = tint,

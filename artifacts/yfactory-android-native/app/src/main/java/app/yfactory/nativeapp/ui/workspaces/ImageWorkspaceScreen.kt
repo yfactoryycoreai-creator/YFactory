@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -44,16 +43,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +83,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.yfactory.nativeapp.YFactoryApp
@@ -94,7 +92,6 @@ import app.yfactory.nativeapp.data.local.GeneratedImageEntity
 import app.yfactory.nativeapp.data.local.LocalImageStorage
 import app.yfactory.nativeapp.data.local.PreferencesManager
 import app.yfactory.nativeapp.data.local.StudioRepository
-import app.yfactory.nativeapp.data.model.StoryLanguage
 import app.yfactory.nativeapp.data.remote.AiProviderRouter
 import app.yfactory.nativeapp.data.remote.ImageAspectRatio
 import app.yfactory.nativeapp.data.remote.ImageGenerationClient
@@ -112,7 +109,6 @@ import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
-import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
 import kotlinx.coroutines.launch
 
 private const val IMAGE_PROMPT_CHAR_LIMIT = 20_000
@@ -121,6 +117,13 @@ private enum class ImageStudioMode(val label: String) {
     CREATE("Créer"),
     EDIT("Modifier"),
 }
+
+private val REACT_IMAGE_RATIOS = listOf(
+    ImageAspectRatio.SQUARE,
+    ImageAspectRatio.PORTRAIT,
+    ImageAspectRatio.LANDSCAPE,
+    ImageAspectRatio.TALL,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -135,9 +138,14 @@ fun ImageWorkspaceScreen(
     onSwitchToAgent: () -> Unit,
     onOpenDrawer: () -> Unit = {},
 ) {
+    val _unusedRouter = providerRouter
+    val _unusedSwitch = onSwitchToAgent
+    val _unusedDrawer = onOpenDrawer
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val gallery by studioRepository.observeImages().collectAsState(initial = emptyList())
+    val isAr = settings.languageCode == "ar"
+    val isEn = settings.languageCode == "en"
 
     val availableModels = remember(settings, configuredProviders) {
         imageClient.availableImageModels(settings, configuredProviders, includeFreeAndAuto = true)
@@ -147,8 +155,6 @@ fun ImageWorkspaceScreen(
     }
 
     var studioMode by remember { mutableStateOf(ImageStudioMode.CREATE) }
-    var promptLang by remember { mutableStateOf(StoryLanguage.fromId(settings.languageCode)) }
-    var showLangMenu by remember { mutableStateOf(false) }
 
     // Create state
     var selectedOption by remember(availableModels, settings.imageProviderId, settings.imageModelId) {
@@ -161,12 +167,13 @@ fun ImageWorkspaceScreen(
     }
     var prompt by remember { mutableStateOf("") }
     var aspectRatio by remember { mutableStateOf(ImageAspectRatio.SQUARE) }
-    var stylePreset by remember { mutableStateOf(ImageStylePreset.PHOTOREALISTIC) }
     var batchCount by remember { mutableIntStateOf(1) }
     var isGenerating by remember { mutableStateOf(false) }
     var batchProgressLabel by remember { mutableStateOf("") }
-    var isEnhancing by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
+    var showRatioMenu by remember { mutableStateOf(false) }
+    var showCountMenu by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
 
     // Edit state
     var editSourcePath by remember { mutableStateOf<String?>(null) }
@@ -204,311 +211,176 @@ fun ImageWorkspaceScreen(
         }
     }
 
-    Column(
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(ObsidianSurface)
-                .statusBarsPadding(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                IconButton(onClick = onOpenDrawer) {
-                    Icon(Icons.Rounded.Menu, "Menu", tint = TextPrimary)
-                }
-                YFactoryLogoBadge(size = 24.dp)
-                Spacer(modifier = Modifier.width(2.dp))
-                Text(
-                    text = "Studio Image",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Box {
+        item(key = "studio_header", span = { GridItemSpan(2) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+
+                // Row directly below shared header: [🖼️ Créer | 🪄 Modifier] segmented bar + circular [🕒] history button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(100.dp))
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(ObsidianCard)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-                            .clickable { showLangMenu = true }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(Icons.Rounded.Language, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = promptLang.id.uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = TextPrimary,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showLangMenu,
-                        onDismissRequest = { showLangMenu = false },
-                        containerColor = ObsidianRaised,
-                    ) {
-                        StoryLanguage.entries.forEach { lang ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = lang.label,
-                                        color = if (lang == promptLang) GoldPrimary else TextPrimary,
+                        ImageStudioMode.entries.forEach { tab ->
+                            val selected = studioMode == tab
+                            val label = when (tab) {
+                                ImageStudioMode.CREATE -> if (isAr) "إنشاء" else if (isEn) "Create" else "Créer"
+                                ImageStudioMode.EDIT -> if (isAr) "تعديل" else if (isEn) "Edit" else "Modifier"
+                            }
+                            val icon = if (tab == ImageStudioMode.CREATE) Icons.Rounded.Image else Icons.Rounded.AutoFixHigh
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (selected) ObsidianRaised else Color.Transparent)
+                                    .border(
+                                        1.dp,
+                                        if (selected) ObsidianBorder else Color.Transparent,
+                                        RoundedCornerShape(11.dp),
                                     )
-                                },
-                                onClick = {
-                                    promptLang = lang
-                                    showLangMenu = false
-                                },
-                            )
+                                    .clickable {
+                                        studioMode = tab
+                                        statusMessage = null
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (selected) TextPrimary else TextSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) TextPrimary else TextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
-                }
-                if (gallery.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clip(RoundedCornerShape(100.dp))
-                            .background(GoldContainer)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = "${gallery.size}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = GoldPrimary,
-                        )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-            }
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(ObsidianBg),
-            contentPadding = PaddingValues(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item(key = "studio_header", span = { GridItemSpan(2) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-
-                // Segmented Mode Switcher: Créer | Modifier
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ObsidianSurface)
-                        .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    ImageStudioMode.entries.forEach { tab ->
-                        val selected = studioMode == tab
+                    // Circular [🕒] History button on the right
+                    Box {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) GoldContainer else Color.Transparent)
-                                .clickable {
-                                    studioMode = tab
-                                    statusMessage = null
-                                }
-                                .padding(vertical = 8.dp),
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(ObsidianCard)
+                                .border(1.dp, ObsidianBorder, CircleShape)
+                                .clickable { showHistorySheet = true },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = if (selected) GoldPrimary else TextSecondary,
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = "Historique",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(19.dp),
                             )
+                        }
+                        if (gallery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(GoldPrimary)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (gallery.size > 99) "99+" else "${gallery.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = OnGold,
+                                )
+                            }
                         }
                     }
                 }
 
                 if (studioMode == ImageStudioMode.CREATE) {
-                    // ==================== CREATE STUDIO ====================
+                    // ==================== CREATE CARD (Exact React 1:1) ====================
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(ObsidianCard)
                             .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        OutlinedTextField(
-                            value = prompt,
-                            onValueChange = { if (it.length <= IMAGE_PROMPT_CHAR_LIMIT) prompt = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = {
-                                Text(
-                                    text = when (promptLang) {
-                                        StoryLanguage.AR -> "صف الصورة التي تريد إنشاءها..."
-                                        StoryLanguage.EN -> "Describe the image you want to create..."
-                                        StoryLanguage.FR -> "Décrivez l'image à créer..."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextTertiary,
-                                )
-                            },
-                            minLines = 3,
-                            maxLines = 6,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = GoldPrimary,
-                                unfocusedBorderColor = ObsidianBorder,
-                                focusedContainerColor = ObsidianSurface,
-                                unfocusedContainerColor = ObsidianSurface,
-                                cursorColor = GoldPrimary,
-                            ),
-                        )
-
-                        // Character counter + AI enhance
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedTextField(
+                                value = prompt,
+                                onValueChange = { if (it.length <= IMAGE_PROMPT_CHAR_LIMIT) prompt = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = {
+                                    Text(
+                                        text = when {
+                                            isAr -> "صف الصورة التي تريد إنشاءها..."
+                                            isEn -> "Describe the image you want to generate..."
+                                            else -> "Décrivez l'image que vous souhaitez générer..."
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextTertiary,
+                                    )
+                                },
+                                minLines = 3,
+                                maxLines = 6,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = GoldPrimary,
+                                    unfocusedBorderColor = ObsidianBorder,
+                                    focusedContainerColor = ObsidianSurface,
+                                    unfocusedContainerColor = ObsidianSurface,
+                                    cursorColor = GoldPrimary,
+                                ),
+                            )
                             Text(
-                                text = "${formatCount(prompt.length)} / 20 000",
+                                text = "${prompt.length}/$IMAGE_PROMPT_CHAR_LIMIT",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (prompt.length > 18_500) StatusRed else TextTertiary,
+                                modifier = Modifier.align(Alignment.End),
                             )
-                            Row(
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(100.dp))
-                                    .background(ObsidianRaised)
-                                    .border(1.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(100.dp))
-                                    .clickable(enabled = !isEnhancing && prompt.isNotBlank()) {
-                                        isEnhancing = true
-                                        statusMessage = null
-                                        scope.launch {
-                                            val appCtx = context.applicationContext as? YFactoryApp
-                                            val target = providerRouter.resolveBestChatTarget(settings)
-                                            if (target == null) {
-                                                statusError = true
-                                                statusMessage = "Ajoutez un modèle texte dans le Centre des fournisseurs pour améliorer le prompt."
-                                            } else {
-                                                val skillsCue = appCtx?.batch4Repository?.buildSkillsSystemDirective("image").orEmpty()
-                                                val sys = buildString {
-                                                    append("You are an expert visual prompt director. Rewrite the user idea into one rich, vivid, detailed image generation prompt (respecting the user's intent, target language hint: ${promptLang.label}). Output ONLY the improved prompt text, no quotes, no preamble.")
-                                                    if (skillsCue.isNotBlank()) {
-                                                        append("\n\n")
-                                                        append(skillsCue)
-                                                    }
-                                                }
-                                                val improved = providerRouter.completeJson(
-                                                    provider = target.first,
-                                                    modelId = target.second,
-                                                    settings = settings,
-                                                    systemPrompt = sys,
-                                                    userPrompt = prompt.trim(),
-                                                    temperature = 0.7,
-                                                    maxTokens = 320,
-                                                    timeoutMs = 24_000L,
-                                                )
-                                                if (!improved.isNullOrBlank()) {
-                                                    prompt = improved.trim().take(IMAGE_PROMPT_CHAR_LIMIT)
-                                                    statusError = false
-                                                    statusMessage = "Prompt amélioré avec ${target.first.shortName} et vos compétences actives."
-                                                } else {
-                                                    statusError = true
-                                                    statusMessage = "Impossible d'améliorer le prompt pour le moment."
-                                                }
-                                            }
-                                            isEnhancing = false
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                if (isEnhancing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = GoldPrimary)
-                                } else {
-                                    Icon(Icons.Rounded.AutoFixHigh, null, tint = GoldPrimary, modifier = Modifier.size(15.dp))
-                                }
-                                Text(
-                                    text = "Améliorer (IA)",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = GoldPrimary,
-                                )
-                            }
                         }
 
-                        // Aspect Ratio chips
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ImageAspectRatio.entries.forEach { ratio ->
-                                StudioChip(ratio.label, aspectRatio == ratio) { aspectRatio = ratio }
-                            }
-                        }
-
-                        // Style Preset chips
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ImageStylePreset.entries.forEach { style ->
-                                StudioChip(style.label, stylePreset == style) { stylePreset = style }
-                            }
-                        }
-
-                        // Engine selector + Batch count (1 / 2 / 4)
+                        // 3 compact side-by-side dropdown pickers: Modèle | Format | Nombre
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(40.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(ObsidianSurface)
-                                        .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
-                                        .clickable { showModelMenu = true }
-                                        .padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Tune, null, tint = GoldPrimary, modifier = Modifier.size(15.dp))
-                                    Text(
-                                        text = selectedOption.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                            // 1. Modèle
+                            Box(modifier = Modifier.weight(1.35f)) {
+                                CompactDropdownField(
+                                    label = if (isAr) "النموذج" else if (isEn) "Model" else "Modèle",
+                                    value = selectedOption.label.substringBefore(" ("),
+                                    onClick = { showModelMenu = true },
+                                )
                                 DropdownMenu(
                                     expanded = showModelMenu,
                                     onDismissRequest = { showModelMenu = false },
@@ -517,19 +389,21 @@ fun ImageWorkspaceScreen(
                                     availableModels.forEach { opt ->
                                         DropdownMenuItem(
                                             text = {
-                                                Column {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(if (opt.isFree || opt.isAuto) StatusGreen else GoldPrimary),
+                                                    )
                                                     Text(
                                                         text = opt.label,
                                                         color = if (opt.id == selectedOption.id) GoldPrimary else TextPrimary,
                                                         style = MaterialTheme.typography.bodySmall,
                                                     )
-                                                    if (opt.isFree) {
-                                                        Text(
-                                                            text = if (opt.isAuto) "Sélection intelligente + secours gratuit" else "Sans clé API",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = StatusGreen,
-                                                        )
-                                                    }
                                                 }
                                             },
                                             onClick = {
@@ -545,7 +419,7 @@ fun ImageWorkspaceScreen(
                                         )
                                     }
                                     DropdownMenuItem(
-                                        text = { Text("+ Configurer une clé (Gemini, OpenAI…)", color = GoldPrimary, style = MaterialTheme.typography.labelSmall) },
+                                        text = { Text("+ Configurer une clé API", color = GoldPrimary, style = MaterialTheme.typography.labelSmall) },
                                         onClick = {
                                             showModelMenu = false
                                             onOpenApiKeys()
@@ -554,52 +428,81 @@ fun ImageWorkspaceScreen(
                                 }
                             }
 
-                            // Batch selector: 1 / 2 / 4
-                            Row(
-                                modifier = Modifier
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianSurface)
-                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                listOf(1, 2, 4).forEach { count ->
-                                    val selected = batchCount == count
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(if (selected) GoldContainer else Color.Transparent)
-                                            .clickable { batchCount = count }
-                                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                                    ) {
-                                        Text(
-                                            text = "×$count",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            ),
-                                            color = if (selected) GoldPrimary else TextSecondary,
+                            // 2. Format
+                            Box(modifier = Modifier.weight(0.85f)) {
+                                CompactDropdownField(
+                                    label = if (isAr) "المقاس" else if (isEn) "Ratio" else "Format",
+                                    value = aspectRatio.label,
+                                    onClick = { showRatioMenu = true },
+                                )
+                                DropdownMenu(
+                                    expanded = showRatioMenu,
+                                    onDismissRequest = { showRatioMenu = false },
+                                    containerColor = ObsidianRaised,
+                                ) {
+                                    REACT_IMAGE_RATIOS.forEach { ratio ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = ratio.label,
+                                                    color = if (ratio == aspectRatio) GoldPrimary else TextPrimary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            },
+                                            onClick = {
+                                                aspectRatio = ratio
+                                                showRatioMenu = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 3. Nombre
+                            Box(modifier = Modifier.weight(0.85f)) {
+                                CompactDropdownField(
+                                    label = if (isAr) "العدد" else if (isEn) "Count" else "Nombre",
+                                    value = "$batchCount",
+                                    onClick = { showCountMenu = true },
+                                )
+                                DropdownMenu(
+                                    expanded = showCountMenu,
+                                    onDismissRequest = { showCountMenu = false },
+                                    containerColor = ObsidianRaised,
+                                ) {
+                                    listOf(1, 2, 4).forEach { cnt ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (cnt == 1) "1 image" else "$cnt images",
+                                                    color = if (cnt == batchCount) GoldPrimary else TextPrimary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            },
+                                            onClick = {
+                                                batchCount = cnt
+                                                showCountMenu = false
+                                            },
                                         )
                                     }
                                 }
                             }
                         }
 
-                        // Primary Generate button
+                        // Full-width gold Générer button
                         val opt = selectedOption
+                        val canGenerate = !isGenerating && prompt.isNotBlank()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isGenerating || prompt.isBlank()) GoldPrimary.copy(alpha = 0.5f) else GoldPrimary)
-                                .clickable(enabled = !isGenerating && prompt.isNotBlank()) {
+                                .background(if (canGenerate) GoldPrimary else GoldPrimary.copy(alpha = 0.45f))
+                                .clickable(enabled = canGenerate) {
                                     isGenerating = true
                                     statusMessage = null
                                     val promptSnap = prompt.trim()
                                     val ratioSnap = aspectRatio
-                                    val styleSnap = stylePreset
                                     val countSnap = batchCount
                                     scope.launch {
                                         val appCtx = context.applicationContext as? YFactoryApp
@@ -607,13 +510,13 @@ fun ImageWorkspaceScreen(
                                         var successCount = 0
                                         var lastErr: String? = null
                                         for (i in 1..countSnap) {
-                                            batchProgressLabel = if (countSnap > 1) "Image $i / $countSnap…" else "Création en cours…"
+                                            batchProgressLabel = if (countSnap > 1) "Génération ($i/$countSnap)…" else "Génération…"
                                             val seed = (System.nanoTime().toInt() + i * 7919) and 0x7FFFFFFF
                                             val res = imageClient.generateImageWithOption(
                                                 option = opt,
                                                 prompt = skillPrompt,
                                                 aspectRatio = ratioSnap,
-                                                style = styleSnap,
+                                                style = ImageStylePreset.NONE,
                                                 settings = settings,
                                                 configuredProviders = configuredProviders,
                                                 seed = seed,
@@ -628,7 +531,7 @@ fun ImageWorkspaceScreen(
                                                         providerId = generated.providerId,
                                                         modelId = generated.modelId,
                                                         aspectRatio = ratioSnap.id,
-                                                        stylePreset = styleSnap.label,
+                                                        stylePreset = ImageStylePreset.NONE.label,
                                                         width = generated.width,
                                                         height = generated.height,
                                                         createdAt = System.currentTimeMillis(),
@@ -637,19 +540,19 @@ fun ImageWorkspaceScreen(
                                                 )
                                                 successCount += 1
                                             }.onFailure { err ->
-                                                lastErr = err.message ?: "Échec de création."
+                                                lastErr = err.message ?: "Échec de génération."
                                             }
                                         }
                                         if (successCount > 0) {
                                             statusError = false
                                             statusMessage = if (countSnap > 1) {
-                                                "$successCount / $countSnap images enregistrées dans votre galerie."
+                                                "$successCount / $countSnap images enregistrées."
                                             } else {
-                                                "Image enregistrée dans votre galerie."
+                                                "Image générée et enregistrée."
                                             }
                                         } else {
                                             statusError = true
-                                            statusMessage = lastErr ?: "Impossible de créer l'image."
+                                            statusMessage = lastErr ?: "Impossible de générer l'image."
                                         }
                                         isGenerating = false
                                         batchProgressLabel = ""
@@ -662,15 +565,13 @@ fun ImageWorkspaceScreen(
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = OnGold)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = batchProgressLabel.ifBlank { "Création en cours…" },
+                                    text = batchProgressLabel.ifBlank { "Génération…" },
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = OnGold,
                                 )
                             } else {
-                                Icon(Icons.Rounded.AutoAwesome, null, tint = OnGold, modifier = Modifier.size(17.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (batchCount > 1) "Créer $batchCount images" else "Créer l'image",
+                                    text = if (isAr) "توليد" else if (isEn) "Generate" else "Générer",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = OnGold,
                                 )
@@ -678,22 +579,16 @@ fun ImageWorkspaceScreen(
                         }
                     }
                 } else {
-                    // ==================== EDIT STUDIO ====================
+                    // ==================== EDIT CARD (Clean React 1:1) ====================
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(ObsidianCard)
                             .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = "Source de l'image",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary,
-                        )
-                        // 3 Exact Source Buttons: Caméra | Galerie | Choisir récente
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -717,9 +612,9 @@ fun ImageWorkspaceScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(4f / 3f)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(ObsidianSurface)
-                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp)),
+                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp)),
                             ) {
                                 LocalBitmapThumbnail(
                                     filePath = if (showingBefore) editSourcePath else editResultPath,
@@ -728,14 +623,13 @@ fun ImageWorkspaceScreen(
                                     maxDim = 1280,
                                     modifier = Modifier.fillMaxSize(),
                                 )
-                                // Avant / Après toggle pill when result exists
                                 if (!editResultPath.isNullOrBlank()) {
                                     Row(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(8.dp)
                                             .clip(RoundedCornerShape(100.dp))
-                                            .background(Color(0xCC0B0B0E))
+                                            .background(Color(0xCC0E0E11))
                                             .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
                                             .padding(2.dp),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -770,80 +664,39 @@ fun ImageWorkspaceScreen(
                                         .padding(6.dp)
                                         .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xCC0B0B0E)),
+                                        .background(Color(0xCC0E0E11)),
                                 ) {
                                     Icon(Icons.Rounded.Close, "Retirer", tint = TextPrimary, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
 
-                        OutlinedTextField(
-                            value = editPrompt,
-                            onValueChange = { editPrompt = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = {
-                                Text(
-                                    text = "Décrivez les modifications souhaitées…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextTertiary,
-                                )
-                            },
-                            minLines = 2,
-                            maxLines = 4,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = GoldPrimary,
-                                unfocusedBorderColor = ObsidianBorder,
-                                focusedContainerColor = ObsidianSurface,
-                                unfocusedContainerColor = ObsidianSurface,
-                                cursorColor = GoldPrimary,
-                            ),
-                        )
-
-                        // Edit model selector
                         if (editModels.isEmpty()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(GoldContainer)
-                                    .border(1.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .background(ObsidianSurface)
+                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
                                     .clickable { onOpenApiKeys() }
-                                    .padding(10.dp),
+                                    .padding(11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(Icons.Rounded.Edit, null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "Ajoutez une clé Gemini ou OpenAI pour retoucher une photo.",
+                                    text = "Ajoutez une clé Gemini ou OpenAI dans Clés API pour modifier une image.",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = GoldPrimary,
+                                    color = TextSecondary,
                                 )
                             }
                         } else {
                             Box(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(40.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(ObsidianSurface)
-                                        .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
-                                        .clickable { showEditModelMenu = true }
-                                        .padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Tune, null, tint = GoldPrimary, modifier = Modifier.size(15.dp))
-                                    Text(
-                                        text = selectedEditModel?.label ?: editModels.first().label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                CompactDropdownField(
+                                    label = "Modèle",
+                                    value = selectedEditModel?.label ?: editModels.first().label,
+                                    onClick = { showEditModelMenu = true },
+                                )
                                 DropdownMenu(
                                     expanded = showEditModelMenu,
                                     onDismissRequest = { showEditModelMenu = false },
@@ -867,6 +720,30 @@ fun ImageWorkspaceScreen(
                                 }
                             }
                         }
+
+                        OutlinedTextField(
+                            value = editPrompt,
+                            onValueChange = { editPrompt = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = {
+                                Text(
+                                    text = "Décrivez les modifications souhaitées...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextTertiary,
+                                )
+                            },
+                            minLines = 2,
+                            maxLines = 4,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = GoldPrimary,
+                                unfocusedBorderColor = ObsidianBorder,
+                                focusedContainerColor = ObsidianSurface,
+                                unfocusedContainerColor = ObsidianSurface,
+                                cursorColor = GoldPrimary,
+                            ),
+                        )
 
                         val canRunEdit = !isEditing && !editSourcePath.isNullOrBlank() && editPrompt.isNotBlank() && editModels.isNotEmpty()
                         Row(
@@ -909,7 +786,7 @@ fun ImageWorkspaceScreen(
                                                 ),
                                             )
                                             statusError = false
-                                            statusMessage = "Retouche terminée et enregistrée."
+                                            statusMessage = "Modification terminée et enregistrée."
                                         }.onFailure { err ->
                                             statusError = true
                                             statusMessage = err.message ?: "Échec de la retouche."
@@ -923,11 +800,9 @@ fun ImageWorkspaceScreen(
                             if (isEditing) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = OnGold)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Application de la retouche…", color = OnGold, fontWeight = FontWeight.SemiBold)
+                                Text("Modification en cours…", color = OnGold, fontWeight = FontWeight.SemiBold)
                             } else {
-                                Icon(Icons.Rounded.AutoFixHigh, null, tint = OnGold, modifier = Modifier.size(17.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Appliquer la modification", color = OnGold, fontWeight = FontWeight.SemiBold)
+                                Text("Modifier l'image", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
                             }
                         }
                     }
@@ -940,6 +815,32 @@ fun ImageWorkspaceScreen(
                         color = if (statusError) StatusRed else StatusGreen,
                     )
                 }
+
+                // Section header: Générations récentes + (N) badge
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (isAr) "أحدث التوليدات" else if (isEn) "Recent generations" else "Générations récentes",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(100.dp))
+                            .background(ObsidianCard)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "${gallery.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                        )
+                    }
+                }
             }
         }
 
@@ -951,38 +852,25 @@ fun ImageWorkspaceScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(ObsidianCard)
                         .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-                        .padding(24.dp),
+                        .padding(vertical = 32.dp, horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = Icons.Rounded.Image,
                         contentDescription = null,
-                        tint = GoldPrimary.copy(alpha = 0.7f),
-                        modifier = Modifier.size(30.dp),
+                        tint = TextTertiary,
+                        modifier = Modifier.size(28.dp),
                     )
                     Text(
-                        text = "Votre galerie est vide",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                    )
-                    Text(
-                        text = "Créez votre première image gratuitement avec Pollinations ou avec vos propres clés d'accès.",
+                        text = if (isAr) "ستظهر الصور المولّدة هنا." else if (isEn) "Your generated images will appear here." else "Vos images générées apparaîtront ici.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                     )
                 }
             }
         } else {
-            item(key = "gallery_title", span = { GridItemSpan(2) }) {
-                Text(
-                    text = "Historique (${gallery.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            items(gallery, key = { it.id }) { img ->
+            items(gallery.take(12), key = { it.id }) { img ->
                 GalleryImageTile(
                     image = img,
                     onClick = { previewImage = img },
@@ -993,6 +881,53 @@ fun ImageWorkspaceScreen(
         item(key = "bottom_space", span = { GridItemSpan(2) }) {
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (showHistorySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = sheetState,
+            containerColor = ObsidianSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Historique des images (${gallery.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                )
+                if (gallery.isEmpty()) {
+                    Text(
+                        text = "Aucune image enregistrée pour le moment.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.height(420.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(gallery, key = { "hist_${it.id}" }) { img ->
+                            GalleryImageTile(
+                                image = img,
+                                onClick = {
+                                    showHistorySheet = false
+                                    previewImage = img
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
         }
     }
 
@@ -1107,8 +1042,53 @@ fun ImageWorkspaceScreen(
     }
 }
 
-private fun formatCount(n: Int): String =
-    n.toString().reversed().chunked(3).joinToString(" ").reversed()
+@Composable
+private fun CompactDropdownField(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = TextTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(ObsidianSurface)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                .clickable { onClick() }
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = TextSecondary,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
 
 @Composable
 private fun SourceButton(
@@ -1134,31 +1114,6 @@ private fun SourceButton(
             color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun StudioChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(100.dp))
-            .background(if (selected) GoldContainer else ObsidianSurface)
-            .border(1.dp, if (selected) GoldPrimary else ObsidianBorder, RoundedCornerShape(100.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = if (selected) GoldPrimary else TextSecondary,
-            maxLines = 1,
         )
     }
 }

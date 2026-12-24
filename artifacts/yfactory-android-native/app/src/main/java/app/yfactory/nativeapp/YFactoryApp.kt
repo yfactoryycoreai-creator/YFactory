@@ -31,7 +31,7 @@ class YFactoryApp : Application() {
     val batch4Repository: Batch4Repository by lazy { Batch4Repository(database.batch4Dao(), vaultManager) }
     val preferencesManager: PreferencesManager by lazy { PreferencesManager(this) }
     val providerRouter: AiProviderRouter by lazy { AiProviderRouter(vaultManager) }
-    val googleAuthClient: GoogleAuthClient by lazy { GoogleAuthClient(providerRouter.httpClient) }
+    val googleAuthClient: GoogleAuthClient by lazy { GoogleAuthClient(providerRouter.httpClient, this) }
     val imageClient: ImageGenerationClient by lazy {
         ImageGenerationClient(this, vaultManager, providerRouter)
     }
