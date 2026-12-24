@@ -453,13 +453,18 @@ private fun YMotionCreatorSheet(
     onDismiss: () -> Unit,
     onCreate: (String, YMotionTrack, String, String) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     var topic by remember { mutableStateOf("") }
     var track by remember { mutableStateOf(YMotionTrack.DOCUMENTARY) }
     var aspectRatio by remember { mutableStateOf("9:16") }
     var lang by remember { mutableStateOf("fr") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = ObsidianSurface) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianSurface,
+        dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),

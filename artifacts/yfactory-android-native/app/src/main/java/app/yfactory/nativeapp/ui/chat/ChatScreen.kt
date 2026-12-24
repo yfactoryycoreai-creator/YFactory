@@ -1,22 +1,33 @@
 package app.yfactory.nativeapp.ui.chat
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Bundle
 import android.provider.MediaStore
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,6 +57,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Animation
@@ -92,6 +104,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,6 +128,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import app.yfactory.nativeapp.data.agent.AgentTaskLog
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.MessageEntity
@@ -123,8 +138,11 @@ import app.yfactory.nativeapp.data.model.SearchMode
 import app.yfactory.nativeapp.data.remote.ChatAttachment
 import app.yfactory.nativeapp.data.ysearch.ActivitySummary
 import app.yfactory.nativeapp.data.ysearch.TurnSource
+import app.yfactory.nativeapp.theme.GoldBadgeBg
+import app.yfactory.nativeapp.theme.GoldBadgeBorder
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
+import app.yfactory.nativeapp.theme.LocalUiStrings
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.ObsidianBorder
 import app.yfactory.nativeapp.theme.ObsidianCard
@@ -136,10 +154,14 @@ import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.ui.components.GoldIconBadge
+import app.yfactory.nativeapp.ui.components.YFactoryDragHandle
 import app.yfactory.nativeapp.ui.components.YFactoryLogoBadge
+import app.yfactory.nativeapp.ui.components.pressScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.Locale
 
 private val chatJson = Json { ignoreUnknownKeys = true }
@@ -147,6 +169,11 @@ private val chatJson = Json { ignoreUnknownKeys = true }
 private data class SourcesSheetState(
     val sources: List<TurnSource>,
     val highlightedIndex: Int? = null,
+)
+
+private data class ActivitySheetState(
+    val summary: ActivitySummary,
+    val sources: List<TurnSource>,
 )
 
 @Composable
@@ -166,8 +193,14 @@ fun ChatScreen(
     onSearchModeChange: (SearchMode) -> Unit,
     onToggleAgentEnabled: (Boolean) -> Unit = {},
     onToggleAgentFullAccess: (Boolean) -> Unit,
+    onToggleAgentImage: (Boolean) -> Unit = {},
     onToggleAgentStories: (Boolean) -> Unit,
-    onSendMessage: (String) -> Unit,
+    onToggleAgentVideo: (Boolean) -> Unit = {},
+    onToggleAgentSearch: (Boolean) -> Unit = {},
+    onToggleAgentYApps: (Boolean) -> Unit = {},
+    onToggleAgentYNotes: (Boolean) -> Unit = {},
+    onToggleAgentConnectors: (Boolean) -> Unit = {},
+    onSendMessage: (String, Boolean) -> Unit,
     onStopGeneration: () -> Unit,
     onRegenerateMessage: (MessageEntity) -> Unit,
     onAddAttachment: (ChatAttachment) -> Unit,
@@ -184,13 +217,146 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val strings = LocalUiStrings.current
     val activeStream = streamingState
     var sourcesSheet by remember { mutableStateOf<SourcesSheetState?>(null) }
+    var activitySheet by remember { mutableStateOf<ActivitySheetState?>(null) }
     var showPlusSheet by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var imageGenMode by rememberSaveable { mutableStateOf(false) }
     var speakingMsgId by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Sleek embedded in-app SpeechRecognizer state (zero external Google Speech popup!)
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voicePartialText by remember { mutableStateOf("") }
+    var voiceRmsLevel by remember { mutableFloatStateOf(0.15f) }
+    var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    fun stopInAppVoice(commitPartial: Boolean) {
+        runCatching { speechRecognizer?.stopListening() }
+        runCatching { speechRecognizer?.cancel() }
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = null
+        if (commitPartial && voicePartialText.isNotBlank()) {
+            val spoken = voicePartialText.trim()
+            draft = if (draft.isBlank()) spoken else "$draft $spoken"
+        }
+        isVoiceListening = false
+        voicePartialText = ""
+        voiceRmsLevel = 0.15f
+    }
+
+    fun startInAppVoiceRecognition() {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            onShowBanner("Reconnaissance vocale intégrée indisponible sur cet appareil.")
+            return
+        }
+        stopInAppVoice(commitPartial = false)
+        val sr = SpeechRecognizer.createSpeechRecognizer(context)
+        speechRecognizer = sr
+        isVoiceListening = true
+        voicePartialText = ""
+        voiceRmsLevel = 0.2f
+
+        sr.setRecognitionListener(
+            object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isVoiceListening = true
+                }
+
+                override fun onBeginningOfSpeech() = Unit
+
+                override fun onRmsChanged(rmsdB: Float) {
+                    voiceRmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0.12f, 1f)
+                }
+
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                override fun onEndOfSpeech() = Unit
+
+                override fun onError(error: Int) {
+                    val keepPartial = voicePartialText.trim()
+                    stopInAppVoice(commitPartial = keepPartial.isNotEmpty())
+                    if (keepPartial.isEmpty() && error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_CLIENT) {
+                        onShowBanner("Dictée vocale interrompue (code $error).")
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (!spoken.isNullOrEmpty()) {
+                        draft = if (draft.isBlank()) spoken else "$draft $spoken"
+                        voicePartialText = ""
+                    }
+                    stopInAppVoice(commitPartial = false)
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (!partial.isNullOrEmpty()) {
+                        voicePartialText = partial
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            },
+        )
+
+        val localeTag = when (settings.languageCode) {
+            "ar" -> "ar-SA"
+            "en" -> "en-US"
+            "de" -> "de-DE"
+            "es" -> "es-ES"
+            else -> "fr-FR"
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching { sr.startListening(intent) }.onFailure {
+            stopInAppVoice(commitPartial = false)
+            onShowBanner("Impossible de démarrer le microphone.")
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startInAppVoiceRecognition()
+        } else {
+            onShowBanner("Autorisation microphone requise pour la dictée vocale.")
+        }
+    }
+
+    fun toggleVoiceInput() {
+        if (isVoiceListening) {
+            stopInAppVoice(commitPartial = true)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startInAppVoiceRecognition()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { speechRecognizer?.destroy() }
+            speechRecognizer = null
+        }
+    }
 
     // Native Android TTS for Read-Aloud & Voice Mode
     var ttsReady by remember { mutableStateOf(false) }
@@ -226,7 +392,7 @@ fun ChatScreen(
         speakingMsgId = msgId
     }
 
-    // Activity launchers for composer + menu & microphone
+    // Activity launchers for composer + menu
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -271,30 +437,6 @@ fun ChatScreen(
                 onAddAttachment(ChatAttachmentsHelper.loadVideoReference(context, uri))
                 onShowBanner("Vidéo jointe en référence.")
             }
-        }
-    }
-
-    val speechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                ?.trim()
-            if (!spoken.isNullOrEmpty()) {
-                draft = if (draft.isBlank()) spoken else "$draft $spoken"
-            }
-        }
-    }
-
-    fun launchVoiceInput() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Parlez maintenant…")
-        }
-        runCatching { speechLauncher.launch(intent) }.onFailure {
-            onShowBanner("Dictée vocale indisponible sur cet appareil.")
         }
     }
 
@@ -373,7 +515,11 @@ fun ChatScreen(
                                     runCatching { chatJson.decodeFromString<List<ChatAttachment>>(msg.attachmentsJson) }.getOrDefault(emptyList())
                                 } else emptyList()
                             }
-                            UserMessageBubble(content = displayContent, attachments = atts)
+                            UserMessageBubble(
+                                content = displayContent,
+                                attachments = atts,
+                                modifier = Modifier.animateItem(),
+                            )
                         } else {
                             val activitySummary = remember(isCurrentlyStreamingThis, activeStream?.activitySummary, msg.activitySummaryJson) {
                                 if (isCurrentlyStreamingThis && activeStream?.activitySummary != null) {
@@ -387,6 +533,13 @@ fun ChatScreen(
                                     activeStream.liveSources
                                 } else if (!msg.sourcesJson.isNullOrBlank()) {
                                     runCatching { chatJson.decodeFromString<List<TurnSource>>(msg.sourcesJson) }.getOrDefault(emptyList())
+                                } else emptyList()
+                            }
+                            val generatedAttachments = remember(isCurrentlyStreamingThis, activeStream?.liveAttachments, msg.attachmentsJson) {
+                                if (isCurrentlyStreamingThis && activeStream != null && activeStream.liveAttachments.isNotEmpty()) {
+                                    activeStream.liveAttachments
+                                } else if (!msg.attachmentsJson.isNullOrBlank()) {
+                                    runCatching { chatJson.decodeFromString<List<ChatAttachment>>(msg.attachmentsJson) }.getOrDefault(emptyList())
                                 } else emptyList()
                             }
                             val followUps = remember(isCurrentlyStreamingThis, msg.followUpsJson) {
@@ -403,15 +556,20 @@ fun ChatScreen(
                                 isSpeaking = speakingMsgId == msg.id,
                                 activitySummary = activitySummary,
                                 sources = sources,
+                                generatedAttachments = generatedAttachments,
                                 followUps = followUps,
                                 onToggleSpeak = { toggleSpeak(msg.id, displayContent) },
+                                onOpenActivitySheet = {
+                                    activitySummary?.let { activitySheet = ActivitySheetState(it, sources) }
+                                },
                                 onOpenSources = { highlight ->
                                     if (sources.isNotEmpty()) {
                                         sourcesSheet = SourcesSheetState(sources, highlight)
                                     }
                                 },
-                                onSelectFollowUp = onSendMessage,
+                                onSelectFollowUp = { q -> onSendMessage(q, false) },
                                 onRegenerate = { onRegenerateMessage(msg) },
+                                modifier = Modifier.animateItem(),
                             )
                         }
                     }
@@ -442,7 +600,7 @@ fun ChatScreen(
                 )
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Fermer",
+                    contentDescription = strings.cancel,
                     tint = GoldPrimary,
                     modifier = Modifier
                         .size(16.dp)
@@ -454,33 +612,37 @@ fun ChatScreen(
         IsolatedComposer(
             draft = draft,
             onDraftChange = { draft = it },
-            searchMode = settings.searchMode,
-            agentEnabled = settings.agentEnabled,
+            settings = settings,
             imageMode = imageGenMode,
-            agentFullAccess = settings.agentFullAccess,
-            agentConnectStories = settings.agentConnectStories,
             pendingAttachments = pendingAttachments,
             isStreaming = isStreaming,
+            isVoiceListening = isVoiceListening,
+            voicePartialText = voicePartialText,
+            voiceRmsLevel = voiceRmsLevel,
             onSearchModeChange = onSearchModeChange,
             onToggleAgentEnabled = onToggleAgentEnabled,
             onToggleImageMode = { imageGenMode = !imageGenMode },
             onToggleAgentFullAccess = onToggleAgentFullAccess,
+            onToggleAgentImage = onToggleAgentImage,
             onToggleAgentStories = onToggleAgentStories,
+            onToggleAgentVideo = onToggleAgentVideo,
+            onToggleAgentSearch = onToggleAgentSearch,
+            onToggleAgentYApps = onToggleAgentYApps,
+            onToggleAgentYNotes = onToggleAgentYNotes,
+            onToggleAgentConnectors = onToggleAgentConnectors,
             onOpenPlusMenu = { showPlusSheet = true },
             onRemoveAttachment = onRemoveAttachment,
-            onVoiceInput = { launchVoiceInput() },
+            onVoiceInput = { toggleVoiceInput() },
+            onCancelVoice = { stopInAppVoice(commitPartial = false) },
+            onCommitVoice = { stopInAppVoice(commitPartial = true) },
             onOpenImageTab = onOpenImageTab,
             onOpenStoriesTab = onOpenStoriesTab,
             onOpenConnectors = onOpenConnectors,
             onSend = {
                 val toSend = draft
+                val shouldForceImage = imageGenMode && toSend.isNotBlank()
                 draft = ""
-                if (imageGenMode && toSend.isNotBlank() && !settings.agentEnabled) {
-                    onToggleAgentEnabled(true)
-                    onSendMessage("Génère une image : $toSend")
-                } else {
-                    onSendMessage(toSend)
-                }
+                onSendMessage(toSend, shouldForceImage)
             },
             onStop = onStopGeneration,
         )
@@ -549,6 +711,14 @@ fun ChatScreen(
             onDismiss = { sourcesSheet = null },
         )
     }
+
+    activitySheet?.let { sheet ->
+        ActivitySummaryBottomSheet(
+            summary = sheet.summary,
+            sources = sheet.sources,
+            onDismiss = { activitySheet = null },
+        )
+    }
 }
 
 @Composable
@@ -559,7 +729,7 @@ private fun EmptyWelcomeState(
     onOpenYNotes: () -> Unit,
     onOpenYMotion: () -> Unit,
 ) {
-    // Keep unused parameters cleanly referenced without rendering the removed yellow CTA
+    val strings = LocalUiStrings.current
     val _unusedKeys = hasAnySavedKey
     val _unusedOpen = onOpenApiKeys
     Column(
@@ -569,7 +739,6 @@ private fun EmptyWelcomeState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // Rounded dark Y logo matching React's .yf-brand-hero-mark (64dp)
         Box(
             modifier = Modifier
                 .size(64.dp)
@@ -582,7 +751,7 @@ private fun EmptyWelcomeState(
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = "Bonjour !",
+            text = strings.welcomeHello,
             style = MaterialTheme.typography.headlineMedium.copy(
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = (-0.3).sp,
@@ -654,10 +823,11 @@ private fun QuickToolLaunchCard(
 private fun UserMessageBubble(
     content: String,
     attachments: List<ChatAttachment> = emptyList(),
+    modifier: Modifier = Modifier,
 ) {
     val isRtl = remember(content) { MarkdownParser.isRtlText(content) }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
     ) {
         CompositionLocalProvider(
@@ -753,16 +923,26 @@ private fun AssistantMessageBlock(
     isSpeaking: Boolean,
     activitySummary: ActivitySummary?,
     sources: List<TurnSource>,
+    generatedAttachments: List<ChatAttachment> = emptyList(),
     followUps: List<String>,
     onToggleSpeak: () -> Unit,
+    onOpenActivitySheet: () -> Unit = {},
     onOpenSources: (Int?) -> Unit,
     onSelectFollowUp: (String) -> Unit,
     onRegenerate: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     var contextMenuOpen by remember { mutableStateOf(false) }
+    var entered by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id) { entered = true }
+    val entranceAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "msg_enter_alpha",
+    )
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -771,7 +951,7 @@ private fun AssistantMessageBlock(
         }
     }
 
-    Box {
+    Box(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -782,20 +962,40 @@ private fun AssistantMessageBlock(
                 )
                 .padding(horizontal = 2.dp),
         ) {
-            // Subtle brand + model header
+            // Gold YFactory badge + model subtitle header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.padding(bottom = 7.dp),
             ) {
-                YFactoryLogoBadge(size = 20.dp)
-                Text(
-                    text = message.modelId ?: "YFactory",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                YFactoryLogoBadge(size = 22.dp)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(GoldBadgeBg)
+                        .border(0.6.dp, GoldBadgeBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "YFactory",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = GoldPrimary,
+                        maxLines = 1,
+                    )
+                }
+                if (!message.modelId.isNullOrBlank()) {
+                    Text(
+                        text = message.modelId,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
                 if (isStreamingThis && !isSearchingThis) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(11.dp),
@@ -805,12 +1005,93 @@ private fun AssistantMessageBlock(
                 }
             }
 
-            // Collapsible Résumé d'activité for Web, Deep & Agent IA turns
+            // Interactive Résumé d'activité > card opening ActivitySummaryBottomSheet
             if (activitySummary != null) {
                 ActivitySummaryCard(
                     summary = activitySummary,
                     isRunning = isSearchingThis,
+                    onOpenSheet = onOpenActivitySheet,
                 )
+            }
+
+            // Inline Agent-generated images rendered right inside the conversation!
+            val inlineImages = remember(generatedAttachments) {
+                generatedAttachments.filter {
+                    (it.kind == "generated_image" || it.kind == "image") && !it.localPath.isNullOrBlank()
+                }
+            }
+            if (inlineImages.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                ) {
+                    inlineImages.forEach { att ->
+                        val bmp = remember(att.localPath) {
+                            runCatching {
+                                BitmapFactory.decodeFile(att.localPath)?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                        if (bmp != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(ObsidianCard)
+                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp)),
+                            ) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = att.name,
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 180.dp, max = 380.dp)
+                                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Image, null, tint = GoldPrimary, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = att.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            runCatching {
+                                                val file = File(att.localPath!!)
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    file,
+                                                )
+                                                val share = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "image/png"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(Intent.createChooser(share, "Partager l'image"))
+                                            }
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Share, "Partager", tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (message.isError && !isStreamingThis) {
@@ -834,7 +1115,7 @@ private fun AssistantMessageBlock(
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
-            } else {
+            } else if (displayContent.isNotEmpty() || entranceAlpha > 0f) {
                 StreamingMarkdownText(
                     markdown = displayContent,
                     sources = sources,
@@ -1021,27 +1302,38 @@ private fun CompactFormatBadge(
 private fun IsolatedComposer(
     draft: String,
     onDraftChange: (String) -> Unit,
-    searchMode: SearchMode,
-    agentEnabled: Boolean,
+    settings: AppSettings,
     imageMode: Boolean,
-    agentFullAccess: Boolean,
-    agentConnectStories: Boolean,
     pendingAttachments: List<ChatAttachment>,
     isStreaming: Boolean,
+    isVoiceListening: Boolean,
+    voicePartialText: String,
+    voiceRmsLevel: Float,
     onSearchModeChange: (SearchMode) -> Unit,
     onToggleAgentEnabled: (Boolean) -> Unit,
     onToggleImageMode: () -> Unit,
     onToggleAgentFullAccess: (Boolean) -> Unit,
+    onToggleAgentImage: (Boolean) -> Unit,
     onToggleAgentStories: (Boolean) -> Unit,
+    onToggleAgentVideo: (Boolean) -> Unit,
+    onToggleAgentSearch: (Boolean) -> Unit,
+    onToggleAgentYApps: (Boolean) -> Unit,
+    onToggleAgentYNotes: (Boolean) -> Unit,
+    onToggleAgentConnectors: (Boolean) -> Unit,
     onOpenPlusMenu: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onVoiceInput: () -> Unit,
+    onCancelVoice: () -> Unit,
+    onCommitVoice: () -> Unit,
     onOpenImageTab: () -> Unit,
     onOpenStoriesTab: () -> Unit,
     onOpenConnectors: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
+    val strings = LocalUiStrings.current
+    val searchMode = settings.searchMode
+    val agentEnabled = settings.agentEnabled
     val canSend = draft.trim().isNotEmpty() || pendingAttachments.isNotEmpty()
     var showAgentOptionsSheet by remember { mutableStateOf(false) }
 
@@ -1112,8 +1404,23 @@ private fun IsolatedComposer(
             }
         }
 
+        // Sleek embedded in-app SpeechRecognizer waveform bar (replaces jarring external Google dialog!)
+        AnimatedVisibility(
+            visible = isVoiceListening,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            InAppVoiceWaveformBar(
+                partialText = voicePartialText,
+                rmsLevel = voiceRmsLevel,
+                listeningLabel = strings.voiceListening,
+                onCancel = onCancelVoice,
+                onCommit = onCommitVoice,
+            )
+        }
+
         // Row 1 (single clean non-clipping row mirroring React):
-        // [Off | Web | Deep] segmented control + independent [✨ Agent IA] pill + independent [🖼️ Image] toggle pill
+        // [Off | Web | Deep] segmented control + independent [✨ Agent IA] pill + independent [🖼️ Image] toggle pill + [Tune]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1173,6 +1480,7 @@ private fun IsolatedComposer(
             // Independent Agent IA toggle pill
             Row(
                 modifier = Modifier
+                    .pressScale(0.97f)
                     .clip(RoundedCornerShape(100.dp))
                     .background(if (agentEnabled) GoldContainer else ObsidianCard)
                     .border(
@@ -1205,6 +1513,7 @@ private fun IsolatedComposer(
             // Independent Image toggle pill (mirrors React button-chat-pill-image)
             Row(
                 modifier = Modifier
+                    .pressScale(0.97f)
                     .clip(RoundedCornerShape(100.dp))
                     .background(if (imageMode) GoldContainer else ObsidianCard)
                     .border(
@@ -1224,7 +1533,7 @@ private fun IsolatedComposer(
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = "Image",
+                    text = strings.tabImages,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = if (imageMode) FontWeight.SemiBold else FontWeight.Medium,
                     ),
@@ -1235,9 +1544,18 @@ private fun IsolatedComposer(
             }
 
             if (agentEnabled) {
-                val activeCount = (if (agentFullAccess) 1 else 0) + (if (agentConnectStories) 1 else 0)
+                val activeCount = listOf(
+                    settings.effectiveAgentCanImage,
+                    settings.effectiveAgentCanStories,
+                    settings.effectiveAgentCanVideo,
+                    settings.effectiveAgentCanSearch,
+                    settings.effectiveAgentCanYApps,
+                    settings.effectiveAgentCanYNotes,
+                    settings.effectiveAgentCanConnectors,
+                ).count { it }
                 Row(
                     modifier = Modifier
+                        .pressScale(0.97f)
                         .clip(RoundedCornerShape(100.dp))
                         .background(ObsidianCard)
                         .border(
@@ -1246,15 +1564,20 @@ private fun IsolatedComposer(
                             RoundedCornerShape(100.dp),
                         )
                         .clickable { showAgentOptionsSheet = true }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         Icons.Rounded.Tune,
-                        "Options Agent IA",
+                        strings.agentPermissionsTitle,
                         tint = if (activeCount > 0) GoldPrimary else TextSecondary,
                         modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "$activeCount/7",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (activeCount > 0) GoldPrimary else TextTertiary,
                     )
                 }
             }
@@ -1271,13 +1594,14 @@ private fun IsolatedComposer(
             Box(
                 modifier = Modifier
                     .size(44.dp)
+                    .pressScale(0.95f)
                     .clip(CircleShape)
                     .background(ObsidianCard)
                     .border(1.dp, ObsidianBorder, CircleShape)
                     .clickable { onOpenPlusMenu() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Add, "Ajouter", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Add, strings.addToMessage, tint = TextPrimary, modifier = Modifier.size(20.dp))
             }
 
             Row(
@@ -1285,7 +1609,11 @@ private fun IsolatedComposer(
                     .weight(1f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(ObsidianCard)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(24.dp))
+                    .border(
+                        1.dp,
+                        if (isVoiceListening) GoldPrimary.copy(alpha = 0.65f) else ObsidianBorder,
+                        RoundedCornerShape(24.dp),
+                    )
                     .padding(start = 14.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1299,9 +1627,9 @@ private fun IsolatedComposer(
                     if (draft.isEmpty()) {
                         Text(
                             text = when {
-                                imageMode && !agentEnabled -> "Décrivez l'image..."
-                                agentEnabled -> "Demandez à l'Agent IA..."
-                                else -> "Écrivez un message..."
+                                imageMode && !agentEnabled -> strings.composerPlaceholderImage
+                                agentEnabled -> strings.composerPlaceholderAgent
+                                else -> strings.composerPlaceholder
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                             color = TextTertiary,
@@ -1327,9 +1655,9 @@ private fun IsolatedComposer(
                     modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Mic,
+                        imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
                         contentDescription = "Dictée vocale",
-                        tint = TextSecondary,
+                        tint = if (isVoiceListening) GoldPrimary else TextSecondary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1337,6 +1665,7 @@ private fun IsolatedComposer(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
+                        .pressScale(0.95f)
                         .clip(CircleShape)
                         .background(GoldPrimary)
                         .clickable {
@@ -1352,6 +1681,7 @@ private fun IsolatedComposer(
                         imageVector = when {
                             isStreaming -> Icons.Rounded.Stop
                             canSend -> Icons.Rounded.ArrowUpward
+                            isVoiceListening -> Icons.Rounded.Check
                             else -> Icons.Rounded.GraphicEq
                         },
                         contentDescription = when {
@@ -1367,44 +1697,187 @@ private fun IsolatedComposer(
         }
     }
 
+    // Complete Agent Permissions Bottom Sheet (mirrors React `chatAgent.ts` permissions with native DragHandle)
     if (showAgentOptionsSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         ModalBottomSheet(
             onDismissRequest = { showAgentOptionsSheet = false },
             sheetState = sheetState,
             containerColor = ObsidianSurface,
+            dragHandle = { YFactoryDragHandle() },
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Options Agent IA",
+                    text = strings.agentPermissionsTitle,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = TextPrimary,
                 )
                 AgentToggleSheetRow(
+                    icon = Icons.Rounded.AutoAwesome,
                     title = "Accès complet à l'agent",
-                    subtitle = "Autorise la lecture et la création dans YApps, YNotes, Mémoire et Connecteurs.",
-                    checked = agentFullAccess,
+                    subtitle = "Active toutes les capacités ci-dessous automatiquement.",
+                    checked = settings.agentFullAccess,
                     onCheckedChange = onToggleAgentFullAccess,
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
                 AgentToggleSheetRow(
-                    title = "Connecté à vos histoires",
-                    subtitle = "Permet à l'agent de consulter et d'enrichir vos histoires et scènes.",
-                    checked = agentConnectStories,
-                    onCheckedChange = onToggleAgentStories,
+                    icon = Icons.Rounded.Image,
+                    title = "Image",
+                    subtitle = "Générer et éditer des images directement dans le chat (rendu inline).",
+                    checked = settings.effectiveAgentCanImage,
+                    onCheckedChange = { enabled ->
+                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
+                        onToggleAgentImage(enabled)
+                    },
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                AgentToggleSheetRow(
+                    icon = Icons.Rounded.AutoStories,
+                    title = "Mes histoires (Stories)",
+                    subtitle = "Créer/modifier des histoires, scènes, narrations et prompts vidéo.",
+                    checked = settings.effectiveAgentCanStories,
+                    onCheckedChange = { enabled ->
+                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
+                        onToggleAgentStories(enabled)
+                    },
+                )
+                AgentToggleSheetRow(
+                    icon = Icons.Rounded.Animation,
+                    title = "Vidéo / YMotion",
+                    subtitle = "Créer des storyboards YMotion et workflows Higgsfield (0 rendu serveur).",
+                    checked = settings.effectiveAgentCanVideo,
+                    onCheckedChange = { enabled ->
+                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
+                        onToggleAgentVideo(enabled)
+                    },
+                )
+                AgentToggleSheetRow(
+                    icon = Icons.Rounded.TravelExplore,
+                    title = "YSearch (Web / Deep)",
+                    subtitle = "Recherche web multi-sources avec citations vérifiées.",
+                    checked = settings.effectiveAgentCanSearch,
+                    onCheckedChange = { enabled ->
+                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
+                        onToggleAgentSearch(enabled)
+                    },
+                )
+                AgentToggleSheetRow(
+                    icon = Icons.Rounded.Apps,
+                    title = "YApps",
+                    subtitle = "Créer et enregistrer des mini-apps HTML interactives.",
+                    checked = settings.effectiveAgentCanYApps,
+                    onCheckedChange = { enabled ->
+                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
+                        onToggleAgentYApps(enabled)
+                    },
+                )
+                AgentToggleSheetRow(
+                    icon = Icons.Rounded.Mic,
+                    title = "YNotes",
+                    subtitle = "Enregistrer et lire vos notes vocales et tâches.",
+                    checked = settings.effectiveAgentCanYNotes,
+                    onCheckedChange = { enabled ->
+                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
+                        onToggleAgentYNotes(enabled)
+                    },
+                )
+                AgentToggleSheetRow(
+                    icon = Icons.Rounded.Hub,
+                    title = "Connecteurs (MCP) & Mémoire",
+                    subtitle = "Exécuter les outils MCP connectés et la mémoire locale.",
+                    checked = settings.effectiveAgentCanConnectors,
+                    onCheckedChange = { enabled ->
+                        if (settings.agentFullAccess && !enabled) onToggleAgentFullAccess(false)
+                        onToggleAgentConnectors(enabled)
+                    },
+                )
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
 }
 
 @Composable
+private fun InAppVoiceWaveformBar(
+    partialText: String,
+    rmsLevel: Float,
+    listeningLabel: String,
+    onCancel: () -> Unit,
+    onCommit: () -> Unit,
+) {
+    val barMultipliers = remember { listOf(0.42f, 0.78f, 1.0f, 0.68f, 0.92f, 0.54f, 0.85f, 0.46f) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(GoldBadgeBg)
+            .border(1.dp, GoldPrimary.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Animated live audio waveform bars
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.height(22.dp),
+        ) {
+            barMultipliers.forEachIndexed { idx, mult ->
+                val targetHeight by animateFloatAsState(
+                    targetValue = (6f + 16f * rmsLevel * mult).coerceIn(5f, 22f),
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "wave_$idx",
+                )
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(targetHeight.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(GoldPrimary),
+                )
+            }
+        }
+
+        Text(
+            text = partialText.ifBlank { listeningLabel },
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = if (partialText.isBlank()) GoldPrimary else TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(ObsidianRaised)
+                .clickable { onCancel() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, "Annuler", tint = TextSecondary, modifier = Modifier.size(16.dp))
+        }
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(GoldPrimary)
+                .clickable { onCommit() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Check, "Valider", tint = OnGold, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
 private fun AgentToggleSheetRow(
+    icon: ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -1417,10 +1890,17 @@ private fun AgentToggleSheetRow(
             .background(ObsidianCard)
             .border(1.dp, if (checked) GoldPrimary.copy(alpha = 0.4f) else ObsidianBorder, RoundedCornerShape(14.dp))
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        GoldIconBadge(
+            icon = icon,
+            containerSize = 34.dp,
+            iconSize = 18.dp,
+            iconTint = if (checked) GoldPrimary else TextTertiary,
+            backgroundColor = if (checked) GoldBadgeBg else ObsidianRaised,
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
@@ -1446,35 +1926,38 @@ private fun ComposerPlusBottomSheet(
     onOpenStories: () -> Unit,
     onOpenConnectors: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val strings = LocalUiStrings.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = ObsidianSurface,
+        dragHandle = { YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Ajouter au message",
+                text = strings.addToMessage,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = TextPrimary,
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SheetActionTile("Appareil photo", Icons.Rounded.CameraAlt, onCamera, Modifier.weight(1f))
-                SheetActionTile("Photos", Icons.Rounded.PhotoLibrary, onPhotos, Modifier.weight(1f))
-                SheetActionTile("Fichiers", Icons.Rounded.AttachFile, onFiles, Modifier.weight(1f))
+                SheetActionTile(strings.camera, Icons.Rounded.CameraAlt, onCamera, Modifier.weight(1f))
+                SheetActionTile(strings.photos, Icons.Rounded.PhotoLibrary, onPhotos, Modifier.weight(1f))
+                SheetActionTile(strings.files, Icons.Rounded.AttachFile, onFiles, Modifier.weight(1f))
             }
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-            SheetActionRow("Coller du presse-papiers", Icons.Rounded.ContentPaste, onPasteClipboard)
-            SheetActionRow("Enregistrer une vidéo", Icons.Rounded.Videocam, onRecordVideo)
-            SheetActionRow("Ajouter au projet", Icons.Rounded.Folder, onAssignProject)
-            SheetActionRow("Mes histoires", Icons.Rounded.AutoStories, onOpenStories)
-            SheetActionRow("Connecteurs", Icons.Rounded.Hub, onOpenConnectors)
-            Spacer(modifier = Modifier.height(14.dp))
+            SheetActionRow(strings.pasteClipboard, Icons.Rounded.ContentPaste, onPasteClipboard)
+            SheetActionRow(strings.recordVideo, Icons.Rounded.Videocam, onRecordVideo)
+            SheetActionRow(strings.addToProject, Icons.Rounded.Folder, onAssignProject)
+            SheetActionRow(strings.tabStories, Icons.Rounded.AutoStories, onOpenStories)
+            SheetActionRow(strings.connectors, Icons.Rounded.Hub, onOpenConnectors)
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
@@ -1488,18 +1971,19 @@ private fun SheetActionTile(
 ) {
     Column(
         modifier = modifier
+            .pressScale(0.96f)
             .clip(RoundedCornerShape(14.dp))
             .background(ObsidianCard)
             .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
             .clickable { onClick() }
             .padding(vertical = 14.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, label, tint = GoldPrimary, modifier = Modifier.size(22.dp))
+        GoldIconBadge(icon = icon, contentDescription = label, containerSize = 40.dp, iconSize = 20.dp, cornerRadius = 12.dp)
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
             color = TextPrimary,
             textAlign = TextAlign.Center,
             maxLines = 2,
@@ -1516,14 +2000,16 @@ private fun SheetActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .pressScale(0.98f)
             .clip(RoundedCornerShape(12.dp))
             .background(ObsidianCard)
+            .border(0.75.dp, ObsidianBorder, RoundedCornerShape(12.dp))
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, null, tint = GoldPrimary, modifier = Modifier.size(19.dp))
+        GoldIconBadge(icon = icon, containerSize = 32.dp, iconSize = 17.dp, cornerRadius = 9.dp)
         Text(label, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
     }
 }
@@ -1535,28 +2021,31 @@ fun AgentTasksBottomSheet(
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val strings = LocalUiStrings.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = ObsidianSurface,
+        dragHandle = { YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Tâches de l'agent (${logs.size})",
+                    text = "${strings.agentTasks} (${logs.size})",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 if (logs.isNotEmpty()) {
                     Text(
-                        text = "Effacer",
+                        text = strings.delete,
                         style = MaterialTheme.typography.labelMedium,
                         color = StatusRed,
                         modifier = Modifier.clickable { onClear() }.padding(6.dp),
@@ -1615,20 +2104,23 @@ fun AssignProjectSheet(
     onCreateProjectClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val strings = LocalUiStrings.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = ObsidianSurface,
+        dragHandle = { YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Ajouter au projet",
+                text = strings.addToProject,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = TextPrimary,
             )

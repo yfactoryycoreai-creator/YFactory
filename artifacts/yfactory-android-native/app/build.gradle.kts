@@ -32,13 +32,17 @@ android {
             val f = file("google-auth.properties")
             if (f.exists()) f.inputStream().use { load(it) }
         }
-        fun authValue(env: String): String =
-            (System.getenv(env) ?: (project.findProperty(env) as String?) ?: googleAuthProps.getProperty(env) ?: "")
-                .trim().replace("\\", "").replace("\"", "")
-        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${authValue("YF_GOOGLE_WEB_CLIENT_ID")}\"")
-        buildConfigField("String", "FIREBASE_API_KEY", "\"${authValue("NEXT_PUBLIC_FIREBASE_API_KEY")}\"")
-        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${authValue("NEXT_PUBLIC_FIREBASE_PROJECT_ID")}\"")
-        buildConfigField("String", "FIREBASE_AUTH_DOMAIN", "\"${authValue("NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN")}\"")
+        fun authValue(vararg keys: String): String {
+            for (k in keys) {
+                val v = System.getenv(k) ?: (project.findProperty(k) as String?) ?: googleAuthProps.getProperty(k)
+                if (!v.isNullOrBlank()) return v.trim().replace("\\", "").replace("\"", "")
+            }
+            return ""
+        }
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${authValue("YFACTORY_GOOGLE_WEB_CLIENT_ID", "YF_GOOGLE_WEB_CLIENT_ID", "NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID")}\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"${authValue("YFACTORY_FIREBASE_API_KEY", "NEXT_PUBLIC_FIREBASE_API_KEY")}\"")
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${authValue("YFACTORY_FIREBASE_PROJECT_ID", "NEXT_PUBLIC_FIREBASE_PROJECT_ID")}\"")
+        buildConfigField("String", "FIREBASE_AUTH_DOMAIN", "\"${authValue("YFACTORY_FIREBASE_AUTH_DOMAIN", "NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN")}\"")
     }
 
     val fixedDebugKeystore = file("yfactory-debug.keystore")

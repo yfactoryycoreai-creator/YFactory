@@ -123,6 +123,7 @@ import kotlinx.coroutines.launch
 
 private enum class SettingsSubview {
     HUB,
+    AGENT_PERMISSIONS,
     VAULT_SECURITY,
     LANGUAGE,
     FONT_SIZE,
@@ -189,10 +190,7 @@ fun SettingsScreen(
         }
     }
 
-    BackHandler(enabled = subview != SettingsSubview.HUB) {
-        subview = SettingsSubview.HUB
-        notice = null
-    }
+    // Nested Settings subviews use PredictiveBackContainer below for interactive edge-swipe back.
 
     // Export recovery key (.txt)
     val exportKeyLauncher = rememberLauncherForActivityResult(
@@ -255,6 +253,7 @@ fun SettingsScreen(
 
     val topTitle = when (subview) {
         SettingsSubview.HUB -> strings.settings
+        SettingsSubview.AGENT_PERMISSIONS -> strings.agentPermissionsTitle
         SettingsSubview.VAULT_SECURITY -> strings.vaultSecurityTitle
         SettingsSubview.LANGUAGE -> strings.languageTitle
         SettingsSubview.FONT_SIZE -> strings.textSizeTitle
@@ -338,7 +337,14 @@ fun SettingsScreen(
         }
         HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        app.yfactory.nativeapp.ui.components.PredictiveBackContainer(
+            enabled = subview != SettingsSubview.HUB,
+            onBack = {
+                subview = SettingsSubview.HUB
+                notice = null
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
             when (subview) {
                 SettingsSubview.HUB -> {
                     Column(
@@ -416,6 +422,23 @@ fun SettingsScreen(
                         SettingsGroupSection(
                             label = if (isAr) "الذكاء الاصطناعي والمزودون" else if (isEn) "AI & Providers" else "IA et fournisseurs",
                         ) {
+                            val activePermCount = listOf(
+                                settings.effectiveAgentCanImage,
+                                settings.effectiveAgentCanStories,
+                                settings.effectiveAgentCanVideo,
+                                settings.effectiveAgentCanSearch,
+                                settings.effectiveAgentCanYApps,
+                                settings.effectiveAgentCanYNotes,
+                                settings.effectiveAgentCanConnectors,
+                            ).count { it }
+                            SettingsHubRow(
+                                icon = Icons.Rounded.VerifiedUser,
+                                title = strings.agentPermissionsTitle,
+                                subtitle = if (isAr) "الصور، القصص، الفيديو، البحث، الموصلات" else if (isEn) "Image, Stories, Video/YMotion, Search, Connectors" else "Image, Histoires, Vidéo / YMotion, YSearch, MCP",
+                                badge = "$activePermCount/7",
+                                onClick = { subview = SettingsSubview.AGENT_PERMISSIONS },
+                            )
+                            SettingsRowDivider()
                             SettingsHubRow(
                                 icon = Icons.Rounded.AutoAwesome,
                                 title = if (isAr) "المهارات (Skills)" else "Skills",
@@ -426,7 +449,7 @@ fun SettingsScreen(
                             SettingsRowDivider()
                             SettingsHubRow(
                                 icon = Icons.Rounded.Lock,
-                                title = if (isAr) "مفاتيح API" else if (isEn) "API Keys" else "Clés API",
+                                title = strings.providerCenter,
                                 subtitle = if (isAr) "أدر مفاتيح API بأمان." else if (isEn) "Manage your API keys securely." else "Gérez vos clés API en toute sécurité.",
                                 onClick = onOpenApiKeys,
                             )
@@ -502,6 +525,107 @@ fun SettingsScreen(
                                 text = if (isAr) "مساحة المبدع" else if (isEn) "Creator Workspace" else "Espace créateur",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextTertiary,
+                            )
+                        }
+                    }
+                }
+
+                SettingsSubview.AGENT_PERMISSIONS -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianBg)
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SettingsCard {
+                            ToggleRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = if (isAr) "وصول كامل للوكيل" else if (isEn) "Full Agent Access" else "Accès complet à l'agent",
+                                subtitle = if (isAr) "تفعيل جميع صلاحيات الأدوات تلقائياً" else if (isEn) "Automatically enable all capabilities below" else "Active automatiquement toutes les capacités ci-dessous.",
+                                checked = settings.agentFullAccess,
+                                onChange = { v -> scope.launch { preferencesManager?.setAgentFullAccess(v) } },
+                            )
+                        }
+                        SettingsCard {
+                            ToggleRow(
+                                icon = Icons.Rounded.Image,
+                                title = strings.tabImages,
+                                subtitle = if (isAr) "إنشاء وتعديل الصور مباشرة داخل المحادثة" else if (isEn) "Generate & edit images inline in chat" else "Générer et éditer des images directement dans le chat.",
+                                checked = settings.effectiveAgentCanImage,
+                                onChange = { v ->
+                                    scope.launch {
+                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
+                                        preferencesManager?.setAgentAllowImage(v)
+                                    }
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                            ToggleRow(
+                                icon = Icons.Rounded.AutoStories,
+                                title = strings.tabStories,
+                                subtitle = if (isAr) "إنشاء وتحديث القصص والمشاهد والسرد" else if (isEn) "Create/update story projects, scenes & motion prompts" else "Créer/modifier histoires, scènes, narration et prompts vidéo.",
+                                checked = settings.effectiveAgentCanStories,
+                                onChange = { v ->
+                                    scope.launch {
+                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
+                                        preferencesManager?.setAgentConnectStories(v)
+                                    }
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                            ToggleRow(
+                                icon = Icons.Rounded.ChatBubbleOutline,
+                                title = if (isAr) "الفيديو / YMotion" else if (isEn) "Video / YMotion" else "Vidéo / YMotion",
+                                subtitle = if (isAr) "مشاريع YMotion وربط Higgsfield بدون خادم" else if (isEn) "YMotion storyboards & Higgsfield workflows (zero server rendering)" else "Storyboards YMotion & workflows Higgsfield (0 rendu serveur).",
+                                checked = settings.effectiveAgentCanVideo,
+                                onChange = { v ->
+                                    scope.launch {
+                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
+                                        preferencesManager?.setAgentAllowVideo(v)
+                                    }
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                            ToggleRow(
+                                icon = Icons.Rounded.Search,
+                                title = "YSearch (Web / Deep)",
+                                subtitle = if (isAr) "البحث على الويب والبحث العميق بالمصادر" else if (isEn) "Web & Deep multi-source research" else "Recherche web & approfondie avec citations vérifiées.",
+                                checked = settings.effectiveAgentCanSearch,
+                                onChange = { v ->
+                                    scope.launch {
+                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
+                                        preferencesManager?.setAgentAllowSearch(v)
+                                    }
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                            ToggleRow(
+                                icon = Icons.Rounded.Tune,
+                                title = "YApps & YNotes",
+                                subtitle = if (isAr) "إنشاء تطبيقات مصغرة وحفظ الملاحظات والمهام" else if (isEn) "Build YApps mini-apps and manage YNotes & tasks" else "Créer des mini-apps YApps et gérer vos notes & tâches YNotes.",
+                                checked = settings.effectiveAgentCanYApps && settings.effectiveAgentCanYNotes,
+                                onChange = { v ->
+                                    scope.launch {
+                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
+                                        preferencesManager?.setAgentAllowYApps(v)
+                                        preferencesManager?.setAgentAllowYNotes(v)
+                                    }
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                            ToggleRow(
+                                icon = Icons.Rounded.Psychology,
+                                title = "${strings.connectors} (MCP) & ${strings.localMemory}",
+                                subtitle = if (isAr) "أدوات MCP المتصلة والذاكرة المحلية" else if (isEn) "Connected MCP tools & local memory" else "Outils MCP connectés et mémoire locale.",
+                                checked = settings.effectiveAgentCanConnectors,
+                                onChange = { v ->
+                                    scope.launch {
+                                        if (settings.agentFullAccess && !v) preferencesManager?.setAgentFullAccess(false)
+                                        preferencesManager?.setAgentAllowConnectors(v)
+                                    }
+                                },
                             )
                         }
                     }
@@ -1302,15 +1426,13 @@ private fun SettingsHubRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(ObsidianRaised),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
-        }
+        // Golden Tinted Icon Badge (#E5A93B inside #241F14 rounded square) on ALL Settings rows
+        app.yfactory.nativeapp.ui.components.GoldIconBadge(
+            icon = icon,
+            containerSize = 34.dp,
+            iconSize = 18.dp,
+            cornerRadius = 10.dp,
+        )
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),

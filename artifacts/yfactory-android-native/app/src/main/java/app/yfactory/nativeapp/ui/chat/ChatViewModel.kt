@@ -61,6 +61,7 @@ data class StreamingMessageState(
     val isSearching: Boolean = false,
     val activitySummary: ActivitySummary? = null,
     val liveSources: List<TurnSource> = emptyList(),
+    val liveAttachments: List<ChatAttachment> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -167,8 +168,32 @@ class ChatViewModel(
         viewModelScope.launch { preferencesManager.setAgentFullAccess(enabled) }
     }
 
+    fun setAgentAllowImage(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentAllowImage(enabled) }
+    }
+
     fun setAgentConnectStories(enabled: Boolean) {
         viewModelScope.launch { preferencesManager.setAgentConnectStories(enabled) }
+    }
+
+    fun setAgentAllowVideo(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentAllowVideo(enabled) }
+    }
+
+    fun setAgentAllowSearch(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentAllowSearch(enabled) }
+    }
+
+    fun setAgentAllowYApps(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentAllowYApps(enabled) }
+    }
+
+    fun setAgentAllowYNotes(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentAllowYNotes(enabled) }
+    }
+
+    fun setAgentAllowConnectors(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setAgentAllowConnectors(enabled) }
     }
 
     fun setAutoMemoryEnabled(enabled: Boolean) {
@@ -278,12 +303,29 @@ class ChatViewModel(
         }
     }
 
+    fun pinConversations(conversationIds: Set<String>, pinned: Boolean) {
+        if (conversationIds.isEmpty()) return
+        viewModelScope.launch {
+            conversationIds.forEach { id -> repository.setPinned(id, pinned) }
+        }
+    }
+
     fun deleteConversation(conversationId: String) {
         viewModelScope.launch {
             if (_activeConversationId.value == conversationId) {
                 startNewChat()
             }
             repository.deleteConversation(conversationId)
+        }
+    }
+
+    fun deleteConversations(conversationIds: Set<String>) {
+        if (conversationIds.isEmpty()) return
+        viewModelScope.launch {
+            if (_activeConversationId.value in conversationIds) {
+                startNewChat()
+            }
+            conversationIds.forEach { id -> repository.deleteConversation(id) }
         }
     }
 
@@ -310,7 +352,7 @@ class ChatViewModel(
         _isStreaming.value = false
     }
 
-    fun sendMessage(rawPrompt: String) {
+    fun sendMessage(rawPrompt: String, forceImage: Boolean = false) {
         val prompt = rawPrompt.trim()
         val attachmentsSnap = _pendingAttachments.value
         if (prompt.isEmpty() && attachmentsSnap.isEmpty()) return
@@ -373,6 +415,7 @@ class ChatViewModel(
                 currentSettings = currentSettings,
                 searchMode = currentSettings.searchMode,
                 agentEnabled = currentSettings.agentEnabled,
+                forceImage = forceImage,
                 timestamp = userTs + 1L,
             )
         }
@@ -454,13 +497,14 @@ class ChatViewModel(
         currentSettings: AppSettings,
         searchMode: SearchMode,
         agentEnabled: Boolean = false,
+        forceImage: Boolean = false,
         timestamp: Long,
     ) {
         val effectiveSearchMode = if (searchMode == SearchMode.AGENT) SearchMode.OFF else searchMode
         val effectiveAgent = agentEnabled || searchMode == SearchMode.AGENT
         val modeId = when {
             effectiveSearchMode != SearchMode.OFF -> effectiveSearchMode.id
-            effectiveAgent -> SearchMode.AGENT.id
+            effectiveAgent || forceImage -> SearchMode.AGENT.id
             else -> null
         }
         val assistantMsg = repository.addMessage(
@@ -481,6 +525,7 @@ class ChatViewModel(
         var failedMessage: String? = null
         var currentActivity: ActivitySummary? = null
         var currentSources: List<TurnSource> = emptyList()
+        var currentAttachments: List<ChatAttachment> = emptyList()
         val effectiveBasePrompt = buildEffectiveBaseSystemPrompt(conversationId, currentSettings)
         var systemPromptOverride: String? = effectiveBasePrompt
 
@@ -491,8 +536,10 @@ class ChatViewModel(
             modelId = modelId,
             providerId = provider.id,
             searchMode = modeId,
-            isSearching = effectiveSearchMode != SearchMode.OFF || effectiveAgent,
+            isSearching = effectiveSearchMode != SearchMode.OFF || effectiveAgent || forceImage,
             activitySummary = when {
+                forceImage ->
+                    ActivitySummary(mode = SearchMode.AGENT.id, headline = "Génération d'image en cours…")
                 effectiveSearchMode == SearchMode.DEEP && effectiveAgent ->
                     ActivitySummary(mode = SearchMode.DEEP.id, headline = "Agent IA + Recherche approfondie…")
                 effectiveSearchMode == SearchMode.WEB && effectiveAgent ->
@@ -508,6 +555,77 @@ class ChatViewModel(
         )
 
         try {
+            // Direct inline Image Generation mode when composer `Image` pill is ON (works with 0 text LLM keys via Pollinations)
+            if (forceImage && userPrompt.isNotBlank()) {
+                val imgStepId = "img_${UUID.randomUUID().toString().take(8)}"
+                val runningStep = ActivityStep(
+                    id = imgStepId,
+                    type = "agent_tool",
+                    label = "generate_image — ${userPrompt.take(72)}",
+                    status = "running",
+                    detail = "Génération directe en cours…",
+                )
+                currentActivity = ActivitySummary(
+                    mode = SearchMode.AGENT.id,
+                    headline = "Image · génération en cours…",
+                    steps = listOf(runningStep),
+                )
+                _streamingState.value = _streamingState.value?.copy(activitySummary = currentActivity)
+                val imgRes = agentOrchestrator.generateInlineImage(
+                    prompt = userPrompt,
+                    settings = currentSettings,
+                )
+                imgRes.fold(
+                    onSuccess = { att ->
+                        currentAttachments = listOf(att)
+                        val doneStep = runningStep.copy(
+                            status = "done",
+                            detail = "Image enregistrée (${att.textContent ?: "Auto"})",
+                        )
+                        currentActivity = ActivitySummary(
+                            mode = SearchMode.AGENT.id,
+                            headline = "Image générée · ${att.textContent ?: "Auto"}",
+                            steps = listOf(doneStep),
+                        )
+                        val summaryText = "Voici l'image générée pour **« ${userPrompt.take(120)} »** (${att.textContent ?: "Auto"})."
+                        repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
+                        repository.updateMessageWithResearch(
+                            id = assistantMsg.id,
+                            content = summaryText,
+                            isError = false,
+                            sourcesJson = null,
+                            followUpsJson = null,
+                            searchMode = modeId,
+                            activitySummaryJson = currentActivity?.let { json.encodeToString(it) },
+                        )
+                        repository.touchConversation(conversationId, provider.id, modelId)
+                        _streamingState.value = null
+                        _isStreaming.value = false
+                        return
+                    },
+                    onFailure = { err ->
+                        val errStep = runningStep.copy(status = "error", detail = err.message?.take(120))
+                        currentActivity = ActivitySummary(
+                            mode = SearchMode.AGENT.id,
+                            headline = "Image · échec",
+                            steps = listOf(errStep),
+                        )
+                        repository.updateMessageWithResearch(
+                            id = assistantMsg.id,
+                            content = err.message ?: "Impossible de générer l'image.",
+                            isError = true,
+                            sourcesJson = null,
+                            followUpsJson = null,
+                            searchMode = modeId,
+                            activitySummaryJson = currentActivity?.let { json.encodeToString(it) },
+                        )
+                        _streamingState.value = null
+                        _isStreaming.value = false
+                        return
+                    },
+                )
+            }
+
             // Phase 1a: YSearch Web / Deep 3-Wave Engine (independent of Agent IA!)
             if ((effectiveSearchMode == SearchMode.WEB || effectiveSearchMode == SearchMode.DEEP) && userPrompt.isNotBlank()) {
                 val llmCaller: LlmJsonCaller = { sys, usr, temp, maxTok, timeout ->
@@ -540,6 +658,7 @@ class ChatViewModel(
                             isSearching = true,
                             activitySummary = summary,
                             liveSources = currentSources,
+                            liveAttachments = currentAttachments,
                         )
                     },
                 )
@@ -590,9 +709,14 @@ class ChatViewModel(
                             isSearching = true,
                             activitySummary = summary,
                             liveSources = currentSources,
+                            liveAttachments = currentAttachments,
                         )
                     },
                 )
+                if (agentResult.generatedAttachments.isNotEmpty()) {
+                    currentAttachments = currentAttachments + agentResult.generatedAttachments
+                    repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
+                }
                 if (agentResult.sources.isNotEmpty()) {
                     val existingUrls = currentSources.map { it.url.lowercase() }.toSet()
                     currentSources = currentSources + agentResult.sources.filter { it.url.lowercase() !in existingUrls }
@@ -635,6 +759,7 @@ class ChatViewModel(
                 isSearching = false,
                 activitySummary = currentActivity,
                 liveSources = currentSources,
+                liveAttachments = currentAttachments,
             )
 
             // Phase 2: Intelligent task routing + multi-key rotation + up to 3-hop failover SSE streaming
@@ -703,6 +828,7 @@ class ChatViewModel(
                                         isSearching = false,
                                         activitySummary = currentActivity,
                                         liveSources = currentSources,
+                                        liveAttachments = currentAttachments,
                                     )
                                 }
                                 if (now - lastDbSaveMs >= 650L) {
@@ -744,6 +870,9 @@ class ChatViewModel(
             val contentToSave = partialVisible.ifBlank { "Génération interrompue." }
             val sourcesJson = currentSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
             val activityJson = currentActivity?.let { json.encodeToString(it) }
+            if (currentAttachments.isNotEmpty()) {
+                repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
+            }
             repository.updateMessageWithResearch(
                 id = assistantMsg.id,
                 content = contentToSave,
@@ -770,6 +899,9 @@ class ChatViewModel(
         val sourcesJson = finalSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
         val followUpsJson = followUps.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
         val activityJson = currentActivity?.let { json.encodeToString(it) }
+        if (currentAttachments.isNotEmpty()) {
+            repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
+        }
 
         if (failedMessage != null) {
             val contentToPersist = if (cleanText.isBlank()) {

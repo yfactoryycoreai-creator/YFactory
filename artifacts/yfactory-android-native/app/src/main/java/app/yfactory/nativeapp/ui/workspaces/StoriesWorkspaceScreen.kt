@@ -239,6 +239,7 @@ fun StoriesWorkspaceScreen(
             .fillMaxSize()
             .background(ObsidianBg),
     ) {
+        val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
         // Exact 2-tab pill bar matching React: [📖 Mes histoires] | [📄 PDF Book Publisher]
         if (activeStory == null) {
             Row(
@@ -253,6 +254,16 @@ fun StoriesWorkspaceScreen(
             ) {
                 StoriesSubTab.entries.forEach { tab ->
                     val selected = subTab == tab
+                    val localizedLabel = when (tab) {
+                        StoriesSubTab.LIBRARY -> strings.tabStories
+                        StoriesSubTab.PUBLISHER -> when (settings.languageCode) {
+                            "ar" -> "نشر كتاب PDF"
+                            "en" -> "PDF Book Publisher"
+                            "de" -> "PDF-Buchverlag"
+                            "es" -> "Editor libro PDF"
+                            else -> "PDF Book Publisher"
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -276,7 +287,7 @@ fun StoriesWorkspaceScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = tab.label,
+                            text = localizedLabel,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             ),
@@ -290,39 +301,45 @@ fun StoriesWorkspaceScreen(
         }
 
         if (activeStory != null) {
-            StoryWorkspaceDetail(
-                story = activeStory,
-                usedStorageBytes = usedStorageBytes,
-                settings = settings,
-                configuredProviders = configuredProviders,
-                imageOptions = imageOptions,
-                studioRepository = studioRepository,
-                storyGenerator = storyGenerator,
-                imageClient = imageClient,
+            app.yfactory.nativeapp.ui.components.PredictiveBackContainer(
+                enabled = true,
                 onBack = { activeStoryId = null },
-                onRequestRename = { renamingStory = activeStory },
-                onRequestDelete = { deletingStory = activeStory },
-                onOpenInPublisher = {
-                    pendingPublisherStoryId = activeStory.id
-                    activeStoryId = null
-                    subTab = StoriesSubTab.PUBLISHER
-                },
-                onOpenHiggsfield = { prompt ->
-                    higgsfieldSeedPrompt = prompt
-                    showHiggsfieldSheet = true
-                },
-                onStorageChanged = {
-                    scope.launch {
-                        usedStorageBytes = withContext(Dispatchers.IO) {
-                            LocalImageStorage.computeDirectoryBytes(
-                                context,
-                                LocalImageStorage.STORIES_DIR,
-                                LocalImageStorage.IMAGES_DIR,
-                            )
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                StoryWorkspaceDetail(
+                    story = activeStory,
+                    usedStorageBytes = usedStorageBytes,
+                    settings = settings,
+                    configuredProviders = configuredProviders,
+                    imageOptions = imageOptions,
+                    studioRepository = studioRepository,
+                    storyGenerator = storyGenerator,
+                    imageClient = imageClient,
+                    onBack = { activeStoryId = null },
+                    onRequestRename = { renamingStory = activeStory },
+                    onRequestDelete = { deletingStory = activeStory },
+                    onOpenInPublisher = {
+                        pendingPublisherStoryId = activeStory.id
+                        activeStoryId = null
+                        subTab = StoriesSubTab.PUBLISHER
+                    },
+                    onOpenHiggsfield = { prompt ->
+                        higgsfieldSeedPrompt = prompt
+                        showHiggsfieldSheet = true
+                    },
+                    onStorageChanged = {
+                        scope.launch {
+                            usedStorageBytes = withContext(Dispatchers.IO) {
+                                LocalImageStorage.computeDirectoryBytes(
+                                    context,
+                                    LocalImageStorage.STORIES_DIR,
+                                    LocalImageStorage.IMAGES_DIR,
+                                )
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         } else {
             when (subTab) {
                 StoriesSubTab.LIBRARY -> {
@@ -665,11 +682,12 @@ fun StoriesWorkspaceScreen(
 
     // External Higgsfield Connector Modal Sheet (accessible cleanly without cluttering the 2-tab bar)
     if (showHiggsfieldSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         ModalBottomSheet(
             onDismissRequest = { showHiggsfieldSheet = false },
             sheetState = sheetState,
             containerColor = ObsidianSurface,
+            dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Box(modifier = Modifier.heightIn(max = 620.dp)) {
                 HiggsfieldConnectorPane(
