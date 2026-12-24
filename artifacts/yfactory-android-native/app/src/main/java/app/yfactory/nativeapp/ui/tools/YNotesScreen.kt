@@ -25,6 +25,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -561,13 +563,12 @@ fun YNotesScreen(
                         }
                     }
 
-                    // Compact language selector pills + active AI model indicator
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                    // Compact language selector pills + active AI model indicator (FlowRow prevents "Gemini Audio" clipping)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         YNoteLang.entries.forEach { lang ->
                             val sel = selectedLang == lang
@@ -589,12 +590,11 @@ fun YNotesScreen(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(100.dp))
                                 .background(GoldContainer)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {

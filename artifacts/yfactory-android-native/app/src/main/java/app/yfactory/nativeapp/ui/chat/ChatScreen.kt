@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
@@ -187,6 +188,7 @@ fun ChatScreen(
     var sourcesSheet by remember { mutableStateOf<SourcesSheetState?>(null) }
     var showPlusSheet by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var imageGenMode by rememberSaveable { mutableStateOf(false) }
     var speakingMsgId by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -454,12 +456,14 @@ fun ChatScreen(
             onDraftChange = { draft = it },
             searchMode = settings.searchMode,
             agentEnabled = settings.agentEnabled,
+            imageMode = imageGenMode,
             agentFullAccess = settings.agentFullAccess,
             agentConnectStories = settings.agentConnectStories,
             pendingAttachments = pendingAttachments,
             isStreaming = isStreaming,
             onSearchModeChange = onSearchModeChange,
             onToggleAgentEnabled = onToggleAgentEnabled,
+            onToggleImageMode = { imageGenMode = !imageGenMode },
             onToggleAgentFullAccess = onToggleAgentFullAccess,
             onToggleAgentStories = onToggleAgentStories,
             onOpenPlusMenu = { showPlusSheet = true },
@@ -471,7 +475,12 @@ fun ChatScreen(
             onSend = {
                 val toSend = draft
                 draft = ""
-                onSendMessage(toSend)
+                if (imageGenMode && toSend.isNotBlank() && !settings.agentEnabled) {
+                    onToggleAgentEnabled(true)
+                    onSendMessage("Génère une image : $toSend")
+                } else {
+                    onSendMessage(toSend)
+                }
             },
             onStop = onStopGeneration,
         )
@@ -550,6 +559,9 @@ private fun EmptyWelcomeState(
     onOpenYNotes: () -> Unit,
     onOpenYMotion: () -> Unit,
 ) {
+    // Keep unused parameters cleanly referenced without rendering the removed yellow CTA
+    val _unusedKeys = hasAnySavedKey
+    val _unusedOpen = onOpenApiKeys
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -557,58 +569,54 @@ private fun EmptyWelcomeState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        YFactoryLogoBadge(size = 58.dp)
-        Spacer(modifier = Modifier.height(14.dp))
+        // Rounded dark Y logo matching React's .yf-brand-hero-mark (64dp)
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(ObsidianCard)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            YFactoryLogoBadge(size = 56.dp)
+        }
+        Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = "Bonjour !",
-            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.3).sp,
+            ),
             color = TextPrimary,
             textAlign = TextAlign.Center,
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        // ONE sleek horizontal row of 3 equal-width compact pills: YApps | YNotes | YMotion
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Exact React 2-row dark pill chips: Row 1 [YApps] [YNotes], Row 2 centered [YMotion]
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            QuickToolLaunchCard(
-                label = "YApps",
-                icon = Icons.Rounded.Apps,
-                onClick = onOpenYApps,
-                modifier = Modifier.weight(1f),
-            )
-            QuickToolLaunchCard(
-                label = "YNotes",
-                icon = Icons.Rounded.Description,
-                onClick = onOpenYNotes,
-                modifier = Modifier.weight(1f),
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                QuickToolLaunchCard(
+                    label = "YApps",
+                    icon = Icons.Rounded.Apps,
+                    onClick = onOpenYApps,
+                )
+                QuickToolLaunchCard(
+                    label = "YNotes",
+                    icon = Icons.Rounded.Mic,
+                    onClick = onOpenYNotes,
+                )
+            }
             QuickToolLaunchCard(
                 label = "YMotion",
                 icon = Icons.Rounded.Animation,
                 onClick = onOpenYMotion,
-                modifier = Modifier.weight(1f),
             )
-        }
-
-        // Show CTA ONLY when zero API keys are saved
-        if (!hasAnySavedKey) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(100.dp))
-                    .background(GoldPrimary)
-                    .clickable { onOpenApiKeys() }
-                    .padding(horizontal = 22.dp, vertical = 11.dp),
-            ) {
-                Text(
-                    text = "Configurer une clé API",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = OnGold,
-                    maxLines = 1,
-                )
-            }
         }
     }
 }
@@ -622,23 +630,22 @@ private fun QuickToolLaunchCard(
 ) {
     Row(
         modifier = modifier
-            .height(44.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(40.dp)
+            .clip(RoundedCornerShape(100.dp))
             .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, ObsidianBorder, RoundedCornerShape(100.dp))
             .clickable { onClick() }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(icon, contentDescription = label, tint = GoldPrimary, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = TextPrimary,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
         )
     }
 }
@@ -1016,12 +1023,14 @@ private fun IsolatedComposer(
     onDraftChange: (String) -> Unit,
     searchMode: SearchMode,
     agentEnabled: Boolean,
+    imageMode: Boolean,
     agentFullAccess: Boolean,
     agentConnectStories: Boolean,
     pendingAttachments: List<ChatAttachment>,
     isStreaming: Boolean,
     onSearchModeChange: (SearchMode) -> Unit,
     onToggleAgentEnabled: (Boolean) -> Unit,
+    onToggleImageMode: () -> Unit,
     onToggleAgentFullAccess: (Boolean) -> Unit,
     onToggleAgentStories: (Boolean) -> Unit,
     onOpenPlusMenu: () -> Unit,
@@ -1039,8 +1048,7 @@ private fun IsolatedComposer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(ObsidianSurface)
-            .border(width = 0.5.dp, color = ObsidianBorder)
+            .background(ObsidianBg)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1104,12 +1112,14 @@ private fun IsolatedComposer(
             }
         }
 
-        // STRICTLY ONE single clean row mirroring React:
-        // Left: Off | Web | Deep segmented control — Right: independent Agent IA toggle pill (+ options icon)
+        // Row 1 (single clean non-clipping row mirroring React):
+        // [Off | Web | Deep] segmented control + independent [✨ Agent IA] pill + independent [🖼️ Image] toggle pill
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             val effectiveSearch = if (searchMode == SearchMode.AGENT) SearchMode.OFF else searchMode
             Row(
@@ -1129,33 +1139,30 @@ private fun IsolatedComposer(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(100.dp))
-                            .background(if (selected) GoldContainer else Color.Transparent)
+                            .background(if (selected) ObsidianRaised else Color.Transparent)
                             .clickable { onSearchModeChange(mode) }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        when (mode) {
-                            SearchMode.WEB -> Icon(
+                        if (mode == SearchMode.WEB) {
+                            Icon(
                                 Icons.Rounded.Public,
                                 null,
                                 tint = if (selected) GoldPrimary else TextTertiary,
                                 modifier = Modifier.size(12.dp),
                             )
-                            SearchMode.DEEP -> Icon(
-                                Icons.Rounded.TravelExplore,
-                                null,
-                                tint = if (selected) GoldPrimary else TextTertiary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            else -> Unit
                         }
                         Text(
                             text = mode.label,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             ),
-                            color = if (selected) GoldPrimary else TextSecondary,
+                            color = if (selected) {
+                                if (mode == SearchMode.OFF) TextPrimary else GoldPrimary
+                            } else {
+                                TextSecondary
+                            },
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1163,88 +1170,109 @@ private fun IsolatedComposer(
                 }
             }
 
+            // Independent Agent IA toggle pill
             Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(100.dp))
+                    .background(if (agentEnabled) GoldContainer else ObsidianCard)
+                    .border(
+                        1.dp,
+                        if (agentEnabled) GoldPrimary.copy(alpha = 0.6f) else ObsidianBorder,
+                        RoundedCornerShape(100.dp),
+                    )
+                    .clickable { onToggleAgentEnabled(!agentEnabled) }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                // Independent Agent IA toggle pill (can be combined with Off, Web, or Deep!)
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = if (agentEnabled) GoldPrimary else TextSecondary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = "Agent IA",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (agentEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (agentEnabled) GoldPrimary else TextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+
+            // Independent Image toggle pill (mirrors React button-chat-pill-image)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(100.dp))
+                    .background(if (imageMode) GoldContainer else ObsidianCard)
+                    .border(
+                        1.dp,
+                        if (imageMode) GoldPrimary.copy(alpha = 0.6f) else ObsidianBorder,
+                        RoundedCornerShape(100.dp),
+                    )
+                    .clickable { onToggleImageMode() }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Image,
+                    contentDescription = null,
+                    tint = if (imageMode) GoldPrimary else TextSecondary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = "Image",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (imageMode) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (imageMode) GoldPrimary else TextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+
+            if (agentEnabled) {
+                val activeCount = (if (agentFullAccess) 1 else 0) + (if (agentConnectStories) 1 else 0)
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(100.dp))
-                        .background(if (agentEnabled) GoldContainer else ObsidianCard)
+                        .background(ObsidianCard)
                         .border(
                             1.dp,
-                            if (agentEnabled) GoldPrimary.copy(alpha = 0.65f) else ObsidianBorder,
+                            if (activeCount > 0) GoldPrimary.copy(alpha = 0.45f) else ObsidianBorder,
                             RoundedCornerShape(100.dp),
                         )
-                        .clickable { onToggleAgentEnabled(!agentEnabled) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .clickable { showAgentOptionsSheet = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = if (agentEnabled) GoldPrimary else TextTertiary,
-                        modifier = Modifier.size(13.dp),
+                        Icons.Rounded.Tune,
+                        "Options Agent IA",
+                        tint = if (activeCount > 0) GoldPrimary else TextSecondary,
+                        modifier = Modifier.size(14.dp),
                     )
-                    Text(
-                        text = "Agent IA",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (agentEnabled) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (agentEnabled) GoldPrimary else TextSecondary,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-
-                if (agentEnabled) {
-                    val activeCount = (if (agentFullAccess) 1 else 0) + (if (agentConnectStories) 1 else 0)
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(100.dp))
-                            .background(if (activeCount > 0) GoldContainer else ObsidianCard)
-                            .border(
-                                1.dp,
-                                if (activeCount > 0) GoldPrimary.copy(alpha = 0.55f) else ObsidianBorder,
-                                RoundedCornerShape(100.dp),
-                            )
-                            .clickable { showAgentOptionsSheet = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Tune,
-                            "Options Agent IA",
-                            tint = if (activeCount > 0) GoldPrimary else TextSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        if (activeCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(GoldPrimary),
-                            )
-                        }
-                    }
                 }
             }
+
+            Spacer(modifier = Modifier.width(4.dp))
         }
 
-        // Sleek rounded input capsule with + | generously padded input | mic | circular Warm Gold Voice/Send/Stop
+        // Row 2: [+] circular button | clean non-truncated placeholder | Mic icon | solid gold circular Voice-Wave button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(ObsidianRaised)
+                    .background(ObsidianCard)
                     .border(1.dp, ObsidianBorder, CircleShape)
                     .clickable { onOpenPlusMenu() },
                 contentAlignment = Alignment.Center,
@@ -1256,10 +1284,10 @@ private fun IsolatedComposer(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(ObsidianRaised)
+                    .background(ObsidianCard)
                     .border(1.dp, ObsidianBorder, RoundedCornerShape(24.dp))
-                    .padding(start = 15.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.Bottom,
+                    .padding(start = 14.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
@@ -1271,17 +1299,14 @@ private fun IsolatedComposer(
                     if (draft.isEmpty()) {
                         Text(
                             text = when {
-                                agentEnabled && searchMode == SearchMode.DEEP -> "Agent IA + Recherche approfondie…"
-                                agentEnabled && searchMode == SearchMode.WEB -> "Agent IA + Recherche web…"
-                                agentEnabled -> "Mission Agent IA…"
-                                searchMode == SearchMode.WEB -> "Rechercher sur le web…"
-                                searchMode == SearchMode.DEEP -> "Recherche approfondie…"
+                                imageMode && !agentEnabled -> "Décrivez l'image..."
+                                agentEnabled -> "Demandez à l'Agent IA..."
                                 else -> "Écrivez un message..."
                             },
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.5.sp),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                             color = TextTertiary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
                         )
                     }
                     BasicTextField(
@@ -1299,7 +1324,7 @@ private fun IsolatedComposer(
 
                 IconButton(
                     onClick = onVoiceInput,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Mic,

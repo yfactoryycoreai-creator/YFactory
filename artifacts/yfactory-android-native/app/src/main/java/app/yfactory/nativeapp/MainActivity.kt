@@ -68,6 +68,8 @@ class MainActivity : FragmentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        handleAuthRedirectIntent(intent)
+
         lifecycleScope.launch {
             val s = (application as YFactoryApp).preferencesManager.settingsFlow.first()
             if (!s.biometricLockEnabled) {
@@ -109,6 +111,29 @@ class MainActivity : FragmentActivity() {
                 } else {
                     MainShell(viewModel = chatViewModel)
                 }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthRedirectIntent(intent)
+    }
+
+    private fun handleAuthRedirectIntent(intent: Intent?) {
+        val uri: Uri = intent?.data ?: return
+        if (uri.scheme != "yfactory" || uri.host != "auth") return
+        val app = application as YFactoryApp
+        lifecycleScope.launch {
+            val res = app.googleAuthClient.handleAuthCallbackUri(uri)
+            if (res is app.yfactory.nativeapp.data.remote.GoogleSignInResult.Success) {
+                res.account.refreshToken?.let { app.vaultManager.saveAuthToken(it) }
+                app.preferencesManager.setGoogleAccount(
+                    displayName = res.account.displayName,
+                    email = res.account.email,
+                    photoUrl = res.account.photoUrl,
+                )
             }
         }
     }

@@ -123,7 +123,7 @@ object AppLocalization {
 
         "en" -> UiStrings(
             isRtl = false,
-            tabImages = "Images",
+            tabImages = "Image",
             tabAgent = "Agent",
             tabStories = "My Stories",
             newChat = "New",
@@ -430,7 +430,7 @@ object AppLocalization {
 
         else -> UiStrings(
             isRtl = false,
-            tabImages = "Images",
+            tabImages = "Image",
             tabAgent = "Agent",
             tabStories = "Mes histoires",
             newChat = "Nouvelle",

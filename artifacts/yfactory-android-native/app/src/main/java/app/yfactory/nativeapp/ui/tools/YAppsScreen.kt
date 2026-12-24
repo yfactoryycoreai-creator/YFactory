@@ -15,6 +15,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -219,13 +221,14 @@ fun YAppsScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
-        // Filter pills
-        Row(
+        // Filter pills (FlowRow prevents horizontal clipping of "Motion HTML" on 360dp viewports)
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             YAppFilterPill("Tous (${apps.size})", filterMode == null) { filterMode = null }
             YAppMode.entries.forEach { m ->
