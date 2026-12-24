@@ -133,9 +133,10 @@ fun ModelPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+        containerColor = app.yfactory.nativeapp.theme.SheetSurface,
         contentColor = TextPrimary,
-        scrimColor = Color(0xB3000000),
+        scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
         dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current

@@ -460,17 +460,18 @@ fun YNotesScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianSurface)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = {
-                if (isRecording) stopStudioRecording()
-                onBack()
-            }) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-            }
+            app.yfactory.nativeapp.ui.components.RoundedBackButton(
+                onClick = {
+                    if (isRecording) stopStudioRecording()
+                    onBack()
+                },
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "YNotes",
@@ -1115,8 +1116,9 @@ private fun NoteListCard(
     onTogglePin: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val accent = remember(note.colorHex) {
-        runCatching { Color(android.graphics.Color.parseColor(note.colorHex)) }.getOrDefault(GoldPrimary)
+    val fallbackGold = GoldPrimary
+    val accent = remember(note.colorHex, fallbackGold) {
+        runCatching { Color(android.graphics.Color.parseColor(note.colorHex)) }.getOrDefault(fallbackGold)
     }
     val dateStr = remember(note.updatedAt) {
         SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()).format(Date(note.updatedAt))
@@ -1132,11 +1134,11 @@ private fun NoteListCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(app.yfactory.nativeapp.theme.YFShapes.CardCompact)
                 .background(ObsidianCard)
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                .border(0.5.dp, ObsidianBorder, app.yfactory.nativeapp.theme.YFShapes.CardCompact)
                 .clickable { onOpen() }
-                .padding(12.dp),
+                .padding(14.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1163,7 +1165,7 @@ private fun NoteListCard(
                     tags.take(3).forEach { tag ->
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(7.dp))
                                 .background(ObsidianRaised)
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                         ) {
@@ -1174,10 +1176,10 @@ private fun NoteListCard(
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(onClick = onTogglePin, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.PushPin, "Épingler", tint = if (note.isPinned) GoldPrimary else TextTertiary, modifier = Modifier.size(16.dp))
+                    Icon(app.yfactory.nativeapp.ui.components.YFIcons.Pin, "Épingler", tint = if (note.isPinned) GoldPrimary else TextTertiary, modifier = Modifier.size(16.dp))
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = TextTertiary, modifier = Modifier.size(16.dp))
+                    Icon(app.yfactory.nativeapp.ui.components.YFIcons.Trash2, "Supprimer", tint = TextTertiary, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -1246,6 +1248,16 @@ private fun NoteEditorScreen(
                 updatedAt = System.currentTimeMillis(),
             ),
         )
+    }
+
+    // Global Auto-Save on debounce, ON_PAUSE, ON_STOP, and Back exit for YNotes edits
+    app.yfactory.nativeapp.ui.components.AutoSaveEffect(
+        value = listOf(title, content, tagsCsv, colorHex, isPinned.toString()),
+        savedValue = listOf(initialNote.title, initialNote.content, initialNote.tagsCsv, initialNote.colorHex, initialNote.isPinned.toString()),
+        debounceMs = 600L,
+        enabled = title.isNotBlank() || content.isNotBlank(),
+    ) {
+        saveCurrent()
     }
 
     fun startAudioRecording() {

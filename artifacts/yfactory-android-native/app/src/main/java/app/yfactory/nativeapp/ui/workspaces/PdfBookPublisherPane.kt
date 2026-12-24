@@ -294,6 +294,37 @@ fun PdfBookPublisherPane(
         )
     }
 
+    // Global Auto-Save: persists PDF Book Publisher edits on debounce, ON_PAUSE, ON_STOP, and exit
+    val bookEditSignature = remember(
+        editingBookId, title, subtitle, authorName, language, template, pageSize,
+        coverImagePath, prefaceTitle, prefaceText, backCoverTitle, backCoverSynopsis,
+        authorBio, editionIsbn, publisherName, copyrightYear, licenseType, copyrightNotice, chapters,
+    ) {
+        listOf(
+            title, subtitle, authorName, language.id, template.id, pageSize.id,
+            coverImagePath.orEmpty(), prefaceTitle, prefaceText, backCoverTitle, backCoverSynopsis,
+            authorBio, editionIsbn, publisherName, copyrightYear.toString(), licenseType.id,
+            copyrightNotice, chapters.hashCode().toString(),
+        ).joinToString("|")
+    }
+    var lastSavedBookSig by remember(editingBookId) { mutableStateOf(bookEditSignature) }
+    val hasSubstantiveBookContent = editingBookId != null ||
+        title.trim() != "Mon livre illustré" ||
+        prefaceText.isNotBlank() ||
+        backCoverSynopsis.isNotBlank() ||
+        chapters.any { it.body.isNotBlank() || !it.imagePath.isNullOrBlank() }
+    app.yfactory.nativeapp.ui.components.AutoSaveEffect(
+        value = bookEditSignature,
+        savedValue = lastSavedBookSig,
+        debounceMs = 900L,
+        enabled = hasSubstantiveBookContent,
+    ) { sig ->
+        lastSavedBookSig = sig
+        scope.launch {
+            runCatching { studioRepository.upsertPublishedBook(buildCurrentEntity(markSynced = false)) }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
         // Publisher sub-tabs
         Row(
@@ -710,7 +741,9 @@ fun PdfBookPublisherPane(
                                 DropdownMenu(
                                     expanded = showLicenseMenu,
                                     onDismissRequest = { showLicenseMenu = false },
-                                    containerColor = ObsidianRaised,
+                                    shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+                                    containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, ObsidianBorder),
                                 ) {
                                     BookLicenseType.entries.forEach { lic ->
                                         DropdownMenuItem(
@@ -955,7 +988,9 @@ fun PdfBookPublisherPane(
         ModalBottomSheet(
             onDismissRequest = { showStoryPicker = false },
             sheetState = sheetState,
-            containerColor = ObsidianSurface,
+            shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+            containerColor = app.yfactory.nativeapp.theme.SheetSurface,
+            scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
             dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Column(

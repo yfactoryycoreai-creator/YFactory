@@ -30,6 +30,13 @@ object ChatAttachmentsHelper {
         return uri to file
     }
 
+    fun createCameraVideoUri(context: Context): Pair<Uri, File> {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "video_${System.currentTimeMillis()}.mp4")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return uri to file
+    }
+
     suspend fun loadImageAttachment(context: Context, uri: Uri): ChatAttachment? =
         withContext(Dispatchers.IO) {
             runCatching {

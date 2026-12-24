@@ -64,6 +64,7 @@ data class AppSettings(
     val hasCompletedAuthGate: Boolean = false,
     val authServerUrl: String = "",
     val profilePhotoUrl: String = "",
+    val chatDraftText: String = "",
 ) {
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
     val routingConfig: ProviderRoutingConfig get() = ProviderRoutingConfig.fromJson(routingConfigJson)
@@ -108,7 +109,7 @@ data class AppSettings(
         val DEFAULT_YSEARCH_SOURCES: Set<String> = setOf("duckduckgo", "wikipedia", "github", "arxiv")
         val THEME_OPTIONS: List<Pair<String, String>> = listOf(
             "obsidian_gold" to "Obsidian Gold",
-            "amoled_black" to "AMOLED Pure Black",
+            "amoled_black" to "AMOLED Pure",
             "light" to "Clair",
         )
         val DEFAULT_SCREEN_OPTIONS: List<Pair<String, String>> = listOf(
@@ -181,6 +182,7 @@ class PreferencesManager(private val context: Context) {
             hasCompletedAuthGate = prefs[KEY_AUTH_MODE] == "google",
             authServerUrl = "",
             profilePhotoUrl = prefs[KEY_PROFILE_PHOTO_URL].orEmpty(),
+            chatDraftText = prefs[KEY_CHAT_DRAFT].orEmpty(),
         )
     }
 
@@ -413,6 +415,13 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    suspend fun setChatDraftText(draft: String) {
+        context.dataStore.edit { prefs ->
+            val trimmed = draft.take(8_000)
+            if (trimmed.isEmpty()) prefs.remove(KEY_CHAT_DRAFT) else prefs[KEY_CHAT_DRAFT] = trimmed
+        }
+    }
+
     private fun decodeStringMap(raw: String?): Map<String, String> =
         if (raw.isNullOrBlank()) emptyMap()
         else runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
@@ -463,5 +472,6 @@ class PreferencesManager(private val context: Context) {
         private val KEY_AUTH_SERVER_URL = stringPreferencesKey("auth_server_url")
         private val KEY_AGENT_ENABLED = booleanPreferencesKey("agent_ia_enabled")
         private val KEY_PROFILE_PHOTO_URL = stringPreferencesKey("profile_photo_url")
+        private val KEY_CHAT_DRAFT = stringPreferencesKey("chat_draft_text")
     }
 }

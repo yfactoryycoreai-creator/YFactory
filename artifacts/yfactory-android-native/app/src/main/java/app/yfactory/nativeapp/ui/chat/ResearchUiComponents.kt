@@ -239,9 +239,10 @@ fun ActivitySummaryBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+        containerColor = app.yfactory.nativeapp.theme.SheetSurface,
         contentColor = TextPrimary,
-        scrimColor = Color(0xB3000000),
+        scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
         dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(
@@ -290,10 +291,10 @@ fun ActivitySummaryBottomSheet(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(app.yfactory.nativeapp.theme.YFShapes.CardCompact)
                                 .background(ObsidianCard)
-                                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
-                                .padding(12.dp),
+                                .border(0.5.dp, ObsidianBorder, app.yfactory.nativeapp.theme.YFShapes.CardCompact)
+                                .padding(13.dp),
                         ) {
                             ActivityStepRowItem(step)
                         }
@@ -312,16 +313,16 @@ fun ActivitySummaryBottomSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(app.yfactory.nativeapp.theme.YFShapes.CardCompact)
                                 .background(ObsidianCard)
-                                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                                .border(0.5.dp, ObsidianBorder, app.yfactory.nativeapp.theme.YFShapes.CardCompact)
                                 .clickable {
                                     val safe = SafeUrlUtils.sanitizePublicSearchUrl(src.url) ?: return@clickable
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)))
                                     }
                                 }
-                                .padding(12.dp),
+                                .padding(13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -348,7 +349,7 @@ fun SourcesPillButton(
         modifier = modifier
             .clip(RoundedCornerShape(100.dp))
             .background(ObsidianCard)
-            .border(1.dp, GoldPrimary.copy(alpha = 0.30f), RoundedCornerShape(100.dp))
+            .border(0.6.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(100.dp))
             .clickable { onClick() }
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -381,9 +382,10 @@ fun SourcesBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+        containerColor = app.yfactory.nativeapp.theme.SheetSurface,
         contentColor = TextPrimary,
-        scrimColor = Color(0xB3000000),
+        scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
         dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(

@@ -185,14 +185,13 @@ fun YAppsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianSurface)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-            }
+            app.yfactory.nativeapp.ui.components.RoundedBackButton(onClick = onBack)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "YApps",
@@ -418,7 +417,9 @@ private fun YAppCreatorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+        containerColor = app.yfactory.nativeapp.theme.SheetSurface,
+        scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
         dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(

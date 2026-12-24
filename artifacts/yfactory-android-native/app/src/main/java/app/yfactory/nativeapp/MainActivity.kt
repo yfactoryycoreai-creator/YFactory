@@ -107,6 +107,22 @@ class MainActivity : FragmentActivity() {
             val hydratedSettings by chatViewModel.loadedSettings.collectAsState()
             val themeSettings = hydratedSettings ?: AppSettings()
             val yFactoryApp = application as YFactoryApp
+            val isLightTheme = themeSettings.themeMode == "light"
+
+            androidx.compose.runtime.LaunchedEffect(isLightTheme) {
+                if (isLightTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                    )
+                }
+            }
+
             YFactoryTheme(
                 themeMode = themeSettings.themeMode,
                 chatFontSizeSp = themeSettings.chatFontSizeSp,
@@ -114,7 +130,6 @@ class MainActivity : FragmentActivity() {
             ) {
                 when {
                     !settingsLoaded || hydratedSettings == null -> {
-                        // Seamless warm obsidian canvas matching Android SplashScreen while DataStore hydrates
                         Box(
                             modifier = Modifier.fillMaxSize().background(ObsidianBg),
                             contentAlignment = Alignment.Center,
@@ -137,7 +152,7 @@ class MainActivity : FragmentActivity() {
                                 Text("Authentifiez-vous pour déverrouiller.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(100.dp))
                                         .background(GoldPrimary)
                                         .clickable { promptBiometricUnlock() }
                                         .padding(horizontal = 24.dp, vertical = 12.dp),

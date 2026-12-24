@@ -384,7 +384,9 @@ fun ImageWorkspaceScreen(
                                 DropdownMenu(
                                     expanded = showModelMenu,
                                     onDismissRequest = { showModelMenu = false },
-                                    containerColor = ObsidianRaised,
+                                    shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+                                    containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, ObsidianBorder),
                                 ) {
                                     availableModels.forEach { opt ->
                                         DropdownMenuItem(
@@ -438,7 +440,9 @@ fun ImageWorkspaceScreen(
                                 DropdownMenu(
                                     expanded = showRatioMenu,
                                     onDismissRequest = { showRatioMenu = false },
-                                    containerColor = ObsidianRaised,
+                                    shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+                                    containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, ObsidianBorder),
                                 ) {
                                     REACT_IMAGE_RATIOS.forEach { ratio ->
                                         DropdownMenuItem(
@@ -468,7 +472,9 @@ fun ImageWorkspaceScreen(
                                 DropdownMenu(
                                     expanded = showCountMenu,
                                     onDismissRequest = { showCountMenu = false },
-                                    containerColor = ObsidianRaised,
+                                    shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+                                    containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, ObsidianBorder),
                                 ) {
                                     listOf(1, 2, 4).forEach { cnt ->
                                         DropdownMenuItem(
@@ -700,7 +706,9 @@ fun ImageWorkspaceScreen(
                                 DropdownMenu(
                                     expanded = showEditModelMenu,
                                     onDismissRequest = { showEditModelMenu = false },
-                                    containerColor = ObsidianRaised,
+                                    shape = app.yfactory.nativeapp.theme.YFShapes.Menu,
+                                    containerColor = app.yfactory.nativeapp.theme.MenuSurface,
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, ObsidianBorder),
                                 ) {
                                     editModels.forEach { opt ->
                                         DropdownMenuItem(
@@ -888,7 +896,9 @@ fun ImageWorkspaceScreen(
         ModalBottomSheet(
             onDismissRequest = { showHistorySheet = false },
             sheetState = sheetState,
-            containerColor = ObsidianSurface,
+            shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+            containerColor = app.yfactory.nativeapp.theme.SheetSurface,
+            scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
             dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Column(
@@ -951,7 +961,9 @@ fun ImageWorkspaceScreen(
         ModalBottomSheet(
             onDismissRequest = { showRecentPickerSheet = false },
             sheetState = sheetState,
-            containerColor = ObsidianSurface,
+            shape = app.yfactory.nativeapp.theme.YFShapes.Sheet,
+            containerColor = app.yfactory.nativeapp.theme.SheetSurface,
+            scrimColor = app.yfactory.nativeapp.theme.ScrimColor,
             dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Column(

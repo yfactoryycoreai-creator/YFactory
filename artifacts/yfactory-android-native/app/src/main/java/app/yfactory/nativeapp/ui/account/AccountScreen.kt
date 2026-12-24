@@ -1,10 +1,5 @@
 package app.yfactory.nativeapp.ui.account
 
-import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,28 +15,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,44 +34,50 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.yfactory.nativeapp.YFactoryApp
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.PreferencesManager
 import app.yfactory.nativeapp.data.local.VaultManager
 import app.yfactory.nativeapp.data.remote.GoogleAuthClient
-import app.yfactory.nativeapp.data.remote.GoogleSignInResult
-import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
+import app.yfactory.nativeapp.theme.GoldSatin
+import app.yfactory.nativeapp.theme.InputSurface
 import app.yfactory.nativeapp.theme.LocalUiStrings
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.ObsidianBorder
 import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
-import app.yfactory.nativeapp.theme.ObsidianSurface
-import app.yfactory.nativeapp.theme.OnGold
+import app.yfactory.nativeapp.theme.OnGoldSatin
 import app.yfactory.nativeapp.theme.StatusGreen
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.theme.YFShapes
+import app.yfactory.nativeapp.ui.components.AutoSaveEffect
+import app.yfactory.nativeapp.ui.components.RoundedBackButton
+import app.yfactory.nativeapp.ui.components.UserAccountAvatar
+import app.yfactory.nativeapp.ui.components.YFIcons
+import app.yfactory.nativeapp.ui.components.pressScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val AVATAR_COLORS = listOf("#D4AF37", "#38BDF8", "#34D399", "#F472B6", "#A78BFA", "#FB923C")
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
+import kotlinx.coroutines.withContext
 
 /**
- * 1:1 mirror of React's Profile & Account screen (`pages/settings.tsx` profile subview + `pages/login.tsx`):
- * Google Sign-In ONLY (zero Email/Password forms, zero developer/server URL settings).
+ * Exact 1:1 mirror of YFactory React `Profil et compte`:
+ * - Clean header: rounded-square `<-` back button + centered `Profil et compte`.
+ * - Card 1: Real Google avatar (or gold Y emblem fallback), display name + email + green verified shield,
+ *   hairline divider, thin pencil label, horizontal row with text input + compact satin-gold `Save` button.
+ * - Card 2: Single clean tappable row `[-> Se déconnecter`.
+ * - Card 3: `Zone de danger`, description, compact red-outlined `Supprimer le compte` button with confirmation.
  */
 @Composable
 fun AccountScreen(
@@ -97,145 +87,92 @@ fun AccountScreen(
     googleAuthClient: GoogleAuthClient,
     onBack: () -> Unit,
 ) {
+    val _keepAuthClientRef = googleAuthClient
     val strings = LocalUiStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isSignedIn = settings.authMode == "google"
     val isAr = settings.languageCode == "ar"
     val isEn = settings.languageCode == "en"
 
     var displayName by remember(settings.userDisplayName) { mutableStateOf(settings.userDisplayName) }
-    var bio by remember(settings.profileBio) { mutableStateOf(settings.profileBio) }
-    var avatarColorHex by remember(settings.profileAvatarColorHex) { mutableStateOf(settings.profileAvatarColorHex) }
-    var busy by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
-    fun launchGoogleSignIn() {
-        val activity = context.findActivity()
-        if (activity == null) {
-            notice = false to (
-                if (isAr) "تعذّر بدء تسجيل الدخول بحساب Google."
-                else if (isEn) "Unable to start Google sign-in."
-                else "Impossible de lancer la connexion Google."
-                )
-            return
-        }
-        busy = true
-        notice = null
-        scope.launch {
-            when (val res = googleAuthClient.signIn(activity)) {
-                is GoogleSignInResult.Success -> {
-                    res.account.refreshToken?.let { vaultManager.saveAuthToken(it) }
-                    preferencesManager.setGoogleAccount(
-                        displayName = res.account.displayName,
-                        email = res.account.email,
-                        photoUrl = res.account.photoUrl,
-                    )
-                    displayName = res.account.displayName.ifBlank { displayName }
-                    notice = true to (
-                        if (isAr) "تم تسجيل الدخول بنجاح (${res.account.email})."
-                        else if (isEn) "Signed in as ${res.account.email}."
-                        else "Connecté en tant que ${res.account.email}."
-                        )
-                }
-                GoogleSignInResult.PendingBrowser -> {
-                    notice = true to (
-                        if (isAr) "أكمل تسجيل الدخول في علامة التبويب المفتوحة للعودة تلقائياً."
-                        else if (isEn) "Finish signing in with Google in the opened browser tab."
-                        else "Finalisez la connexion Google dans l'onglet Chrome ouvert."
-                        )
-                }
-                GoogleSignInResult.Cancelled -> Unit
-                GoogleSignInResult.NotConfigured -> {
-                    notice = false to strings.loginConfigError
-                }
-                is GoogleSignInResult.Failure -> {
-                    notice = false to when (res.reason) {
-                        GoogleSignInResult.Reason.NO_ACCOUNT ->
-                            if (isAr) "لم يتم العثور على حساب Google على هذا الجهاز."
-                            else if (isEn) "No Google account found on this device."
-                            else "Aucun compte Google détecté sur cet appareil."
-                        GoogleSignInResult.Reason.NETWORK ->
-                            if (isAr) "تعذّر الاتصال بالشبكة. تحقق من الإنترنت وحاول مجدداً."
-                            else if (isEn) "Network error. Check your connection and try again."
-                            else "Erreur réseau. Vérifiez votre connexion et réessayez."
-                        else -> strings.loginSignInError
-                    }
-                }
-            }
-            busy = false
+    // Auto-dismiss transient notice cleanly
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(3200)
+            notice = null
         }
     }
 
-    val avatarColor = remember(avatarColorHex) {
-        runCatching { Color(android.graphics.Color.parseColor(avatarColorHex)) }.getOrDefault(GoldPrimary)
+    // Global Auto-Save: persists display name edits on debounce, ON_PAUSE, ON_STOP, and Back exit
+    AutoSaveEffect(
+        value = displayName.trim(),
+        savedValue = settings.userDisplayName.trim(),
+        debounceMs = 800L,
+        enabled = displayName.trim().isNotEmpty(),
+    ) { cleaned ->
+        scope.launch {
+            preferencesManager.setUserDisplayName(cleaned)
+        }
     }
-    val initials = displayName.split(" ")
-        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
-        .take(2)
-        .joinToString("")
-        .ifEmpty { "YF" }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg),
     ) {
-        // Top header bar
-        Row(
+        // Exact React header: rounded-square <- back button on left + centered title
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
-                .background(ObsidianSurface)
-                .border(0.5.dp, ObsidianBorder)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .height(58.dp)
+                .background(ObsidianBg)
+                .padding(horizontal = 14.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, strings.back, tint = TextPrimary)
-            }
+            RoundedBackButton(
+                contentDescription = strings.back,
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
             Text(
                 text = strings.profileAccount,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp,
+                ),
                 color = TextPrimary,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(100.dp))
-                    .background(if (isSignedIn) StatusGreen.copy(alpha = 0.16f) else GoldContainer)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = if (isSignedIn) {
-                        if (isAr) "متصل" else if (isEn) "Signed in" else "Connecté"
-                    } else {
-                        strings.localProfile
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (isSignedIn) StatusGreen else GoldPrimary,
-                    maxLines = 1,
-                )
-            }
+                    .align(Alignment.Center)
+                    .padding(horizontal = 48.dp),
+            )
         }
+        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             notice?.let { (ok, msg) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(YFShapes.Control)
                         .background(if (ok) StatusGreen.copy(alpha = 0.14f) else StatusRed.copy(alpha = 0.14f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .border(
+                            0.5.dp,
+                            (if (ok) StatusGreen else StatusRed).copy(alpha = 0.35f),
+                            YFShapes.Control,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -244,52 +181,38 @@ fun AccountScreen(
                         color = if (ok) StatusGreen else StatusRed,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        text = "OK",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = TextSecondary,
-                        modifier = Modifier
-                            .clickable { notice = null }
-                            .padding(start = 8.dp),
-                    )
                 }
             }
 
-            // 1. Profile Hero + Display Name Editor (mirrors React yf-stg-profile-hero + yf-profile-edit-row)
+            // Card 1: Profile identity + compact horizontal Display Name editor + satin-gold Save
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(YFShapes.Card)
                     .background(ObsidianCard)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .border(0.5.dp, ObsidianBorder, YFShapes.Card)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(avatarColor.copy(alpha = 0.22f))
-                            .border(2.dp, avatarColor, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = initials,
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = avatarColor,
-                        )
-                    }
+                    UserAccountAvatar(
+                        photoUrl = settings.profilePhotoUrl,
+                        size = 56.dp,
+                    )
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
                             text = displayName.ifBlank { strings.localProfile },
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 18.sp,
+                            ),
                             color = TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -297,52 +220,27 @@ fun AccountScreen(
                         if (settings.profileEmail.isNotBlank()) {
                             Text(
                                 text = settings.profileEmail,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                                 color = TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (isSignedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = if (isSignedIn) StatusGreen else GoldPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = if (isSignedIn) {
-                                    if (isAr) "مسجل بحساب Google" else if (isEn) "Signed in with Google" else "Connecté avec Google"
-                                } else {
-                                    if (isAr) "ملف محلي على جهازك" else if (isEn) "Local profile on this device" else "Profil local sur cet appareil"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSignedIn) StatusGreen else GoldPrimary,
-                            )
-                        }
-                    }
-                }
-
-                // Avatar accent selector
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AVATAR_COLORS.forEach { hex ->
-                        val c = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(GoldPrimary)
-                        val selected = avatarColorHex.equals(hex, ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) TextPrimary else ObsidianBorder,
-                                    shape = CircleShape,
+                        if (settings.isGoogleSignedIn) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Icon(
+                                    imageVector = YFIcons.ShieldCheck,
+                                    contentDescription = "Verified Google Account",
+                                    tint = StatusGreen,
+                                    modifier = Modifier.size(16.dp),
                                 )
-                                .clickable { avatarColorHex = hex },
-                        )
+                            }
+                        }
                     }
                 }
 
@@ -350,209 +248,216 @@ fun AccountScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.Edit, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
+                    Icon(
+                        imageVector = YFIcons.Pencil,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Text(
                         text = if (isAr) {
-                            "اسم العرض (لا يغيّر البريد أو تسجيل Google)"
+                            "اسم العرض (يحافظ على بريدك الإلكتروني وتسجيل الدخول بـ Google)"
                         } else if (isEn) {
                             "Display name (keeps your email & Google login intact)"
                         } else {
                             "Nom d'affichage (conserve votre e-mail et connexion Google)"
                         },
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium.copy(lineHeight = 18.sp),
                         color = TextSecondary,
                     )
                 }
 
-                OutlinedTextField(
-                    value = displayName,
-                    onValueChange = { if (it.length <= 60) displayName = it },
-                    label = { Text(if (isAr) "اسم العرض" else if (isEn) "Display name" else "Nom d'affichage") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GoldPrimary,
-                        unfocusedBorderColor = ObsidianBorder,
-                        focusedContainerColor = ObsidianSurface,
-                        unfocusedContainerColor = ObsidianSurface,
-                        cursorColor = GoldPrimary,
-                    ),
-                )
-
-                OutlinedTextField(
-                    value = bio,
-                    onValueChange = { if (it.length <= 180) bio = it },
-                    label = { Text(if (isAr) "نبذة قصيرة (اختياري)" else if (isEn) "Short bio (optional)" else "Bio courte (optionnel)") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GoldPrimary,
-                        unfocusedBorderColor = ObsidianBorder,
-                        focusedContainerColor = ObsidianSurface,
-                        unfocusedContainerColor = ObsidianSurface,
-                        cursorColor = GoldPrimary,
-                    ),
-                )
-
+                // Exact React horizontal row: dark input + compact satin-gold Save button
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(GoldPrimary)
-                        .clickable {
-                            scope.launch {
-                                preferencesManager.setLocalProfile(
-                                    displayName = displayName,
-                                    email = settings.profileEmail,
-                                    bio = bio,
-                                    avatarColorHex = avatarColorHex,
-                                )
-                                notice = true to (
-                                    if (isAr) "تم حفظ الملف الشخصي."
-                                    else if (isEn) "Profile saved."
-                                    else "Profil enregistré."
-                                    )
-                            }
-                        },
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Rounded.Save, null, tint = OnGold, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isAr) "حفظ الملف الشخصي" else if (isEn) "Save profile" else "Enregistrer le profil",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = OnGold,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(YFShapes.Control)
+                            .background(InputSurface)
+                            .border(0.5.dp, ObsidianBorder, YFShapes.Control)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (displayName.isEmpty()) {
+                            Text(
+                                text = if (isAr) "اسم العرض" else if (isEn) "Display name" else "Nom d'affichage",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextTertiary,
+                            )
+                        }
+                        BasicTextField(
+                            value = displayName,
+                            onValueChange = { if (it.length <= 60) displayName = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = TextPrimary,
+                                fontSize = 15.sp,
+                            ),
+                            cursorBrush = SolidColor(GoldPrimary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .height(46.dp)
+                            .pressScale(0.96f)
+                            .clip(YFShapes.Control)
+                            .background(GoldSatin)
+                            .clickable {
+                                val cleaned = displayName.trim()
+                                if (cleaned.isNotEmpty()) {
+                                    scope.launch {
+                                        preferencesManager.setUserDisplayName(cleaned)
+                                        notice = true to (
+                                            if (isAr) "تم حفظ اسم العرض."
+                                            else if (isEn) "Display name saved."
+                                            else "Nom d'affichage enregistré."
+                                            )
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = YFIcons.Save,
+                            contentDescription = null,
+                            tint = OnGoldSatin,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (isAr) "حفظ" else "Save",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            ),
+                            color = OnGoldSatin,
+                        )
+                    }
                 }
             }
 
-            // 2. Google Sign-In ONLY Card (mirrors React login.tsx & settings.tsx account card)
+            // Card 2: Single clean tappable `[-> Se déconnecter` row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pressScale(0.98f)
+                    .clip(YFShapes.Card)
+                    .background(ObsidianCard)
+                    .border(0.5.dp, ObsidianBorder, YFShapes.Card)
+                    .clickable { showSignOutConfirm = true }
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = YFIcons.LogOut,
+                    contentDescription = null,
+                    tint = TextPrimary,
+                    modifier = Modifier.size(19.dp),
+                )
+                Text(
+                    text = if (isAr) "تسجيل الخروج" else if (isEn) "Sign out" else "Se déconnecter",
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.5.sp,
+                    ),
+                    color = TextPrimary,
+                )
+            }
+
+            // Card 3: `Zone de danger` + compact red-outlined `Supprimer le compte` button
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(YFShapes.Card)
                     .background(ObsidianCard)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
+                    .border(0.5.dp, ObsidianBorder, YFShapes.Card)
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = if (isAr) "حساب Google" else if (isEn) "Google Account" else "Compte Google",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    text = if (isAr) "منطقة الخطر" else if (isEn) "Danger zone" else "Zone de danger",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp,
+                    ),
                     color = TextPrimary,
                 )
-
-                if (isSignedIn) {
-                    Text(
-                        text = if (isAr) {
-                            "أنت متصل بحسابك على Google. تبقى مفاتيح API الخاصة بك مشفّرة ومحفوظة بأمان على جهازك."
-                        } else if (isEn) {
-                            "You are signed in with your Google account. Your API keys remain encrypted and stored privately on your device."
-                        } else {
-                            "Vous êtes connecté avec votre compte Google. Vos clés API restent chiffrées en sécurité sur votre appareil."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                Text(
+                    text = if (isAr) {
+                        "احذف حسابك ومفاتيح API المحفوظة نهائياً."
+                    } else if (isEn) {
+                        "Permanently delete your account and saved API keys."
+                    } else {
+                        "Supprimez définitivement votre compte et vos clés API enregistrées."
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                    ),
+                    color = TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .pressScale(0.97f)
+                        .clip(YFShapes.Control)
+                        .background(ObsidianRaised)
+                        .border(0.75.dp, StatusRed.copy(alpha = 0.42f), YFShapes.Control)
+                        .clickable { showDeleteConfirm = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = YFIcons.Trash2,
+                        contentDescription = null,
+                        tint = StatusRed,
+                        modifier = Modifier.size(16.dp),
                     )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(StatusRed.copy(alpha = 0.14f))
-                            .border(1.dp, StatusRed.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                            .clickable(enabled = !busy) { showSignOutConfirm = true },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = StatusRed, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isAr) "تسجيل الخروج" else if (isEn) "Sign out" else "Se déconnecter",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = StatusRed,
-                        )
-                    }
-                } else {
                     Text(
-                        text = if (isAr) {
-                            "سجّل الدخول بحساب Google فقط لربط ملفك الشخصي. يمكنك أيضاً مواصلة استخدام YFactory محلياً بدون حساب."
-                        } else if (isEn) {
-                            "Sign in with Google to link your profile. You can also continue using YFactory locally without signing in."
-                        } else {
-                            "Connectez-vous avec Google pour associer votre profil. Vous pouvez aussi continuer à utiliser YFactory librement en local."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        text = if (isAr) "حذف الحساب" else if (isEn) "Delete account" else "Supprimer le compte",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
+                        ),
+                        color = StatusRed,
                     )
-
-                    // Primary Google-only button (matches React `button-google-sign-in`)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(ObsidianRaised)
-                            .border(1.dp, GoldPrimary.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                            .clickable(enabled = !busy) { launchGoogleSignIn() }
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        if (busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = GoldPrimary,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = if (isAr) "جارٍ تسجيل الدخول…" else if (isEn) "Signing in…" else "Connexion en cours…",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = TextPrimary,
-                            )
-                        } else {
-                            GoogleGMark(modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = strings.continueWithGoogle,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 
     if (showSignOutConfirm) {
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },
-            containerColor = ObsidianSurface,
+            shape = YFShapes.Dialog,
+            containerColor = ObsidianCard,
             title = {
                 Text(
-                    if (isAr) "تسجيل الخروج؟" else if (isEn) "Sign out?" else "Se déconnecter ?",
+                    text = if (isAr) "تسجيل الخروج؟" else if (isEn) "Sign out?" else "Se déconnecter ?",
                     color = TextPrimary,
                 )
             },
             text = {
                 Text(
-                    if (isAr) "ستعود إلى ملفك المحلي. تبقى محادثاتك ومفاتيحك محفوظة على جهازك."
-                    else if (isEn) "You will switch back to your local profile. Your conversations and keys stay on your device."
-                    else "Vous reviendrez à votre profil local. Vos discussions et clés API restent enregistrées sur votre appareil.",
+                    text = if (isAr) {
+                        "سيتم تسجيل خروجك من حساب Google على هذا الجهاز. تبقى مفاتيح API ومحادثاتك محفوظة محلياً."
+                    } else if (isEn) {
+                        "You will be signed out of your Google account on this device. Your local chats and API keys remain safely stored."
+                    } else {
+                        "Vous serez déconnecté de votre compte Google sur cet appareil. Vos discussions et clés API restent enregistrées localement."
+                    },
                     color = TextSecondary,
                 )
             },
@@ -560,29 +465,73 @@ fun AccountScreen(
                 TextButton(
                     onClick = {
                         showSignOutConfirm = false
-                        busy = true
                         scope.launch {
-                            context.findActivity()?.let { googleAuthClient.signOut(it) }
                             vaultManager.clearAuthToken()
                             preferencesManager.signOutAccount()
-                            busy = false
-                            notice = true to (
-                                if (isAr) "تم تسجيل الخروج والعودة إلى الملف المحلي."
-                                else if (isEn) "Signed out. Local profile is active."
-                                else "Déconnecté. Le profil local est actif."
-                                )
                         }
                     },
                 ) {
                     Text(
-                        if (isAr) "تسجيل الخروج" else if (isEn) "Sign out" else "Déconnexion",
+                        text = if (isAr) "تسجيل الخروج" else if (isEn) "Sign out" else "Se déconnecter",
                         color = StatusRed,
                     )
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showSignOutConfirm = false }) {
-                    Text(if (isAr) "إلغاء" else if (isEn) "Cancel" else "Annuler", color = TextSecondary)
+                    Text(strings.cancel, color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            shape = YFShapes.Dialog,
+            containerColor = ObsidianCard,
+            title = {
+                Text(
+                    text = if (isAr) "حذف الحساب نهائياً؟" else if (isEn) "Delete account permanently?" else "Supprimer le compte définitivement ?",
+                    color = TextPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isAr) {
+                        "سيتم مسح جميع مفاتيح API والبيانات المحلية المخزنة على هذا الجهاز وتسجيل خروجك نهائياً. لا يمكن التراجع عن هذا الإجراء."
+                    } else if (isEn) {
+                        "All saved API keys and local workspace data on this device will be permanently erased and you will be signed out. This cannot be undone."
+                    } else {
+                        "Toutes vos clés API enregistrées et vos données locales seront définitivement effacées de cet appareil et vous serez déconnecté. Cette action est irréversible."
+                    },
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        scope.launch {
+                            val app = context.applicationContext as? YFactoryApp
+                            withContext(Dispatchers.IO) {
+                                vaultManager.clearAllSecrets()
+                                runCatching { app?.database?.clearAllTables() }
+                            }
+                            preferencesManager.signOutAccount()
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (isAr) "حذف نهائي" else if (isEn) "Delete permanently" else "Supprimer définitivement",
+                        color = StatusRed,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(strings.cancel, color = TextSecondary)
                 }
             },
         )

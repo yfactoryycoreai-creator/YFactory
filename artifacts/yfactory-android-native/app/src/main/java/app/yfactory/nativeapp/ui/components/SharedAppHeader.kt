@@ -7,27 +7,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -44,10 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,61 +44,26 @@ import app.yfactory.nativeapp.data.local.AppLocalization
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
+import app.yfactory.nativeapp.theme.InputSurface
 import app.yfactory.nativeapp.theme.LocalUiStrings
+import app.yfactory.nativeapp.theme.MenuSurface
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.ObsidianBorder
 import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
-import app.yfactory.nativeapp.theme.ObsidianSurface
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.theme.YFShapes
 
-/** Exact Lucide `SquarePen` vector matching React's Agent top-bar New Chat icon. */
-val LucideSquarePen: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "LucideSquarePen",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.White),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(12f, 3f)
-            horizontalLineTo(5f)
-            arcTo(2f, 2f, 0f, false, false, 3f, 5f)
-            verticalLineTo(19f)
-            arcTo(2f, 2f, 0f, false, false, 5f, 21f)
-            horizontalLineTo(19f)
-            arcTo(2f, 2f, 0f, false, false, 21f, 19f)
-            verticalLineTo(12f)
-        }
-        path(
-            stroke = SolidColor(Color.White),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(18.375f, 2.625f)
-            arcTo(2.121f, 2.121f, 0f, false, true, 21.375f, 5.625f)
-            lineTo(12.362f, 14.638f)
-            lineTo(8.5f, 15.5f)
-            lineTo(9.362f, 11.638f)
-            close()
-        }
-    }.build()
-}
+/** Exact thin 1.5dp Lucide `SquarePen` vector matching React's Agent top-bar New Chat icon. */
+val LucideSquarePen: ImageVector get() = YFIcons.SquarePen
 
 /**
  * Shared top bar mirrored 1:1 from React `App.tsx` `.topbar` for `Image` and `Mes histoires`:
  * Left: [Y icon + YFactory]
- * Right: 3 circular icon buttons — Language (Globe), User Profile Avatar (compact dropdown menu), Settings Gear.
+ * Right: 3 circular icon buttons — Language (Globe), Real User Avatar (Claude-curved dropdown), Settings Gear.
  */
 @Composable
 fun SharedAppHeader(
@@ -129,19 +81,6 @@ fun SharedAppHeader(
     var languageDialogOpen by remember { mutableStateOf(false) }
     var profileMenuOpen by remember { mutableStateOf(false) }
 
-    val initials = remember(settings.userDisplayName) {
-        settings.userDisplayName
-            .split(" ")
-            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
-            .take(2)
-            .joinToString("")
-            .ifEmpty { "YF" }
-    }
-    val avatarColor = remember(settings.profileAvatarColorHex) {
-        runCatching { Color(android.graphics.Color.parseColor(settings.profileAvatarColorHex)) }
-            .getOrDefault(GoldPrimary)
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -155,7 +94,6 @@ fun SharedAppHeader(
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left: Y icon + YFactory
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -174,59 +112,48 @@ fun SharedAppHeader(
                 )
             }
 
-            // Right: 3 circular icon buttons matching React's header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // 1. Language Globe circle
                 Box(
                     modifier = Modifier
                         .size(36.dp)
+                        .pressScale(0.95f)
                         .clip(CircleShape)
                         .background(ObsidianCard)
-                        .border(1.dp, ObsidianBorder, CircleShape)
+                        .border(0.5.dp, ObsidianBorder, CircleShape)
                         .clickable { languageDialogOpen = true },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Language,
+                        imageVector = YFIcons.Globe,
                         contentDescription = strings.languageTitle,
                         tint = TextPrimary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
 
-                // 2. Profile Avatar circle + compact dropdown menu
                 Box {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .pressScale(0.95f)
                             .clip(CircleShape)
-                            .background(ObsidianRaised)
-                            .border(1.dp, ObsidianBorder, CircleShape)
                             .clickable { profileMenuOpen = true },
-                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = initials,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                            ),
-                            color = avatarColor,
-                            maxLines = 1,
+                        UserAccountAvatar(
+                            photoUrl = settings.profilePhotoUrl,
+                            size = 36.dp,
                         )
                     }
 
                     DropdownMenu(
                         expanded = profileMenuOpen,
                         onDismissRequest = { profileMenuOpen = false },
-                        containerColor = ObsidianCard,
-                        modifier = Modifier
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp)),
+                        shape = YFShapes.Menu,
+                        containerColor = MenuSurface,
+                        modifier = Modifier.border(0.5.dp, ObsidianBorder, YFShapes.Menu),
                     ) {
-                        // User summary header (tappable to open Profile)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -234,7 +161,7 @@ fun SharedAppHeader(
                                     profileMenuOpen = false
                                     onOpenProfile()
                                 }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
@@ -254,21 +181,8 @@ fun SharedAppHeader(
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
                         DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = strings.settings,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Settings,
-                                    contentDescription = null,
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
+                            text = { Text(strings.settings, style = MaterialTheme.typography.bodyMedium, color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.Settings, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 profileMenuOpen = false
                                 onOpenSettings()
@@ -282,39 +196,22 @@ fun SharedAppHeader(
                                     color = TextPrimary,
                                 )
                             },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
+                            leadingIcon = { Icon(YFIcons.Sparkles, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 profileMenuOpen = false
                                 onOpenSkills()
                             },
                         )
+                        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = if (settings.authMode == "google") {
-                                        if (isAr) "تسجيل الخروج" else if (isEn) "Sign out" else "Se déconnecter"
-                                    } else {
-                                        if (isAr) "الحساب / تسجيل الدخول" else if (isEn) "Sign out / Account" else "Se déconnecter"
-                                    },
+                                    text = if (isAr) "تسجيل الخروج" else if (isEn) "Sign out" else "Se déconnecter",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = if (settings.authMode == "google") StatusRed else TextSecondary,
+                                    color = StatusRed,
                                 )
                             },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = null,
-                                    tint = if (settings.authMode == "google") StatusRed else TextSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
+                            leadingIcon = { Icon(YFIcons.LogOut, null, tint = StatusRed, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 profileMenuOpen = false
                                 onSignOutOrAccount()
@@ -323,26 +220,26 @@ fun SharedAppHeader(
                     }
                 }
 
-                // 3. Settings Gear circle
                 Box(
                     modifier = Modifier
                         .size(36.dp)
+                        .pressScale(0.95f)
                         .clip(CircleShape)
                         .background(ObsidianCard)
-                        .border(1.dp, ObsidianBorder, CircleShape)
+                        .border(0.5.dp, ObsidianBorder, CircleShape)
                         .clickable { onOpenSettings() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Settings,
+                        imageVector = YFIcons.Settings,
                         contentDescription = strings.settings,
                         tint = TextPrimary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
     }
 
     if (languageDialogOpen) {
@@ -379,11 +276,11 @@ private fun LanguagePickerDialogModal(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(YFShapes.Dialog)
                 .background(ObsidianCard)
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .border(0.5.dp, ObsidianBorder, YFShapes.Dialog)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -403,22 +300,22 @@ private fun LanguagePickerDialogModal(
                         .clickable { onDismiss() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Close, strings.cancel, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    Icon(YFIcons.Close, strings.cancel, tint = TextSecondary, modifier = Modifier.size(16.dp))
                 }
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ObsidianSurface)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp),
+                    .height(42.dp)
+                    .clip(YFShapes.Control)
+                    .background(InputSurface)
+                    .border(0.5.dp, ObsidianBorder, YFShapes.Control)
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.Search, null, tint = TextTertiary, modifier = Modifier.size(16.dp))
+                Icon(YFIcons.Search, null, tint = TextTertiary, modifier = Modifier.size(16.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(strings.searchPlaceholder, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
@@ -445,15 +342,15 @@ private fun LanguagePickerDialogModal(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (active) GoldContainer else Color.Transparent)
                             .border(
-                                1.dp,
+                                0.5.dp,
                                 if (active) GoldPrimary.copy(alpha = 0.45f) else Color.Transparent,
-                                RoundedCornerShape(10.dp),
+                                RoundedCornerShape(14.dp),
                             )
                             .clickable { onSelect(lang.code) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -471,7 +368,7 @@ private fun LanguagePickerDialogModal(
                             )
                         }
                         if (active) {
-                            Icon(Icons.Rounded.Check, null, tint = GoldPrimary, modifier = Modifier.size(18.dp))
+                            Icon(YFIcons.Check, null, tint = GoldPrimary, modifier = Modifier.size(17.dp))
                         }
                     }
                 }

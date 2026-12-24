@@ -74,11 +74,17 @@ import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.ObsidianSurface
 import app.yfactory.nativeapp.theme.OnGold
+import app.yfactory.nativeapp.theme.ScrimColor
+import app.yfactory.nativeapp.theme.SheetSurface
 import app.yfactory.nativeapp.theme.StatusGreen
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
+import app.yfactory.nativeapp.theme.YFShapes
+import app.yfactory.nativeapp.ui.components.RoundedBackButton
+import app.yfactory.nativeapp.ui.components.YFIcons
+import app.yfactory.nativeapp.ui.components.pressScale
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -117,14 +123,13 @@ fun ConnectorsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(58.dp)
                 .background(ObsidianSurface)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", tint = TextPrimary)
-            }
+            RoundedBackButton(onClick = onBack)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Connecteurs MCP",
@@ -139,15 +144,15 @@ fun ConnectorsScreen(
             }
             Row(
                 modifier = Modifier
-                    .padding(end = 6.dp)
-                    .clip(RoundedCornerShape(100.dp))
+                    .pressScale()
+                    .clip(YFShapes.Pill)
                     .background(GoldPrimary)
                     .clickable { showCustomSheet = true }
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(Icons.Rounded.Add, null, tint = OnGold, modifier = Modifier.size(15.dp))
+                Icon(YFIcons.Plus, null, tint = OnGold, modifier = Modifier.size(15.dp))
                 Text("Custom", style = MaterialTheme.typography.labelMedium, color = OnGold, fontWeight = FontWeight.SemiBold)
             }
         }
@@ -442,18 +447,20 @@ private fun McpSetupSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface,
+        shape = YFShapes.Sheet,
+        containerColor = SheetSurface,
+        scrimColor = ScrimColor,
         dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(horizontal = 18.dp, vertical = 8.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.Hub, null, tint = GoldPrimary, modifier = Modifier.size(20.dp))
+                Icon(YFIcons.Puzzle, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
                 Text(
                     text = if (preset != null) "Configurer ${preset.name}" else "Serveur MCP personnalisé",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
