@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -185,6 +186,8 @@ fun ChatScreen(
     onSendMessage: (String, Boolean) -> Unit,
     onStopGeneration: () -> Unit,
     onRegenerateMessage: (MessageEntity) -> Unit,
+    onEditUserMessage: (MessageEntity, String) -> Unit = { _, _ -> },
+    onDeleteMessage: (String) -> Unit = {},
     onAddAttachment: (ChatAttachment) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onOpenApiKeys: () -> Unit,
@@ -199,6 +202,7 @@ fun ChatScreen(
 ) {
     val _keepRefs = listOf(onToggleAgentFullAccess, onToggleAgentImage, onToggleAgentVideo, onToggleAgentSearch, onToggleAgentYApps, onToggleAgentYNotes, onToggleAgentConnectors, onOpenImageTab)
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val strings = LocalUiStrings.current
     val activeStream = streamingState
@@ -206,6 +210,17 @@ fun ChatScreen(
     var activitySheet by remember { mutableStateOf<ActivitySheetState?>(null) }
     var showPlusSheet by remember { mutableStateOf(false) }
     var showStoryPickerSheet by remember { mutableStateOf(false) }
+
+    // Built-in Caméra YFactory modal state (PHOTO or VIDEO mode)
+    var inAppCameraMode by remember { mutableStateOf<app.yfactory.nativeapp.ui.workspaces.CameraCaptureMode?>(null) }
+
+    // Rich previews, long-press action sheets, free text selection, edit & delete confirmation state
+    var previewingAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var selectableTextModal by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var longPressUserMsg by remember { mutableStateOf<MessageEntity?>(null) }
+    var longPressAssistantMsg by remember { mutableStateOf<Pair<MessageEntity, String>?>(null) }
+    var editingUserMsg by remember { mutableStateOf<MessageEntity?>(null) }
+    var pendingDeleteMsg by remember { mutableStateOf<MessageEntity?>(null) }
 
     var draft by rememberSaveable { mutableStateOf(settings.chatDraftText) }
     var draftHydrated by rememberSaveable { mutableStateOf(settings.chatDraftText.isNotEmpty()) }
@@ -231,9 +246,6 @@ fun ChatScreen(
     var codeVideoMode by rememberSaveable { mutableStateOf(false) }
 
     var speakingMsgId by remember { mutableStateOf<String?>(null) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingCameraAction by remember { mutableStateOf<String?>(null) } // "photo" | "video"
 
     // Sleek embedded in-app SpeechRecognizer state
     var isVoiceListening by remember { mutableStateOf(false) }
@@ -400,112 +412,39 @@ fun ChatScreen(
         speakingMsgId = msgId
     }
 
-    // Activity launchers for composer + menu
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
+    // Multi-attachment pickers (unlimited mix of images, videos, PDF, TXT, DOCX, code, audio)
+    val multiMediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val att = ChatAttachmentsHelper.loadImageAttachment(context, uri)
-                if (att != null) onAddAttachment(att) else onShowBanner("Impossible de charger l'image.")
+                var added = 0
+                uris.forEach { uri ->
+                    val att = ChatAttachmentsHelper.loadImageAttachment(context, uri)
+                    if (att != null) {
+                        onAddAttachment(att)
+                        added++
+                    }
+                }
+                if (added == 0) onShowBanner("Impossible de charger les médias sélectionnés.")
             }
         }
     }
 
-    val videoPickerFallbackLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            onAddAttachment(ChatAttachmentsHelper.loadVideoReference(context, uri))
-            onShowBanner("Vidéo ajoutée au message.")
-        }
-    }
-
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture(),
-    ) { success ->
-        val uri = pendingCameraUri
-        pendingCameraUri = null
-        if (success && uri != null) {
+    val multiFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val att = ChatAttachmentsHelper.loadImageAttachment(context, uri)
-                if (att != null) onAddAttachment(att)
-            }
-        }
-    }
-
-    // Real working CaptureVideo with valid FileProvider URI + graceful fallback to video picker!
-    val captureVideoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CaptureVideo(),
-    ) { success ->
-        val uri = pendingVideoUri
-        pendingVideoUri = null
-        if (success && uri != null) {
-            onAddAttachment(ChatAttachmentsHelper.loadVideoReference(context, uri))
-            onShowBanner("Vidéo enregistrée et jointe.")
-        }
-    }
-
-    fun launchPhotoCaptureNow() {
-        runCatching {
-            val (uri, _) = ChatAttachmentsHelper.createCameraImageUri(context)
-            pendingCameraUri = uri
-            takePictureLauncher.launch(uri)
-        }.onFailure {
-            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }
-    }
-
-    fun launchVideoCaptureNow() {
-        val probe = Intent(MediaStore.ACTION_VIDEO_CAPTURE)
-        val hasCameraApp = probe.resolveActivity(context.packageManager) != null
-        if (hasCameraApp) {
-            val launched = runCatching {
-                val (uri, _) = ChatAttachmentsHelper.createCameraVideoUri(context)
-                pendingVideoUri = uri
-                captureVideoLauncher.launch(uri)
-                true
-            }.getOrDefault(false)
-            if (launched) return
-        }
-        // Graceful fallback: open video file picker when no camera capture activity exists
-        runCatching { videoPickerFallbackLauncher.launch(arrayOf("video/*")) }.onFailure {
-            onShowBanner("Aucune application vidéo disponible sur cet appareil.")
-        }
-    }
-
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        val action = pendingCameraAction
-        pendingCameraAction = null
-        if (granted) {
-            if (action == "video") launchVideoCaptureNow() else launchPhotoCaptureNow()
-        } else if (action == "video") {
-            // Permission declined -> fall back cleanly to picking a video file
-            runCatching { videoPickerFallbackLauncher.launch(arrayOf("video/*")) }
-        } else {
-            onShowBanner("Autorisation caméra requise pour prendre une photo.")
-        }
-    }
-
-    fun requestCameraAndRun(action: String) {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            if (action == "video") launchVideoCaptureNow() else launchPhotoCaptureNow()
-        } else {
-            pendingCameraAction = action
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-    }
-
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val att = ChatAttachmentsHelper.loadFileAttachment(context, uri)
-                if (att != null) onAddAttachment(att) else onShowBanner("Impossible de lire ce fichier.")
+                var added = 0
+                uris.forEach { uri ->
+                    val att = ChatAttachmentsHelper.loadFileAttachment(context, uri)
+                    if (att != null) {
+                        onAddAttachment(att)
+                        added++
+                    }
+                }
+                if (added == 0) onShowBanner("Impossible de lire les fichiers sélectionnés.")
             }
         }
     }
@@ -587,6 +526,8 @@ fun ChatScreen(
                             UserMessageBubble(
                                 content = displayContent,
                                 attachments = atts,
+                                onPreviewAttachment = { att -> previewingAttachment = att },
+                                onLongClick = { longPressUserMsg = msg },
                                 modifier = Modifier.animateItem(),
                             )
                         } else {
@@ -638,6 +579,17 @@ fun ChatScreen(
                                 },
                                 onSelectFollowUp = { q -> onSendMessage(q, false) },
                                 onRegenerate = { onRegenerateMessage(msg) },
+                                onPreviewAttachment = { att -> previewingAttachment = att },
+                                onSelectText = {
+                                    selectableTextModal = "Sélectionner le texte" to displayContent
+                                },
+                                onLongClick = {
+                                    if (!isCurrentlyStreamingThis && displayContent.isNotBlank()) {
+                                        longPressAssistantMsg = msg to displayContent
+                                    }
+                                },
+                                onRequestDelete = { pendingDeleteMsg = msg },
+                                onShowFeedbackBanner = onShowBanner,
                                 modifier = Modifier.animateItem(),
                             )
                         }
@@ -680,7 +632,19 @@ fun ChatScreen(
 
         IsolatedComposer(
             draft = draft,
-            onDraftChange = { draft = it },
+            onDraftChange = { newVal ->
+                val jump = newVal.length - draft.length
+                if (jump >= 1600 && newVal.length >= 1600) {
+                    val pastedChunk = if (draft.isEmpty()) newVal else newVal.removePrefix(draft).trim()
+                    if (pastedChunk.length >= 1600) {
+                        val txtIdx = pendingAttachments.count { it.name.startsWith("texte_colle_") } + 1
+                        onAddAttachment(ChatAttachmentsHelper.createPastedTextAttachment(pastedChunk, txtIdx))
+                        onShowBanner("Texte long joint en carte TXT (${pastedChunk.length} caractères).")
+                        return@IsolatedComposer
+                    }
+                }
+                draft = newVal
+            },
             settings = settings,
             imageMode = imageMode,
             storiesMode = storiesMode,
@@ -707,6 +671,7 @@ fun ChatScreen(
             onOpenStoryPicker = { showStoryPickerSheet = true },
             onClearLinkedStory = { onSelectLinkedStory(null) },
             onOpenPlusMenu = { showPlusSheet = true },
+            onPreviewAttachment = { att -> previewingAttachment = att },
             onRemoveAttachment = onRemoveAttachment,
             onVoiceInput = { toggleVoiceInput() },
             onCancelVoice = { stopInAppVoice(commitPartial = false) },
@@ -730,35 +695,54 @@ fun ChatScreen(
         )
     }
 
+    // Built-in Caméra YFactory reused for both Photo and Video recording in Chat!
+    inAppCameraMode?.let { mode ->
+        app.yfactory.nativeapp.ui.workspaces.InAppCameraDialog(
+            initialMode = mode,
+            allowModeSwitch = true,
+            onCaptured = { path ->
+                inAppCameraMode = null
+                scope.launch {
+                    val att = ChatAttachmentsHelper.loadImageFromPath(path)
+                    if (att != null) onAddAttachment(att) else onShowBanner("Impossible de charger la photo.")
+                }
+            },
+            onVideoCaptured = { path ->
+                inAppCameraMode = null
+                scope.launch {
+                    val att = ChatAttachmentsHelper.loadVideoFromPath(path)
+                    if (att != null) {
+                        onAddAttachment(att)
+                        onShowBanner("Vidéo enregistrée et jointe.")
+                    } else {
+                        onShowBanner("Impossible de charger la vidéo.")
+                    }
+                }
+            },
+            onDismiss = { inAppCameraMode = null },
+        )
+    }
+
     if (showPlusSheet) {
         ComposerPlusBottomSheet(
             onDismiss = { showPlusSheet = false },
             onCamera = {
                 showPlusSheet = false
-                requestCameraAndRun("photo")
+                inAppCameraMode = app.yfactory.nativeapp.ui.workspaces.CameraCaptureMode.PHOTO
             },
             onPhotos = {
                 showPlusSheet = false
-                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                multiMediaPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                )
             },
             onFiles = {
                 showPlusSheet = false
-                filePickerLauncher.launch(arrayOf("text/*", "application/json", "application/pdf", "application/xml"))
-            },
-            onPasteClipboard = {
-                showPlusSheet = false
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                if (clip.isNotBlank()) {
-                    draft = if (draft.isBlank()) clip else "$draft\n$clip"
-                    onShowBanner("Contenu collé depuis le presse-papiers.")
-                } else {
-                    onShowBanner("Presse-papiers vide.")
-                }
+                multiFilePickerLauncher.launch(arrayOf("*/*"))
             },
             onRecordVideo = {
                 showPlusSheet = false
-                requestCameraAndRun("video")
+                inAppCameraMode = app.yfactory.nativeapp.ui.workspaces.CameraCaptureMode.VIDEO
             },
             onAssignProject = {
                 showPlusSheet = false
@@ -806,6 +790,98 @@ fun ChatScreen(
             summary = sheet.summary,
             sources = sheet.sources,
             onDismiss = { activitySheet = null },
+        )
+    }
+
+    previewingAttachment?.let { att ->
+        AttachmentFullScreenPreviewModal(
+            attachment = att,
+            onDismiss = { previewingAttachment = null },
+        )
+    }
+
+    selectableTextModal?.let { (title, text) ->
+        SelectableTextModal(
+            title = title,
+            text = text,
+            onDismiss = { selectableTextModal = null },
+        )
+    }
+
+    longPressUserMsg?.let { uMsg ->
+        UserMessageActionSheet(
+            onCopy = {
+                longPressUserMsg = null
+                clipboard.setText(AnnotatedString(uMsg.content))
+                onShowBanner("Message copié.")
+            },
+            onSelectText = {
+                longPressUserMsg = null
+                selectableTextModal = "Sélectionner le texte" to uMsg.content
+            },
+            onEdit = {
+                longPressUserMsg = null
+                editingUserMsg = uMsg
+            },
+            onDelete = {
+                longPressUserMsg = null
+                pendingDeleteMsg = uMsg
+            },
+            onDismiss = { longPressUserMsg = null },
+        )
+    }
+
+    longPressAssistantMsg?.let { (aMsg, content) ->
+        AssistantMessageActionSheet(
+            onSelectText = {
+                longPressAssistantMsg = null
+                selectableTextModal = "Sélectionner le texte" to content
+            },
+            onCopy = {
+                longPressAssistantMsg = null
+                clipboard.setText(AnnotatedString(content))
+                onShowBanner("Réponse copiée.")
+            },
+            onShare = {
+                longPressAssistantMsg = null
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, content)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Partager"))
+            },
+            onRegenerate = {
+                longPressAssistantMsg = null
+                onRegenerateMessage(aMsg)
+            },
+            onDelete = {
+                longPressAssistantMsg = null
+                pendingDeleteMsg = aMsg
+            },
+            onDismiss = { longPressAssistantMsg = null },
+        )
+    }
+
+    editingUserMsg?.let { uMsg ->
+        EditUserMessageDialog(
+            initialContent = uMsg.content,
+            onConfirm = { edited ->
+                editingUserMsg = null
+                onEditUserMessage(uMsg, edited)
+            },
+            onDismiss = { editingUserMsg = null },
+        )
+    }
+
+    pendingDeleteMsg?.let { target ->
+        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+            title = if (target.role == "user") "Supprimer ce message ?" else "Supprimer cette réponse ?",
+            message = "Ce message sera définitivement supprimé de cette conversation.",
+            onConfirm = {
+                pendingDeleteMsg = null
+                onDeleteMessage(target.id)
+            },
+            onDismiss = { pendingDeleteMsg = null },
         )
     }
 }
@@ -908,13 +984,21 @@ private fun QuickToolLaunchCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UserMessageBubble(
     content: String,
     attachments: List<ChatAttachment> = emptyList(),
+    onPreviewAttachment: (ChatAttachment) -> Unit = {},
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isRtl = remember(content) { MarkdownParser.isRtlText(content) }
+    var expanded by remember(content) { mutableStateOf(false) }
+    var canCollapse by remember(content) {
+        mutableStateOf(content.count { it == '\n' } >= 6 || content.length > 340)
+    }
+
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
@@ -924,77 +1008,100 @@ private fun UserMessageBubble(
         ) {
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 if (attachments.isNotEmpty()) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     ) {
                         attachments.forEach { att ->
-                            if (att.kind == "image" && !att.base64Data.isNullOrBlank()) {
-                                val bmp = remember(att.id) {
-                                    runCatching {
-                                        val bytes = Base64.decode(att.base64Data, Base64.NO_WRAP)
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                    }.getOrNull()
-                                }
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = att.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(82.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(16.dp)),
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(ObsidianCard)
-                                        .border(0.5.dp, ObsidianBorder, RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        if (att.kind == "video") YFIcons.Video else YFIcons.Paperclip,
-                                        null,
-                                        tint = TextSecondary,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = att.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
+                            AttachmentPreviewTile(
+                                attachment = att,
+                                removable = false,
+                                onClick = { onPreviewAttachment(att) },
+                            )
                         }
                     }
                 }
-                Box(
+                val bubbleShape = RoundedCornerShape(
+                    topStart = 22.dp,
+                    topEnd = 22.dp,
+                    bottomStart = 22.dp,
+                    bottomEnd = 6.dp,
+                )
+                Column(
                     modifier = Modifier
-                        .widthIn(max = 310.dp)
-                        .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp))
+                        .widthIn(max = 316.dp)
+                        .clip(bubbleShape)
                         .background(ObsidianRaised)
-                        .border(
-                            width = 0.5.dp,
-                            color = ObsidianBorder,
-                            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp),
+                        .border(width = 0.5.dp, color = ObsidianBorder, shape = bubbleShape)
+                        .combinedClickable(
+                            onClick = { if (canCollapse) expanded = !expanded },
+                            onLongClick = onLongClick,
                         )
-                        .padding(horizontal = 15.dp, vertical = 11.dp),
+                        .padding(horizontal = 15.dp, vertical = 11.dp)
+                        .animateContentSize(),
                 ) {
-                    Text(
-                        text = content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = TextPrimary,
-                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = content,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                lineHeight = 22.sp,
+                                textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                            ),
+                            color = TextPrimary,
+                            maxLines = if (!expanded && canCollapse) 6 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Clip,
+                            onTextLayout = { layout ->
+                                if (!expanded && (layout.hasVisualOverflow || layout.lineCount > 6)) {
+                                    canCollapse = true
+                                }
+                            },
+                        )
+                        if (canCollapse && !expanded) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(32.dp)
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, ObsidianRaised),
+                                        ),
+                                    ),
+                            )
+                        }
+                    }
+                    if (canCollapse) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .clip(RoundedCornerShape(100.dp))
+                                .background(ObsidianCard.copy(alpha = 0.85f))
+                                .border(0.5.dp, ObsidianBorder, RoundedCornerShape(100.dp))
+                                .clickable { expanded = !expanded }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = if (expanded) "Afficher moins" else "Afficher plus",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                ),
+                                color = GoldPrimary,
+                            )
+                            Icon(
+                                imageVector = if (expanded) YFIcons.ChevronUp else YFIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = GoldPrimary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1019,12 +1126,19 @@ private fun AssistantMessageBlock(
     onOpenSources: (Int?) -> Unit,
     onSelectFollowUp: (String) -> Unit,
     onRegenerate: () -> Unit,
+    onPreviewAttachment: (ChatAttachment) -> Unit = {},
+    onSelectText: () -> Unit = {},
+    onLongClick: () -> Unit = {},
+    onRequestDelete: () -> Unit = {},
+    onShowFeedbackBanner: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
-    var contextMenuOpen by remember { mutableStateOf(false) }
+    var bookmarked by remember(message.id) { mutableStateOf(false) }
+    var feedback by remember(message.id) { mutableStateOf<String?>(null) } // "like" | "dislike"
+    var moreMenuOpen by remember { mutableStateOf(false) }
     var entered by remember(message.id) { mutableStateOf(false) }
     LaunchedEffect(message.id) { entered = true }
     val entranceProgress by animateFloatAsState(
@@ -1052,58 +1166,78 @@ private fun AssistantMessageBlock(
                 .clip(RoundedCornerShape(14.dp))
                 .combinedClickable(
                     onClick = {},
-                    onLongClick = { if (!isStreamingThis && displayContent.isNotBlank()) contextMenuOpen = true },
+                    onLongClick = onLongClick,
                 )
                 .padding(horizontal = 2.dp),
         ) {
+            // Exact React Assistant Header: golden rounded-square Sparkles icon + YFactory + model ID
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier.padding(bottom = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 6.dp),
             ) {
-                YFactoryLogoBadge(size = 22.dp)
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(GoldBadgeBg)
-                        .border(0.5.dp, GoldBadgeBorder, RoundedCornerShape(7.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(GoldPrimary.copy(alpha = 0.14f))
+                        .border(1.dp, GoldPrimary.copy(alpha = 0.36f), RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "YFactory",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = GoldPrimary,
-                        maxLines = 1,
+                    Icon(
+                        imageVector = YFIcons.Sparkles,
+                        contentDescription = "YFactory",
+                        tint = GoldPrimary,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
+                Text(
+                    text = "YFactory",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.5.sp,
+                    ),
+                    color = TextPrimary,
+                    maxLines = 1,
+                )
                 if (!message.modelId.isNullOrBlank()) {
                     Text(
                         text = message.modelId,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontSize = 10.5.sp,
+                        ),
                         color = TextTertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
-                if (isStreamingThis && !isSearchingThis) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(11.dp),
-                        strokeWidth = 1.6.dp,
-                        color = GoldPrimary,
-                    )
-                }
             }
 
+            // Sleek inline Working Spinner (Normal Chat & Deep Search — zero bulky box)
             if (activitySummary != null) {
                 ActivitySummaryCard(
                     summary = activitySummary,
-                    isRunning = isSearchingThis,
+                    isRunning = isSearchingThis || (isStreamingThis && displayContent.isEmpty()),
                     onOpenSheet = onOpenActivitySheet,
                 )
+            } else if (isStreamingThis && displayContent.isEmpty()) {
+                Row(
+                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ThinWorkingRingSpinner(size = 15.dp, color = GoldPrimary)
+                    Text(
+                        text = "Réflexion…",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = TextSecondary,
+                    )
+                }
             }
 
             val inlineImages = remember(generatedAttachments) {
@@ -1139,7 +1273,8 @@ private fun AssistantMessageBlock(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 180.dp, max = 380.dp)
-                                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+                                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                                        .clickable { onPreviewAttachment(att) },
                                 )
                                 Row(
                                     modifier = Modifier
@@ -1200,12 +1335,6 @@ private fun AssistantMessageBlock(
                         color = StatusRed,
                     )
                 }
-            } else if (displayContent.isEmpty() && isStreamingThis) {
-                Text(
-                    text = if (isSearchingThis) "Exécution en cours…" else "Réflexion…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                )
             } else if (displayContent.isNotEmpty()) {
                 StreamingMarkdownText(
                     markdown = displayContent,
@@ -1219,63 +1348,171 @@ private fun AssistantMessageBlock(
                     Spacer(modifier = Modifier.height(10.dp))
                     SourcesPillButton(
                         sourcesCount = sources.size,
+                        sources = sources,
                         onClick = { onOpenSources(null) },
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    CompactActionIcon(
-                        icon = if (copied) YFIcons.Check else YFIcons.Copy,
-                        contentDescription = "Copier",
-                        tint = if (copied) GoldPrimary else TextTertiary,
-                        onClick = {
-                            clipboard.setText(AnnotatedString(displayContent))
-                            copied = true
-                        },
-                    )
-                    CompactActionIcon(
-                        icon = if (isSpeaking) YFIcons.Square else YFIcons.Volume2,
-                        contentDescription = "Lire à voix haute",
-                        tint = if (isSpeaking) GoldPrimary else TextTertiary,
-                        onClick = onToggleSpeak,
-                    )
-                    CompactActionIcon(
-                        icon = YFIcons.Share,
-                        contentDescription = "Partager",
-                        tint = TextTertiary,
-                        onClick = {
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, displayContent)
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Partager"))
-                        },
-                    )
-                    CompactFormatBadge(
-                        label = "MD",
-                        onClick = { ReportExporter.shareMarkdownFile(context, conversationTitle, displayContent, sources) },
-                    )
-                    CompactFormatBadge(
-                        label = "PDF",
-                        onClick = { ReportExporter.printAsPdf(context, conversationTitle, displayContent, sources) },
-                    )
-                    CompactFormatBadge(
-                        label = "DOCX",
-                        onClick = { DocxExporter.shareDocxFile(context, conversationTitle, displayContent, sources) },
-                    )
-                    CompactActionIcon(
-                        icon = YFIcons.RefreshCw,
-                        contentDescription = "Régénérer",
-                        tint = TextTertiary,
-                        onClick = onRegenerate,
-                    )
+                // Exact React Message Bottom Action Toolbar (sleek bordered pill container)
+                Spacer(modifier = Modifier.height(8.dp))
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ObsidianCard)
+                            .border(0.6.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 5.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        CompactActionIcon(
+                            icon = if (copied) YFIcons.Check else YFIcons.Copy,
+                            contentDescription = "Copier",
+                            tint = if (copied) GoldPrimary else TextSecondary,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(displayContent))
+                                copied = true
+                            },
+                        )
+                        CompactActionIcon(
+                            icon = YFIcons.Share,
+                            contentDescription = "Partager",
+                            tint = TextSecondary,
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, displayContent)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Partager"))
+                            },
+                        )
+                        CompactActionIcon(
+                            icon = if (bookmarked) YFIcons.BookmarkCheck else YFIcons.Bookmark,
+                            contentDescription = "Enregistrer",
+                            tint = if (bookmarked) GoldPrimary else TextSecondary,
+                            onClick = {
+                                bookmarked = !bookmarked
+                                onShowFeedbackBanner(if (bookmarked) "Réponse enregistrée." else "Retirée des favoris.")
+                            },
+                        )
+                        CompactActionIcon(
+                            icon = YFIcons.ThumbsUp,
+                            contentDescription = "J'aime",
+                            tint = if (feedback == "like") GoldPrimary else TextSecondary,
+                            onClick = {
+                                feedback = if (feedback == "like") null else "like"
+                            },
+                        )
+                        CompactActionIcon(
+                            icon = YFIcons.ThumbsDown,
+                            contentDescription = "Je n'aime pas",
+                            tint = if (feedback == "dislike") StatusRed else TextSecondary,
+                            onClick = {
+                                feedback = if (feedback == "dislike") null else "dislike"
+                            },
+                        )
+                        CompactActionIcon(
+                            icon = YFIcons.RefreshCw,
+                            contentDescription = "Régénérer",
+                            tint = TextSecondary,
+                            onClick = onRegenerate,
+                        )
+                        CompactActionIcon(
+                            icon = YFIcons.Download,
+                            contentDescription = "Télécharger",
+                            tint = TextSecondary,
+                            onClick = { ReportExporter.shareMarkdownFile(context, conversationTitle, displayContent, sources) },
+                        )
+                        CompactActionIcon(
+                            icon = YFIcons.Printer,
+                            contentDescription = "Imprimer",
+                            tint = TextSecondary,
+                            onClick = { ReportExporter.printAsPdf(context, conversationTitle, displayContent, sources) },
+                        )
+                        CompactActionIcon(
+                            icon = YFIcons.MoreVertical,
+                            contentDescription = "Plus d'options",
+                            tint = TextSecondary,
+                            onClick = { moreMenuOpen = true },
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                        shape = YFShapes.Menu,
+                        containerColor = MenuSurface,
+                        modifier = Modifier.border(0.5.dp, ObsidianBorder, YFShapes.Menu),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Copier", color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.Copy, null, tint = TextSecondary, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                clipboard.setText(AnnotatedString(displayContent))
+                                copied = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sélectionner le texte", color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.TextSelect, null, tint = TextSecondary, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onSelectText()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isSpeaking) "Arrêter la lecture" else "Lire à voix haute", color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.Volume2, null, tint = TextSecondary, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onToggleSpeak()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Régénérer", color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.RefreshCw, null, tint = TextSecondary, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onRegenerate()
+                            },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder, modifier = Modifier.padding(vertical = 3.dp))
+                        DropdownMenuItem(
+                            text = { Text("Exporter PDF", color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.Printer, null, tint = TextSecondary, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                ReportExporter.printAsPdf(context, conversationTitle, displayContent, sources)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Exporter Markdown", color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.Code2, null, tint = TextSecondary, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                ReportExporter.shareMarkdownFile(context, conversationTitle, displayContent, sources)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Exporter DOCX", color = TextPrimary) },
+                            leadingIcon = { Icon(YFIcons.FileCode2, null, tint = TextSecondary, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                DocxExporter.shareDocxFile(context, conversationTitle, displayContent, sources)
+                            },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder, modifier = Modifier.padding(vertical = 3.dp))
+                        DropdownMenuItem(
+                            text = { Text("Supprimer", color = StatusRed) },
+                            leadingIcon = { Icon(YFIcons.Trash2, null, tint = StatusRed, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onRequestDelete()
+                            },
+                        )
+                    }
                 }
 
                 if (followUps.isNotEmpty()) {
@@ -1285,48 +1522,6 @@ private fun AssistantMessageBlock(
                     )
                 }
             }
-        }
-
-        DropdownMenu(
-            expanded = contextMenuOpen,
-            onDismissRequest = { contextMenuOpen = false },
-            shape = YFShapes.Menu,
-            containerColor = MenuSurface,
-            modifier = Modifier.border(0.5.dp, ObsidianBorder, YFShapes.Menu),
-        ) {
-            DropdownMenuItem(
-                text = { Text("Copier", color = TextPrimary) },
-                leadingIcon = { Icon(YFIcons.Copy, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
-                onClick = {
-                    contextMenuOpen = false
-                    clipboard.setText(AnnotatedString(displayContent))
-                    copied = true
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(if (isSpeaking) "Arrêter la lecture" else "Lire à voix haute", color = TextPrimary) },
-                leadingIcon = { Icon(YFIcons.Volume2, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
-                onClick = {
-                    contextMenuOpen = false
-                    onToggleSpeak()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Exporter DOCX", color = TextPrimary) },
-                leadingIcon = { Icon(YFIcons.FileCode2, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
-                onClick = {
-                    contextMenuOpen = false
-                    DocxExporter.shareDocxFile(context, conversationTitle, displayContent, sources)
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Régénérer", color = TextPrimary) },
-                leadingIcon = { Icon(YFIcons.RefreshCw, null, tint = TextSecondary, modifier = Modifier.size(17.dp)) },
-                onClick = {
-                    contextMenuOpen = false
-                    onRegenerate()
-                },
-            )
         }
     }
 }
@@ -1338,49 +1533,22 @@ private fun CompactActionIcon(
     tint: Color,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .size(32.dp)
-            .pressScale(0.94f)
-            .clip(RoundedCornerShape(9.dp))
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun CompactFormatBadge(
-    label: String,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .pressScale(0.95f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(ObsidianCard)
-            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(8.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.2.sp,
-            ),
-            color = TextSecondary,
-            maxLines = 1,
-            softWrap = false,
-        )
+    app.yfactory.nativeapp.ui.components.YFactoryTooltipBox(label = contentDescription) {
+        Box(
+            modifier = Modifier
+                .size(31.dp)
+                .pressScale(0.94f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(15.dp),
+            )
+        }
     }
 }
 
@@ -1419,6 +1587,7 @@ private fun IsolatedComposer(
     onOpenStoryPicker: () -> Unit,
     onClearLinkedStory: () -> Unit,
     onOpenPlusMenu: () -> Unit,
+    onPreviewAttachment: (ChatAttachment) -> Unit = {},
     onRemoveAttachment: (String) -> Unit,
     onVoiceInput: () -> Unit,
     onCancelVoice: () -> Unit,
@@ -1469,10 +1638,23 @@ private fun IsolatedComposer(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Pending strip: compact golden `Accès complet à l'agent ×` pill + linked story pill + attachments
-        val showPendingStrip = agentEnabled || (effectiveCanStories && linkedStory != null) || pendingAttachments.isNotEmpty()
+        // Rich Live Attachment Preview Strip directly above composer BEFORE sending
         AnimatedVisibility(
-            visible = showPendingStrip,
+            visible = pendingAttachments.isNotEmpty(),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            ComposerAttachmentPreviewStrip(
+                attachments = pendingAttachments,
+                onPreview = onPreviewAttachment,
+                onRemove = onRemoveAttachment,
+            )
+        }
+
+        // Pending status pills: golden `Accès complet à l'agent ×` & linked story pill
+        val showStatusPills = agentEnabled || (effectiveCanStories && linkedStory != null)
+        AnimatedVisibility(
+            visible = showStatusPills,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -1540,56 +1722,6 @@ private fun IsolatedComposer(
                         ) {
                             Icon(YFIcons.Close, strings.cancel, tint = TextSecondary, modifier = Modifier.size(12.dp))
                         }
-                    }
-                }
-
-                pendingAttachments.forEach { att ->
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(ObsidianCard)
-                            .border(0.6.dp, GoldPrimary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                            .padding(start = 6.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (att.kind == "image" && !att.base64Data.isNullOrBlank()) {
-                            val thumb = remember(att.id) {
-                                runCatching {
-                                    val bytes = Base64.decode(att.base64Data, Base64.NO_WRAP)
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                }.getOrNull()
-                            }
-                            if (thumb != null) {
-                                Image(
-                                    bitmap = thumb,
-                                    contentDescription = att.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)),
-                                )
-                            }
-                        } else {
-                            Icon(
-                                if (att.kind == "video") YFIcons.Video else YFIcons.Paperclip,
-                                null,
-                                tint = GoldPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                        Text(
-                            text = att.name.take(16),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextPrimary,
-                            maxLines = 1,
-                        )
-                        Icon(
-                            YFIcons.Close,
-                            "Retirer",
-                            tint = TextTertiary,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onRemoveAttachment(att.id) },
-                        )
                     }
                 }
             }
@@ -1740,17 +1872,19 @@ private fun IsolatedComposer(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .pressScale(0.95f)
-                    .clip(CircleShape)
-                    .background(ObsidianCard)
-                    .border(0.5.dp, ObsidianBorder, CircleShape)
-                    .clickable { onOpenPlusMenu() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(YFIcons.Plus, strings.addToMessage, tint = TextPrimary, modifier = Modifier.size(19.dp))
+            app.yfactory.nativeapp.ui.components.YFactoryTooltipBox(label = strings.addToMessage) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .pressScale(0.95f)
+                        .clip(CircleShape)
+                        .background(ObsidianCard)
+                        .border(0.5.dp, ObsidianBorder, CircleShape)
+                        .clickable { onOpenPlusMenu() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(YFIcons.Plus, strings.addToMessage, tint = TextPrimary, modifier = Modifier.size(19.dp))
+                }
             }
 
             Row(
@@ -1789,54 +1923,60 @@ private fun IsolatedComposer(
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             color = TextPrimary,
                             fontSize = 14.5.sp,
+                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
                         ),
                         cursorBrush = SolidColor(GoldPrimary),
                         maxLines = 6,
                     )
                 }
 
-                IconButton(
-                    onClick = onVoiceInput,
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isVoiceListening) YFIcons.Square else YFIcons.Mic,
-                        contentDescription = "Dictée vocale",
-                        tint = if (isVoiceListening) GoldPrimary else TextSecondary,
-                        modifier = Modifier.size(17.dp),
-                    )
+                app.yfactory.nativeapp.ui.components.YFactoryTooltipBox(label = "Dictée vocale") {
+                    IconButton(
+                        onClick = onVoiceInput,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isVoiceListening) YFIcons.Square else YFIcons.Mic,
+                            contentDescription = "Dictée vocale",
+                            tint = if (isVoiceListening) GoldPrimary else TextSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .pressScale(0.94f)
-                        .clip(CircleShape)
-                        .background(GoldPrimary)
-                        .clickable {
-                            when {
-                                isStreaming -> onStop()
-                                canSend -> onSend()
-                                else -> onVoiceInput()
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = when {
-                            isStreaming -> YFIcons.Square
-                            canSend -> YFIcons.ArrowUp
-                            isVoiceListening -> YFIcons.Check
-                            else -> YFIcons.AudioLines
-                        },
-                        contentDescription = when {
-                            isStreaming -> "Arrêter"
-                            canSend -> "Envoyer"
-                            else -> "Mode vocal"
-                        },
-                        tint = OnGold,
-                        modifier = Modifier.size(18.dp),
-                    )
+                val sendLabel = when {
+                    isStreaming -> "Arrêter"
+                    canSend -> "Envoyer"
+                    else -> "Mode vocal"
+                }
+                app.yfactory.nativeapp.ui.components.YFactoryTooltipBox(label = sendLabel) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .pressScale(0.94f)
+                            .clip(CircleShape)
+                            .background(GoldPrimary)
+                            .clickable {
+                                when {
+                                    isStreaming -> onStop()
+                                    canSend -> onSend()
+                                    else -> onVoiceInput()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isStreaming -> YFIcons.Square
+                                canSend -> YFIcons.ArrowUp
+                                isVoiceListening -> YFIcons.Check
+                                else -> YFIcons.AudioLines
+                            },
+                            contentDescription = sendLabel,
+                            tint = OnGold,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -2187,7 +2327,6 @@ private fun ComposerPlusBottomSheet(
     onCamera: () -> Unit,
     onPhotos: () -> Unit,
     onFiles: () -> Unit,
-    onPasteClipboard: () -> Unit,
     onRecordVideo: () -> Unit,
     onAssignProject: () -> Unit,
     onOpenStories: () -> Unit,
@@ -2222,7 +2361,6 @@ private fun ComposerPlusBottomSheet(
                 SheetActionTile(strings.files, YFIcons.Paperclip, onFiles, Modifier.weight(1f))
             }
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-            SheetActionRow(strings.pasteClipboard, YFIcons.Clipboard, onPasteClipboard)
             SheetActionRow(strings.recordVideo, YFIcons.Video, onRecordVideo)
             SheetActionRow(strings.addToProject, YFIcons.FolderPlus, onAssignProject)
             SheetActionRow(strings.tabStories, YFIcons.BookOpen, onOpenStories)
@@ -2302,6 +2440,20 @@ fun AgentTasksBottomSheet(
 ) {
     val strings = LocalUiStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    var confirmClear by remember { mutableStateOf(false) }
+
+    if (confirmClear) {
+        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+            title = "Supprimer le journal de l'agent ?",
+            message = "Toutes les actions enregistrées dans ce journal seront effacées.",
+            onConfirm = {
+                confirmClear = false
+                onClear()
+            },
+            onDismiss = { confirmClear = false },
+        )
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -2330,7 +2482,7 @@ fun AgentTasksBottomSheet(
                         text = strings.delete,
                         style = MaterialTheme.typography.labelMedium,
                         color = StatusRed,
-                        modifier = Modifier.clickable { onClear() }.padding(6.dp),
+                        modifier = Modifier.clickable { confirmClear = true }.padding(6.dp),
                     )
                 }
             }

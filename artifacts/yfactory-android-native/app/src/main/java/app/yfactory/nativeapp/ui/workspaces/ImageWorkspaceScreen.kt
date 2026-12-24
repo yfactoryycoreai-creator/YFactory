@@ -1022,6 +1022,7 @@ fun ImageWorkspaceScreen(
     }
 
     previewImage?.let { img ->
+        var showDeleteImageConfirm by remember(img.id) { mutableStateOf(false) }
         FullScreenImagePreviewDialog(
             image = img,
             onDismiss = { previewImage = null },
@@ -1046,13 +1047,22 @@ fun ImageWorkspaceScreen(
                 statusError = false
                 statusMessage = "Prompt copié."
             },
-            onDelete = {
-                scope.launch {
-                    studioRepository.deleteImage(img)
-                    previewImage = null
-                }
-            },
+            onDelete = { showDeleteImageConfirm = true },
         )
+        if (showDeleteImageConfirm) {
+            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                title = "Supprimer cette image ?",
+                message = "Cette image générée sera définitivement supprimée de votre galerie locale.",
+                onDismiss = { showDeleteImageConfirm = false },
+                onConfirm = {
+                    showDeleteImageConfirm = false
+                    scope.launch {
+                        studioRepository.deleteImage(img)
+                        previewImage = null
+                    }
+                },
+            )
+        }
     }
 }
 

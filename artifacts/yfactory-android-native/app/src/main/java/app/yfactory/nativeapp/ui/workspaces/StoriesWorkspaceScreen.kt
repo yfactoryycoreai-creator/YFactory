@@ -1689,6 +1689,7 @@ private fun StoryWorkspaceDetail(
                                     color = GoldPrimary,
                                 )
                             }
+                            var showDeleteSceneConfirm by remember(ch.index) { mutableStateOf(false) }
                             Box {
                                 IconButton(
                                     onClick = { openMenuIndex = ch.index },
@@ -1778,14 +1779,25 @@ private fun StoryWorkspaceDetail(
                                         leadingIcon = { Icon(app.yfactory.nativeapp.ui.components.YFIcons.Trash2, null, tint = StatusRed, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             openMenuIndex = null
-                                            LocalImageStorage.deleteFileSafely(ch.imagePath)
-                                            saveStoryMeta(
-                                                nextChapters = chapters.filterNot { it.index == ch.index },
-                                                notice = "Scène supprimée.",
-                                            )
+                                            showDeleteSceneConfirm = true
                                         },
                                     )
                                 }
+                            }
+                            if (showDeleteSceneConfirm) {
+                                app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                    title = "Supprimer cette scène ?",
+                                    message = "La scène « ${ch.title} » et son image associée seront supprimées.",
+                                    onDismiss = { showDeleteSceneConfirm = false },
+                                    onConfirm = {
+                                        showDeleteSceneConfirm = false
+                                        LocalImageStorage.deleteFileSafely(ch.imagePath)
+                                        saveStoryMeta(
+                                            nextChapters = chapters.filterNot { it.index == ch.index },
+                                            notice = "Scène supprimée.",
+                                        )
+                                    },
+                                )
                             }
                         }
 

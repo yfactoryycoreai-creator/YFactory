@@ -577,14 +577,24 @@ fun ApiKeysScreen(
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (pingHistory.isNotEmpty()) {
+                                                var confirmClearPing by remember { mutableStateOf(false) }
                                                 Text(
                                                     text = "Clear",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = TextTertiary,
-                                                    modifier = Modifier.clickable {
-                                                        scope.launch { providerRepository?.clearPingHistory() }
-                                                    },
+                                                    modifier = Modifier.clickable { confirmClearPing = true },
                                                 )
+                                                if (confirmClearPing) {
+                                                    app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                                        title = "Effacer l'historique des pings ?",
+                                                        message = "Cette action supprimera les journaux récents de tests de connexion.",
+                                                        onConfirm = {
+                                                            confirmClearPing = false
+                                                            scope.launch { providerRepository?.clearPingHistory() }
+                                                        },
+                                                        onDismiss = { confirmClearPing = false },
+                                                    )
+                                                }
                                             }
                                             Text(
                                                 text = if (pingRunning) "Testing..." else "Test All",
@@ -734,19 +744,42 @@ fun ApiKeysScreen(
                         }
                     }
 
-                    // 7. Exact React Provider Cards
+                    // 7. Exact React Provider Cards with inline `Tester la connexion` & live model counts
                     items(filteredProviders, key = { it.id }) { provider ->
                         val pKeys = keysByProvider[provider.id].orEmpty()
-                        val isConnected = provider.id in allConfiguredIds || pKeys.isNotEmpty()
-                        val modelCount = remember(provider.id) {
-                            ProviderCatalog.modelsFor(provider.id).distinctBy { it.modelId.lowercase() }.size
+                        val aiP = remember(provider.id) { ProviderCatalog.resolveAiProvider(provider.id) }
+                        val isConnected = provider.id in allConfiguredIds || pKeys.isNotEmpty() || provider.id == "pollinations"
+                        val liveCount = remember(provider.id, settings.fetchedModels, settings.customModels) {
+                            val storageId = ProviderCatalog.toCanonicalStorageId(provider.id)
+                            val liveIds = (settings.fetchedModels[storageId].orEmpty() + settings.fetchedModels[provider.id].orEmpty()).distinct()
+                            val catalogIds = ProviderCatalog.modelsFor(provider.id).map { it.modelId }
+                            (liveIds + catalogIds).distinctBy { it.lowercase() }.size
                         }
                         ReactProviderCard(
                             provider = provider,
-                            keyCount = if (pKeys.isNotEmpty()) pKeys.size else if (isConnected) 1 else 0,
-                            modelCount = modelCount,
+                            keyCount = if (pKeys.isNotEmpty()) pKeys.size else if (provider.id in allConfiguredIds) 1 else 0,
+                            modelCount = liveCount,
                             isConnected = isConnected,
                             advancedView = advancedView,
+                            canTestInline = aiP != null && (isConnected || provider.id == "pollinations"),
+                            onTestInline = {
+                                val target = aiP
+                                if (target != null) {
+                                    val firstKey = pKeys.firstOrNull()
+                                    val rawKey = firstKey?.let { vaultManager.getSecretByAlias(it.vaultAlias) }
+                                        ?: vaultManager.getApiKey(ProviderCatalog.toCanonicalStorageId(provider.id))
+                                    val res = onTestConnection(target, rawKey, settings.effectiveBaseUrl(target))
+                                    if (firstKey != null && providerRepository != null) {
+                                        providerRepository.recordKeyTestResult(firstKey, res.success, res.latencyMs, if (res.success) null else res.message)
+                                    }
+                                    if (providerRepository != null && provider.apiBaseUrl != null) {
+                                        providerRepository.recordPing(provider.id, provider.name, provider.apiBaseUrl, res.latencyMs, if (res.success) 200 else 0, res.success, res.message)
+                                    }
+                                    res
+                                } else {
+                                    ConnectionTestResult(false, "Aucun endpoint public configuré.")
+                                }
+                            },
                             onClick = { selectedProviderId = provider.id },
                         )
                     }
@@ -868,6 +901,7 @@ private fun providerMonogram(id: String, name: String): String = when (id.lowerc
     "nvidia" -> "NV"
     "z-ai", "zhipu-ai" -> "ZA"
     "agnes" -> "AG"
+    "pollinations" -> "PO"
     else -> {
         val parts = name.replace(Regex("[^A-Za-z0-9\\s]"), " ").trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (parts.size >= 2) "${parts[0][0]}${parts[1][0]}".uppercase()
@@ -881,7 +915,7 @@ private fun providerMonogram(id: String, name: String): String = when (id.lowerc
  * - Rounded square monogram + Provider name + verified shield + Connected (green) / Not configured (dark) pill under name
  * - Concise description
  * - Muted dark capability tags (Chat, Image, Code, Storage, Free Tier, CORS-blocked — ZERO yellow Payant/Freemium tags!)
- * - Clean footer row: "X models" left | "Y keys · ∞" right
+ * - Clean footer row: "X models" left | inline `Tester la connexion` button | "Y keys · ∞" right
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -891,11 +925,16 @@ private fun ReactProviderCard(
     modelCount: Int,
     isConnected: Boolean,
     advancedView: Boolean,
+    canTestInline: Boolean = false,
+    onTestInline: (suspend () -> ConnectionTestResult)? = null,
     onClick: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val monogram = remember(provider.id, provider.name) { providerMonogram(provider.id, provider.name) }
     val isCorsBlocked = provider.id.lowercase() in CORS_BLOCKED_IDS
     val maxKeysLabel = if (provider.id == "openrouter") "$keyCount / 5 keys" else "$keyCount keys · ∞"
+    var testingInline by remember(provider.id) { mutableStateOf(false) }
+    var inlineTestResult by remember(provider.id) { mutableStateOf<ConnectionTestResult?>(null) }
 
     Column(
         modifier = Modifier
@@ -1038,7 +1077,40 @@ private fun ReactProviderCard(
             )
         }
 
-        // Clean footer row: "X models" left | "Y keys · ∞" right
+        inlineTestResult?.let { res ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (res.success) StatusGreen.copy(alpha = 0.11f) else StatusRed.copy(alpha = 0.11f))
+                    .border(
+                        0.6.dp,
+                        (if (res.success) StatusGreen else StatusRed).copy(alpha = 0.35f),
+                        RoundedCornerShape(9.dp),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = res.message,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (res.success) StatusGreen else StatusRed,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (res.latencyMs > 0L) {
+                    Text(
+                        text = "${res.latencyMs} ms",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                        color = if (res.success) StatusGreen else StatusRed,
+                    )
+                }
+            }
+        }
+
+        // Clean footer row: "X models" left | inline `Tester la connexion` | "Y keys · ∞" right
         HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1046,15 +1118,44 @@ private fun ReactProviderCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "$modelCount models",
+                text = "$modelCount models · $maxKeysLabel",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Text(
-                text = maxKeysLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextTertiary,
-            )
+            if (canTestInline && onTestInline != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(GoldContainer)
+                        .border(0.6.dp, GoldPrimary.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                        .clickable(enabled = !testingInline) {
+                            testingInline = true
+                            scope.launch {
+                                inlineTestResult = onTestInline()
+                                testingInline = false
+                            }
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (testingInline) {
+                        CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = GoldPrimary)
+                    } else {
+                        Icon(Icons.Rounded.Bolt, null, tint = GoldPrimary, modifier = Modifier.size(13.dp))
+                    }
+                    Text(
+                        text = if (testingInline) "Test..." else "Tester la connexion",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp),
+                        color = GoldPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }
@@ -1114,8 +1215,69 @@ private fun ProviderDetailView(
 ) {
     val scope = rememberCoroutineScope()
     val aiProvider = remember(provider.id) { ProviderCatalog.resolveAiProvider(provider.id) }
-    val catalogModels = remember(provider.id) {
-        ProviderCatalog.modelsFor(provider.id).distinctBy { it.modelId.lowercase() }
+    val storageId = remember(provider.id) { ProviderCatalog.toCanonicalStorageId(provider.id) }
+    val liveFetchedIds = remember(provider.id, storageId, settings.fetchedModels) {
+        (settings.fetchedModels[storageId].orEmpty() + settings.fetchedModels[provider.id].orEmpty())
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+    }
+    val customModelIds = remember(provider.id, storageId, settings.customModels) {
+        (settings.customModels[storageId].orEmpty() + settings.customModels[provider.id].orEmpty())
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+    }
+    val liveIdSet = remember(liveFetchedIds) { liveFetchedIds.map { it.lowercase() }.toSet() }
+    val catalogModels = remember(provider.id, liveFetchedIds, customModelIds) {
+        val staticById = ProviderCatalog.modelsFor(provider.id)
+            .associateBy { it.modelId.lowercase() }
+        val merged = mutableListOf<app.yfactory.nativeapp.data.model.CatalogModel>()
+        val seen = mutableSetOf<String>()
+
+        // 1. Live discovered models first (no stale hardcoded list when online)
+        for (id in liveFetchedIds) {
+            val k = id.lowercase()
+            if (!seen.add(k)) continue
+            val existing = staticById[k]
+            merged.add(
+                existing ?: app.yfactory.nativeapp.data.model.CatalogModel(
+                    id = "live_${provider.id}_$k",
+                    providerId = provider.id,
+                    modelName = id,
+                    modelId = id,
+                    category = "text_chat",
+                    capabilities = listOf("chat", "code"),
+                    accessType = if (id.endsWith(":free", true) || id.contains("flash", true) || provider.id == "groq" || provider.id == "pollinations") "free_tier" else "paid",
+                    availability = "active",
+                ),
+            )
+        }
+        // 2. Manual custom models
+        for (id in customModelIds) {
+            val k = id.lowercase()
+            if (!seen.add(k)) continue
+            merged.add(
+                app.yfactory.nativeapp.data.model.CatalogModel(
+                    id = "custom_${provider.id}_$k",
+                    providerId = provider.id,
+                    modelName = id,
+                    modelId = id,
+                    category = "text_chat",
+                    capabilities = listOf("chat", "code"),
+                    accessType = "paid",
+                    availability = "active",
+                ),
+            )
+        }
+        // 3. Offline static fallback models
+        if (liveFetchedIds.isEmpty()) {
+            for (m in ProviderCatalog.modelsFor(provider.id)) {
+                val k = m.modelId.lowercase()
+                if (seen.add(k)) merged.add(m)
+            }
+        }
+        merged
     }
     val monogram = remember(provider.id, provider.name) { providerMonogram(provider.id, provider.name) }
 
@@ -1132,6 +1294,8 @@ private fun ProviderDetailView(
     var lastTestResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
     var syncingModels by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var pendingDeleteKey by remember { mutableStateOf<ProviderKeyEntity?>(null) }
+    var confirmDeleteLegacyKey by remember { mutableStateOf(false) }
 
     var modelSearch by remember { mutableStateOf("") }
     var modelFilter by remember { mutableStateOf(ModelDetailFilter.ALL) }
@@ -1152,6 +1316,35 @@ private fun ProviderDetailView(
             if (q.isEmpty()) true
             else m.modelName.lowercase().contains(q) || m.modelId.lowercase().contains(q)
         }
+    }
+
+    if (pendingDeleteKey != null && providerRepository != null) {
+        val target = pendingDeleteKey!!
+        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+            title = "Supprimer cette clé API ?",
+            message = "La clé « ${target.label} » pour ${provider.name} sera supprimée du coffre chiffré local.",
+            onConfirm = {
+                pendingDeleteKey = null
+                scope.launch {
+                    providerRepository.deleteProviderKey(target)
+                    notice = true to "Clé API supprimée."
+                }
+            },
+            onDismiss = { pendingDeleteKey = null },
+        )
+    }
+
+    if (confirmDeleteLegacyKey && aiProvider != null) {
+        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+            title = "Supprimer la clé ${provider.name} ?",
+            message = "Cette clé sera retirée du coffre local de l'appareil.",
+            onConfirm = {
+                confirmDeleteLegacyKey = false
+                onDeleteLegacyKey(aiProvider)
+                notice = true to "Clé API supprimée."
+            },
+            onDismiss = { confirmDeleteLegacyKey = false },
+        )
     }
 
     LazyColumn(
@@ -1338,14 +1531,24 @@ private fun ProviderDetailView(
                                         newKeySecret = ""
                                         newKeyLabel = ""
                                         addKeyFormOpen = false
-                                        if (providerRepository != null) {
-                                            scope.launch {
+                                        scope.launch {
+                                            if (providerRepository != null) {
                                                 providerRepository.addProviderKey(provider.id, label, raw, isEnabledInChat = provider.supportsChat)
-                                                notice = true to "API key encrypted and saved."
+                                            } else if (aiProvider != null) {
+                                                onSaveLegacyKey(aiProvider, raw)
                                             }
-                                        } else if (aiProvider != null) {
-                                            onSaveLegacyKey(aiProvider, raw)
-                                            notice = true to "API key saved."
+                                            // Live dynamic auto-discovery immediately upon saving/updating API key
+                                            if (aiProvider != null && aiProvider.supportsLiveModelFetch) {
+                                                syncingModels = true
+                                                val res = onLoadLiveModels(aiProvider, raw, baseUrlDraft)
+                                                syncingModels = false
+                                                notice = res.fold(
+                                                    onSuccess = { c -> true to "Clé chiffrée enregistrée · $c modèle(s) découverts en direct." },
+                                                    onFailure = { true to "Clé chiffrée enregistrée (liste locale conservée hors-ligne)." },
+                                                )
+                                            } else {
+                                                notice = true to "Clé API chiffrée et enregistrée."
+                                            }
                                         }
                                     },
                                 contentAlignment = Alignment.Center,
@@ -1378,11 +1581,10 @@ private fun ProviderDetailView(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextTertiary,
                     )
-                    if (isConnected && aiProvider != null) {
-                        TextButton(onClick = {
-                            onDeleteLegacyKey(aiProvider)
-                            notice = true to "Key removed."
-                        }) { Text("Remove legacy key", color = StatusRed) }
+                    if (isConnected && aiProvider != null && provider.id != "pollinations") {
+                        TextButton(onClick = { confirmDeleteLegacyKey = true }) {
+                            Text("Supprimer la clé", color = StatusRed)
+                        }
                     }
                 } else {
                     keys.forEachIndexed { idx, keyEntity ->
@@ -1419,8 +1621,8 @@ private fun ProviderDetailView(
                                 }
                             }
                             if (providerRepository != null) {
-                                IconButton(onClick = { scope.launch { providerRepository.deleteProviderKey(keyEntity) } }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Rounded.DeleteOutline, "Delete", tint = StatusRed, modifier = Modifier.size(16.dp))
+                                IconButton(onClick = { pendingDeleteKey = keyEntity }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -1507,7 +1709,7 @@ private fun ProviderDetailView(
                     }
                 }
 
-                // Full-width gold [⚡ Test Official API Connection] button
+                // Full-width gold [⚡ Tester la connexion] button
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1550,11 +1752,11 @@ private fun ProviderDetailView(
                     if (testingOfficial) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = OnGold)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Testing connection...", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
+                        Text("Test en cours...", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
                     } else {
                         Icon(Icons.Rounded.Bolt, null, tint = OnGold, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Test Official API Connection", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
+                        Text("Tester la connexion", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
                     }
                 }
 
@@ -1586,7 +1788,7 @@ private fun ProviderDetailView(
             }
         }
 
-        // Available Models (Free & Paid) Card with search + All | Free | Paid | Enabled in Chat
+        // Available Models (Free & Paid) Card with Live Sync badge + search + All | Free | Paid | Enabled in Chat
         item(key = "detail_models") {
             SectionCard {
                 Row(
@@ -1600,7 +1802,15 @@ private fun ProviderDetailView(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = TextPrimary,
                         )
-                        Text("${catalogModels.size} catalog model(s)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Text(
+                            text = if (liveFetchedIds.isNotEmpty()) {
+                                "${liveFetchedIds.size} live model(s) synced"
+                            } else {
+                                "${catalogModels.size} offline fallback model(s)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (liveFetchedIds.isNotEmpty()) StatusGreen else TextSecondary,
+                        )
                     }
                     if (aiProvider != null) {
                         Row(
@@ -1611,10 +1821,13 @@ private fun ProviderDetailView(
                                 .clickable(enabled = !syncingModels) {
                                     syncingModels = true
                                     scope.launch {
-                                        val res = onLoadLiveModels(aiProvider, null, baseUrlDraft)
+                                        val firstKey = keys.firstOrNull()
+                                        val rawKey = firstKey?.let { vaultManager.getSecretByAlias(it.vaultAlias) }
+                                            ?: vaultManager.getApiKey(storageId)
+                                        val res = onLoadLiveModels(aiProvider, rawKey, baseUrlDraft)
                                         notice = res.fold(
-                                            onSuccess = { c -> true to "$c live model(s) loaded." },
-                                            onFailure = { e -> false to (e.message ?: "Could not refresh models.") },
+                                            onSuccess = { c -> true to "$c modèle(s) chargés en direct depuis ${provider.name}." },
+                                            onFailure = { e -> false to (e.message ?: "Impossible d'actualiser les modèles.") },
                                         )
                                         syncingModels = false
                                     }
@@ -1623,7 +1836,11 @@ private fun ProviderDetailView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Rounded.Refresh, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                            if (syncingModels) {
+                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = GoldPrimary)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                            }
                             Text(if (syncingModels) "..." else "Refresh", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
                         }
                     }
@@ -1719,6 +1936,9 @@ private fun ProviderDetailView(
                                         color = TextTertiary,
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        if (m.modelId.lowercase() in liveIdSet) {
+                                            MutedCapTag("Live", tint = GoldPrimary, bg = GoldContainer, border = GoldPrimary.copy(alpha = 0.35f))
+                                        }
                                         if (m.isFree) {
                                             MutedCapTag("Free", tint = StatusGreen, bg = StatusGreen.copy(alpha = 0.11f), border = StatusGreen.copy(alpha = 0.25f))
                                         } else {
@@ -1871,6 +2091,19 @@ private fun CustomEndpointsTabContent(
                 Text("Ajoutez vos passerelles OpenAI, Anthropic ou Gemini (LiteLLM, vLLM, Ollama, proxy privé) avec en-têtes HTTP chiffrés.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
         } else {
+            var pendingDeleteEndpoint by remember { mutableStateOf<CustomEndpointEntity?>(null) }
+            if (pendingDeleteEndpoint != null) {
+                val target = pendingDeleteEndpoint!!
+                app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                    title = "Supprimer cet endpoint ?",
+                    message = "L'endpoint « ${target.name} » (${target.baseUrl}) et sa clé chiffrée seront supprimés.",
+                    onConfirm = {
+                        pendingDeleteEndpoint = null
+                        scope.launch { providerRepository?.deleteCustomEndpoint(target.id) }
+                    },
+                    onDismiss = { pendingDeleteEndpoint = null },
+                )
+            }
             endpoints.forEach { ep ->
                 val models = providerRepository?.decodeStringList(ep.modelIdsJson).orEmpty()
                 val headerNames = providerRepository?.decodeStringList(ep.headerNamesJson).orEmpty()
@@ -1887,7 +2120,7 @@ private fun CustomEndpointsTabContent(
                             Icon(Icons.Rounded.Edit, "Modifier", tint = TextSecondary, modifier = Modifier.size(16.dp))
                         }
                         IconButton(
-                            onClick = { scope.launch { providerRepository?.deleteCustomEndpoint(ep.id) } },
+                            onClick = { pendingDeleteEndpoint = ep },
                             modifier = Modifier.size(30.dp),
                         ) { Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(16.dp)) }
                     }
@@ -1911,7 +2144,7 @@ private fun CustomEndpointsTabContent(
                                 testNotice = ok to "${ep.name} : ${cm.second}"
                             }
                         },
-                    ) { Text("Tester l'endpoint", color = GoldPrimary) }
+                    ) { Text("Tester la connexion", color = GoldPrimary) }
                 }
             }
         }
@@ -2067,6 +2300,23 @@ private fun RoutingTabContent(
         SectionCard {
             Text("Chaîne de secours (max ${ProviderRoutingConfig.MAX_FAILOVER_HOPS} sauts)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
             Text("Bascule automatiquement sur HTTP 429, 402 ou 5xx après rotation des clés du même fournisseur.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            var pendingRemoveFailoverIdx by remember { mutableStateOf<Int?>(null) }
+            if (pendingRemoveFailoverIdx != null) {
+                val idx = pendingRemoveFailoverIdx!!
+                val item = config.failoverChain.getOrNull(idx)
+                app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                    title = "Retirer de la chaîne de secours ?",
+                    message = "Le modèle « ${item?.modelId.orEmpty()} » sera retiré de la chaîne de basculement.",
+                    onConfirm = {
+                        pendingRemoveFailoverIdx = null
+                        if (idx in config.failoverChain.indices) {
+                            val next = config.failoverChain.toMutableList().also { it.removeAt(idx) }
+                            onSave(config.copy(failoverChain = next))
+                        }
+                    },
+                    onDismiss = { pendingRemoveFailoverIdx = null },
+                )
+            }
             config.failoverChain.forEachIndexed { idx, entry ->
                 Row(
                     modifier = Modifier
@@ -2084,10 +2334,7 @@ private fun RoutingTabContent(
                         Text(entry.modelId, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1)
                     }
                     IconButton(
-                        onClick = {
-                            val next = config.failoverChain.toMutableList().also { it.removeAt(idx) }
-                            onSave(config.copy(failoverChain = next))
-                        },
+                        onClick = { pendingRemoveFailoverIdx = idx },
                         modifier = Modifier.size(28.dp),
                     ) { Icon(Icons.Rounded.DeleteOutline, "Retirer", tint = StatusRed, modifier = Modifier.size(16.dp)) }
                 }

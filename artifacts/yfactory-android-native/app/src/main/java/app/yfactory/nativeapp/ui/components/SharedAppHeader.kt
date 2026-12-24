@@ -116,22 +116,24 @@ fun SharedAppHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .pressScale(0.95f)
-                        .clip(CircleShape)
-                        .background(ObsidianCard)
-                        .border(0.5.dp, ObsidianBorder, CircleShape)
-                        .clickable { languageDialogOpen = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = YFIcons.Globe,
-                        contentDescription = strings.languageTitle,
-                        tint = TextPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
+                YFactoryTooltipBox(label = strings.languageTitle) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .pressScale(0.95f)
+                            .clip(CircleShape)
+                            .background(ObsidianCard)
+                            .border(0.5.dp, ObsidianBorder, CircleShape)
+                            .clickable { languageDialogOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = YFIcons.Globe,
+                            contentDescription = strings.languageTitle,
+                            tint = TextPrimary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
 
                 Box {
@@ -220,22 +222,24 @@ fun SharedAppHeader(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .pressScale(0.95f)
-                        .clip(CircleShape)
-                        .background(ObsidianCard)
-                        .border(0.5.dp, ObsidianBorder, CircleShape)
-                        .clickable { onOpenSettings() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = YFIcons.Settings,
-                        contentDescription = strings.settings,
-                        tint = TextPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
+                YFactoryTooltipBox(label = strings.settings) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .pressScale(0.95f)
+                            .clip(CircleShape)
+                            .background(ObsidianCard)
+                            .border(0.5.dp, ObsidianBorder, CircleShape)
+                            .clickable { onOpenSettings() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = YFIcons.Settings,
+                            contentDescription = strings.settings,
+                            tint = TextPrimary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
             }
         }

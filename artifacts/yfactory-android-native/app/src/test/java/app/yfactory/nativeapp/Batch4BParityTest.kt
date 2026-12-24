@@ -24,7 +24,8 @@ class Batch4BParityTest {
 
     @Test
     fun providerCatalogDeduplicatesProvidersAndModelsWhilePreservingAliases() {
-        assertEquals("Expected exact 54 unique deduplicated non-video providers", 54, ProviderCatalog.TOTAL_PROVIDERS)
+        assertEquals("Expected exact 55 unique deduplicated non-video providers (including Pollinations)", 55, ProviderCatalog.TOTAL_PROVIDERS)
+        assertTrue("Expected Pollinations provider in catalog", ProviderCatalog.ALL_PROVIDERS.any { it.id == "pollinations" })
         assertTrue("Expected at least 127 models, found ${ProviderCatalog.TOTAL_MODELS}", ProviderCatalog.TOTAL_MODELS >= 127)
 
         val videoOnlyForbidden = setOf("runway", "runway-dev", "luma-ai", "pika", "kuaishou", "higgsfield", "hailuo", "heygen", "d-id")

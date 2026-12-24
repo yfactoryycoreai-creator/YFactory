@@ -843,14 +843,24 @@ fun PdfBookPublisherPane(
                             ) {
                                 Text("Chapitre ${ch.index}", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = GoldPrimary)
                                 if (chapters.size > 1) {
+                                    var confirmDeleteChapter by remember(ch.index) { mutableStateOf(false) }
                                     IconButton(
-                                        onClick = {
-                                            chapters = chapters.filterNot { it.index == ch.index }
-                                                .mapIndexed { idx, item -> item.copy(index = idx + 1) }
-                                        },
+                                        onClick = { confirmDeleteChapter = true },
                                         modifier = Modifier.size(28.dp),
                                     ) {
                                         Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(17.dp))
+                                    }
+                                    if (confirmDeleteChapter) {
+                                        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                            title = "Supprimer le chapitre ${ch.index} ?",
+                                            message = "Le contenu de ce chapitre sera retiré du livre en cours.",
+                                            onDismiss = { confirmDeleteChapter = false },
+                                            onConfirm = {
+                                                confirmDeleteChapter = false
+                                                chapters = chapters.filterNot { it.index == ch.index }
+                                                    .mapIndexed { idx, item -> item.copy(index = idx + 1) }
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -931,6 +941,7 @@ fun PdfBookPublisherPane(
                         items(savedBooks, key = { it.id }) { saved ->
                             val chs = remember(saved.chaptersJson) { decodeBookChapters(saved.chaptersJson) }
                             val tpl = BookTemplate.fromId(saved.templateId)
+                            var confirmDeleteBook by remember(saved.id) { mutableStateOf(false) }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -969,12 +980,23 @@ fun PdfBookPublisherPane(
                                         Icon(Icons.Rounded.PictureAsPdf, "Exporter PDF", tint = GoldPrimary, modifier = Modifier.size(19.dp))
                                     }
                                     IconButton(
-                                        onClick = { scope.launch { studioRepository.deletePublishedBook(saved.id) } },
+                                        onClick = { confirmDeleteBook = true },
                                         modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(18.dp))
                                     }
                                 }
+                            }
+                            if (confirmDeleteBook) {
+                                app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                    title = "Supprimer « ${saved.title} » ?",
+                                    message = "Ce livre enregistré sera définitivement supprimé.",
+                                    onDismiss = { confirmDeleteBook = false },
+                                    onConfirm = {
+                                        confirmDeleteBook = false
+                                        scope.launch { studioRepository.deletePublishedBook(saved.id) }
+                                    },
+                                )
                             }
                         }
                     }

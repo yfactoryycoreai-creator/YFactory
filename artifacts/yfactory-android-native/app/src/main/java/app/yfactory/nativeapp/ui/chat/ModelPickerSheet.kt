@@ -420,8 +420,9 @@ fun ModelPickerSheet(
                                 }
                             }
                             if (row.isCustom) {
+                                var confirmRemoveModel by remember(row.provider, row.modelId) { mutableStateOf(false) }
                                 IconButton(
-                                    onClick = { onRemoveCustomModel(row.provider, row.modelId) },
+                                    onClick = { confirmRemoveModel = true },
                                     modifier = Modifier.size(30.dp),
                                 ) {
                                     Icon(
@@ -429,6 +430,17 @@ fun ModelPickerSheet(
                                         contentDescription = "Supprimer",
                                         tint = TextTertiary,
                                         modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                                if (confirmRemoveModel) {
+                                    app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                        title = "Supprimer ce modèle personnalisé ?",
+                                        message = "Le modèle « ${row.modelId} » sera retiré de votre liste.",
+                                        onDismiss = { confirmRemoveModel = false },
+                                        onConfirm = {
+                                            confirmRemoveModel = false
+                                            onRemoveCustomModel(row.provider, row.modelId)
+                                        },
                                     )
                                 }
                             }

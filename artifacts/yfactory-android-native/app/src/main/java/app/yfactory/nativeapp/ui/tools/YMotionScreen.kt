@@ -154,17 +154,28 @@ fun YMotionScreen(
     val active = remember(projects, activeId) { projects.firstOrNull { it.id == activeId } }
 
     if (active != null) {
+        var confirmDeleteActiveMotion by remember(active.id) { mutableStateOf(false) }
         YMotionDetailScreen(
             item = active,
             settings = settings,
             higgsfieldUrl = settings.higgsfieldWorkspaceUrl,
             onOpenConnectors = onOpenConnectors,
-            onDelete = {
-                activeId = null
-                scope.launch { batch4Repository.deleteYMotion(active.id) }
-            },
+            onDelete = { confirmDeleteActiveMotion = true },
             onBack = { activeId = null },
         )
+        if (confirmDeleteActiveMotion) {
+            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                title = "Supprimer « ${active.title} » ?",
+                message = "Ce projet YMotion sera définitivement supprimé.",
+                onDismiss = { confirmDeleteActiveMotion = false },
+                onConfirm = {
+                    confirmDeleteActiveMotion = false
+                    val id = active.id
+                    activeId = null
+                    scope.launch { batch4Repository.deleteYMotion(id) }
+                },
+            )
+        }
         return
     }
 
@@ -295,8 +306,20 @@ fun YMotionScreen(
                             Text(proj.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${tr.label} · ${proj.aspectRatio}", style = MaterialTheme.typography.labelSmall, color = GoldPrimary)
                         }
-                        IconButton(onClick = { scope.launch { batch4Repository.deleteYMotion(proj.id) } }) {
+                        var confirmDeleteProj by remember(proj.id) { mutableStateOf(false) }
+                        IconButton(onClick = { confirmDeleteProj = true }) {
                             Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                        }
+                        if (confirmDeleteProj) {
+                            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                title = "Supprimer « ${proj.title} » ?",
+                                message = "Ce projet YMotion sera définitivement supprimé.",
+                                onDismiss = { confirmDeleteProj = false },
+                                onConfirm = {
+                                    confirmDeleteProj = false
+                                    scope.launch { batch4Repository.deleteYMotion(proj.id) }
+                                },
+                            )
                         }
                     }
                 }

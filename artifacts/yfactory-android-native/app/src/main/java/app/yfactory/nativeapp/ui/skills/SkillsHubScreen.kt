@@ -246,14 +246,26 @@ fun SkillsHubScreen(
                                 Text("Customize Copy", style = MaterialTheme.typography.labelSmall, color = GoldPrimary)
                             }
                         } else {
+                            var confirmDeleteSkill by remember(skill.id) { mutableStateOf(false) }
                             IconButton(onClick = { editingSkill = skill }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Rounded.Edit, "Modifier", tint = GoldPrimary, modifier = Modifier.size(16.dp))
                             }
                             IconButton(
-                                onClick = { scope.launch { batch4Repository.deleteCustomSkill(skill.id) } },
+                                onClick = { confirmDeleteSkill = true },
                                 modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(16.dp))
+                            }
+                            if (confirmDeleteSkill) {
+                                app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                    title = "Supprimer « ${skill.name} » ?",
+                                    message = "Cette compétence personnalisée sera définitivement supprimée.",
+                                    onDismiss = { confirmDeleteSkill = false },
+                                    onConfirm = {
+                                        confirmDeleteSkill = false
+                                        scope.launch { batch4Repository.deleteCustomSkill(skill.id) }
+                                    },
+                                )
                             }
                         }
                     }

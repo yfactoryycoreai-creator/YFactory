@@ -3,6 +3,7 @@ package app.yfactory.nativeapp.ui.chat
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -78,6 +79,64 @@ import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
 
+/**
+ * Sleek thin animated rotating arc ring matching React's `BrokenRingLoader` (16dp, 1.5dp stroke).
+ */
+@Composable
+fun ThinWorkingRingSpinner(
+    size: androidx.compose.ui.unit.Dp = 15.dp,
+    color: Color = GoldPrimary,
+    modifier: Modifier = Modifier,
+) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "yf_working_ring")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = 1050,
+                easing = androidx.compose.animation.core.LinearEasing,
+            ),
+        ),
+        label = "ring_angle",
+    )
+    androidx.compose.foundation.Canvas(modifier = modifier.size(size)) {
+        val strokePx = 1.6.dp.toPx()
+        val inset = strokePx / 2f
+        val arcSize = androidx.compose.ui.geometry.Size(this.size.width - strokePx, this.size.height - strokePx)
+        val topLeft = androidx.compose.ui.geometry.Offset(inset, inset)
+        // Subtle track
+        drawArc(
+            color = color.copy(alpha = 0.20f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx),
+        )
+        // Sleek rotating primary arc
+        drawArc(
+            color = color,
+            startAngle = angle,
+            sweepAngle = 115f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = strokePx,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            ),
+        )
+    }
+}
+
+/**
+ * Exact React `.yf-kimi-step-trigger`:
+ * Sleek transparent inline row directly under the `YFactory` header — thin animated ring while
+ * running (`Wave 1...`, `Wave 2...`, `Writing cited report...`, or `Réflexion...`) or crisp
+ * subtle icon when completed, tappable to open `Résumé d'activité`. Zero bulky boxed card.
+ */
 @Composable
 fun ActivitySummaryCard(
     summary: ActivitySummary,
@@ -87,69 +146,56 @@ fun ActivitySummaryCard(
 ) {
     val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
     var expanded by remember { mutableStateOf(false) }
+    val activeStepLabel = remember(summary.steps, summary.headline, isRunning) {
+        if (isRunning) {
+            summary.steps.lastOrNull { it.status == "running" }?.label?.takeIf { it.isNotBlank() }
+                ?: summary.headline.ifBlank { strings.activitySummaryTitle }
+        } else {
+            summary.headline.ifBlank { strings.activitySummaryTitle }
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp)),
+            .padding(bottom = 4.dp),
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
                 .clickable {
                     if (onOpenSheet != null) onOpenSheet() else expanded = !expanded
                 }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 2.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             if (isRunning) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(13.dp),
-                    strokeWidth = 1.6.dp,
-                    color = GoldPrimary,
-                )
+                ThinWorkingRingSpinner(size = 15.dp, color = GoldPrimary)
             } else {
                 Icon(
-                    imageVector = when (summary.mode) {
-                        "deep" -> Icons.Rounded.TravelExplore
-                        "agent" -> Icons.Rounded.AutoAwesome
-                        else -> Icons.Rounded.Language
-                    },
+                    imageVector = app.yfactory.nativeapp.ui.components.YFIcons.Clock,
                     contentDescription = null,
-                    tint = GoldPrimary,
-                    modifier = Modifier.size(15.dp),
+                    tint = TextTertiary,
+                    modifier = Modifier.size(13.5.dp),
                 )
             }
             Text(
-                text = summary.headline.ifBlank { strings.activitySummaryTitle },
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = if (isRunning) GoldPrimary else TextSecondary,
+                text = activeStepLabel,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (isRunning) TextPrimary else TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (summary.mode == "deep" && !isRunning) {
-                Text(
-                    text = "Deep",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = GoldPrimary,
-                )
-            }
-            Text(
-                text = strings.activitySummaryTitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = TextTertiary,
-                maxLines = 1,
+                modifier = Modifier.weight(1f, fill = false),
             )
             Icon(
                 imageVector = if (onOpenSheet == null && expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
                 contentDescription = strings.activitySummaryTitle,
-                tint = GoldPrimary.copy(alpha = 0.85f),
-                modifier = Modifier.size(16.dp),
+                tint = TextTertiary,
+                modifier = Modifier.size(15.dp),
             )
         }
 
@@ -161,11 +207,9 @@ fun ActivitySummaryCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                Spacer(modifier = Modifier.height(2.dp))
                 summary.steps.forEach { step ->
                     ActivityStepRowItem(step)
                 }
@@ -344,27 +388,72 @@ fun SourcesPillButton(
     sourcesCount: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    sources: List<TurnSource> = emptyList(),
 ) {
+    val distinctDomains = remember(sources) {
+        sources.map { it.domain.removePrefix("www.").lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(3)
+    }
+    val badgeColors = remember {
+        listOf(
+            Color(0xFF3B82F6),
+            Color(0xFF10B981),
+            Color(0xFFE5A93B),
+        )
+    }
+
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(100.dp))
             .background(ObsidianCard)
-            .border(0.6.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(100.dp))
+            .border(0.6.dp, ObsidianBorder, RoundedCornerShape(100.dp))
             .clickable { onClick() }
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Language,
-            contentDescription = null,
-            tint = GoldPrimary,
-            modifier = Modifier.size(14.dp),
-        )
+        if (distinctDomains.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy((-5).dp),
+            ) {
+                distinctDomains.forEachIndexed { idx, domain ->
+                    val letter = domain.firstOrNull()?.uppercaseChar()?.toString() ?: "W"
+                    val tint = badgeColors[idx % badgeColors.size]
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(tint.copy(alpha = 0.22f))
+                            .border(1.dp, ObsidianCard, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = letter,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = tint,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Language,
+                contentDescription = null,
+                tint = GoldPrimary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
         Text(
             text = "$sourcesCount source${if (sourcesCount > 1) "s" else ""}",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = GoldPrimary,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = TextPrimary,
         )
     }
 }

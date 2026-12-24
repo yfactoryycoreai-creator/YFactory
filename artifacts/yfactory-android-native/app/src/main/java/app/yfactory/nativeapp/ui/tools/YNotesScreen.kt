@@ -430,8 +430,10 @@ fun YNotesScreen(
     }
 
     if (editingNote != null) {
+        val currentNote = editingNote!!
+        var confirmDeleteActiveNote by remember(currentNote.id) { mutableStateOf(false) }
         NoteEditorScreen(
-            initialNote = editingNote!!,
+            initialNote = currentNote,
             settings = settings,
             batch4Repository = batch4Repository,
             providerRouter = providerRouter,
@@ -440,14 +442,23 @@ fun YNotesScreen(
                 lastCreatedNote = updated
                 scope.launch { studioRepository.upsertNote(updated) }
             },
-            onDelete = {
-                val id = editingNote!!.id
-                editingNote = null
-                if (lastCreatedNote?.id == id) lastCreatedNote = null
-                scope.launch { studioRepository.deleteNote(id) }
-            },
+            onDelete = { confirmDeleteActiveNote = true },
             onBack = { editingNote = null },
         )
+        if (confirmDeleteActiveNote) {
+            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                title = "Supprimer cette note ?",
+                message = "La note « ${currentNote.title.ifBlank { "Sans titre" }} » sera définitivement supprimée.",
+                onDismiss = { confirmDeleteActiveNote = false },
+                onConfirm = {
+                    confirmDeleteActiveNote = false
+                    val id = currentNote.id
+                    editingNote = null
+                    if (lastCreatedNote?.id == id) lastCreatedNote = null
+                    scope.launch { studioRepository.deleteNote(id) }
+                },
+            )
+        }
         return
     }
 
@@ -987,12 +998,24 @@ fun YNotesScreen(
                 }
                 if (tasks.any { it.isDone }) {
                     item(key = "tasks_clear_done") {
+                        var confirmClearDone by remember { mutableStateOf(false) }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             Text(
                                 "Effacer les tâches terminées",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StatusRed,
-                                modifier = Modifier.clickable { scope.launch { batch4Repository.clearCompletedTasks() } }.padding(4.dp),
+                                modifier = Modifier.clickable { confirmClearDone = true }.padding(4.dp),
+                            )
+                        }
+                        if (confirmClearDone) {
+                            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                title = "Effacer les tâches terminées ?",
+                                message = "Toutes les tâches cochées seront définitivement supprimées.",
+                                onDismiss = { confirmClearDone = false },
+                                onConfirm = {
+                                    confirmClearDone = false
+                                    scope.launch { batch4Repository.clearCompletedTasks() }
+                                },
                             )
                         }
                     }
@@ -1008,6 +1031,7 @@ fun YNotesScreen(
                     }
                 } else {
                     items(tasks, key = { it.id }) { task ->
+                        var confirmDeleteTask by remember(task.id) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1032,9 +1056,20 @@ fun YNotesScreen(
                                 color = if (task.isDone) TextTertiary else TextPrimary,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(onClick = { scope.launch { batch4Repository.deleteYNoteTask(task.id) } }) {
+                            IconButton(onClick = { confirmDeleteTask = true }) {
                                 Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = TextTertiary, modifier = Modifier.size(18.dp))
                             }
+                        }
+                        if (confirmDeleteTask) {
+                            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                title = "Supprimer cette tâche ?",
+                                message = "La tâche « ${task.text.take(80)} » sera définitivement supprimée.",
+                                onDismiss = { confirmDeleteTask = false },
+                                onConfirm = {
+                                    confirmDeleteTask = false
+                                    scope.launch { batch4Repository.deleteYNoteTask(task.id) }
+                                },
+                            )
                         }
                     }
                 }
@@ -1088,6 +1123,7 @@ fun YNotesScreen(
                     }
                 } else {
                     items(filtered, key = { it.id }) { note ->
+                        var confirmDeleteNote by remember(note.id) { mutableStateOf(false) }
                         NoteListCard(
                             note = note,
                             onOpen = { editingNote = note },
@@ -1098,8 +1134,19 @@ fun YNotesScreen(
                                     )
                                 }
                             },
-                            onDelete = { scope.launch { studioRepository.deleteNote(note.id) } },
+                            onDelete = { confirmDeleteNote = true },
                         )
+                        if (confirmDeleteNote) {
+                            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                title = "Supprimer cette note ?",
+                                message = "La note « ${note.title.ifBlank { "Sans titre" }} » sera définitivement supprimée.",
+                                onDismiss = { confirmDeleteNote = false },
+                                onConfirm = {
+                                    confirmDeleteNote = false
+                                    scope.launch { studioRepository.deleteNote(note.id) }
+                                },
+                            )
+                        }
                     }
                 }
             }

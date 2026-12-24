@@ -73,7 +73,7 @@ class AiProviderRouter(
             )
         }
         val apiKey = vaultManager.getApiKey(provider.id)
-        if (apiKey.isNullOrBlank() && provider != AiProvider.CUSTOM) {
+        if (apiKey.isNullOrBlank() && provider != AiProvider.CUSTOM && provider != AiProvider.POLLINATIONS) {
             return flowOf(
                 StreamEvent.Failed(
                     "Aucune clé API configurée pour ${provider.displayName}. " +
@@ -149,7 +149,7 @@ class AiProviderRouter(
     ): String? {
         if (!provider.supportsChat) return null
         val apiKey = vaultManager.getApiKey(provider.id)
-        if (apiKey.isNullOrBlank() && provider != AiProvider.CUSTOM) return null
+        if (apiKey.isNullOrBlank() && provider != AiProvider.CUSTOM && provider != AiProvider.POLLINATIONS) return null
         val cleanModel = modelId.trim().ifEmpty { provider.defaultModels.firstOrNull().orEmpty() }
         if (cleanModel.isEmpty()) return null
         val rawBaseUrl = settings.effectiveBaseUrl(provider)
@@ -203,7 +203,7 @@ class AiProviderRouter(
      */
     fun resolveBestChatTarget(settings: AppSettings): Pair<AiProvider, String>? {
         val active = settings.activeProvider
-        if (active.supportsChat && (vaultManager.hasKey(active.id) || active == AiProvider.CUSTOM)) {
+        if (active.supportsChat && (vaultManager.hasKey(active.id) || active == AiProvider.CUSTOM || active == AiProvider.POLLINATIONS)) {
             val model = settings.activeModelId.ifBlank { settings.modelsFor(active).firstOrNull().orEmpty() }
             if (model.isNotBlank()) return active to model
         }
@@ -232,7 +232,7 @@ class AiProviderRouter(
         modelId: String?,
     ): ConnectionTestResult {
         val key = apiKeyOverride?.trim()?.ifEmpty { null } ?: vaultManager.getApiKey(provider.id)
-        if (key.isNullOrBlank() && provider != AiProvider.CUSTOM) {
+        if (key.isNullOrBlank() && provider != AiProvider.CUSTOM && provider != AiProvider.POLLINATIONS) {
             return ConnectionTestResult(
                 success = false,
                 message = "Collez d'abord une clé API pour ${provider.displayName}.",
@@ -276,6 +276,7 @@ class AiProviderRouter(
                 },
             )
             AiProvider.PERPLEXITY, AiProvider.MINIMAX -> {
+                val started = System.currentTimeMillis()
                 val (resolvedBase, effectiveKey, chatPath) = resolveEffectiveEndpoint(provider, baseUrl, key)
                 val targetModel = modelId?.trim().takeUnless { it.isNullOrEmpty() }
                     ?: provider.defaultModels.firstOrNull().orEmpty()
@@ -290,10 +291,20 @@ class AiProviderRouter(
                     timeoutMs = 15_000L,
                     chatPath = chatPath,
                 )
+                val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                 if (text != null) {
-                    ConnectionTestResult(true, "Connexion réussie ($targetModel)")
+                    ConnectionTestResult(
+                        success = true,
+                        message = "Connecté · ${provider.defaultModels.size} modèle(s) ($targetModel)",
+                        discoveredModels = provider.defaultModels,
+                        latencyMs = elapsed,
+                    )
                 } else {
-                    ConnectionTestResult(false, "Échec du test de connexion ${provider.displayName}.")
+                    ConnectionTestResult(
+                        success = false,
+                        message = "Échec du test de connexion ${provider.displayName} (clé ou modèle rejeté).",
+                        latencyMs = elapsed,
+                    )
                 }
             }
             else -> openAiClient.testConnection(
@@ -306,16 +317,16 @@ class AiProviderRouter(
         }
     }
 
-    private suspend fun testCloudflareConnection(baseUrl: String, rawKey: String): ConnectionTestResult =
+    private suspend fun fetchCloudflareModels(baseUrl: String, rawKey: String): ModelListResult =
         withContext(Dispatchers.IO) {
             val cf = parseCloudflareCredential(rawKey)
-                ?: return@withContext ConnectionTestResult(
+                ?: return@withContext ModelListResult(
                     success = false,
-                    message = "Format requis : accountId:apiToken",
+                    error = "Format requis : accountId:apiToken",
                 )
             val root = baseUrl.trim().trimEnd('/').ifEmpty { AiProvider.CLOUDFLARE.defaultBaseUrl }
                 .removeSuffix("/ai/v1").trimEnd('/')
-            val url = "$root/accounts/${cf.accountId}/ai/models/search?per_page=1"
+            val url = "$root/accounts/${cf.accountId}/ai/models/search?per_page=100"
             val req = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer ${cf.apiToken}")
@@ -323,19 +334,49 @@ class AiProviderRouter(
                 .build()
             runCatching {
                 httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        ConnectionTestResult(true, "Connexion Cloudflare Workers AI réussie.")
-                    } else {
-                        ConnectionTestResult(
-                            false,
-                            HttpErrorFormatter.formatHttpError("Cloudflare", resp.code, resp.body?.string()),
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext ModelListResult(
+                            success = false,
+                            error = HttpErrorFormatter.formatHttpError("Cloudflare", resp.code, body),
                         )
                     }
+                    val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+                    val rootObj = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                    val arr = rootObj?.get("result") as? kotlinx.serialization.json.JsonArray
+                    val ids = arr?.mapNotNull { el ->
+                        val obj = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                        val task = ((obj["task"] as? kotlinx.serialization.json.JsonObject)?.get("name")
+                            as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase().orEmpty()
+                        if (task.isNotEmpty() && !task.contains("text")) return@mapNotNull null
+                        (obj["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.ifEmpty { null }
+                    }.orEmpty().distinct().sorted()
+                    ModelListResult(success = true, models = ids)
                 }
             }.getOrElse {
-                ConnectionTestResult(false, HttpErrorFormatter.formatThrowable("Cloudflare", it))
+                ModelListResult(false, error = HttpErrorFormatter.formatThrowable("Cloudflare", it))
             }
         }
+
+    private suspend fun testCloudflareConnection(baseUrl: String, rawKey: String): ConnectionTestResult {
+        val started = System.currentTimeMillis()
+        val res = fetchCloudflareModels(baseUrl, rawKey)
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        return if (res.success) {
+            ConnectionTestResult(
+                success = true,
+                message = "Connecté · ${res.models.size} modèle(s) découvert(s)",
+                discoveredModels = res.models,
+                latencyMs = elapsed,
+            )
+        } else {
+            ConnectionTestResult(
+                success = false,
+                message = res.error ?: "Échec de connexion Cloudflare.",
+                latencyMs = elapsed,
+            )
+        }
+    }
 
     private suspend fun testSimpleGetAuth(
         providerName: String,
@@ -344,15 +385,18 @@ class AiProviderRouter(
         headerValue: String,
         accept404AsValid: Boolean,
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
         val req = Request.Builder().url(url).header(headerName, headerValue).get().build()
         runCatching {
             httpClient.newCall(req).execute().use { resp ->
+                val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                 if (resp.isSuccessful || (accept404AsValid && resp.code in listOf(400, 404))) {
-                    ConnectionTestResult(true, "Clé $providerName acceptée (utilisable dans Image Studio).")
+                    ConnectionTestResult(true, "Connecté · Clé $providerName acceptée", latencyMs = elapsed)
                 } else {
                     ConnectionTestResult(
                         false,
                         HttpErrorFormatter.formatHttpError(providerName, resp.code, resp.body?.string()),
+                        latencyMs = elapsed,
                     )
                 }
             }
@@ -367,7 +411,7 @@ class AiProviderRouter(
         baseUrl: String,
     ): ModelListResult {
         val key = apiKeyOverride?.trim()?.ifEmpty { null } ?: vaultManager.getApiKey(provider.id)
-        if (key.isNullOrBlank() && provider != AiProvider.CUSTOM) {
+        if (key.isNullOrBlank() && provider != AiProvider.CUSTOM && provider != AiProvider.POLLINATIONS) {
             return ModelListResult(
                 success = false,
                 error = "Ajoutez d'abord une clé API pour ${provider.displayName}.",
@@ -375,11 +419,8 @@ class AiProviderRouter(
         }
         return when (provider) {
             AiProvider.GEMINI, AiProvider.GOOGLE -> geminiClient.fetchModels(baseUrl, key.orEmpty())
-            AiProvider.ANTHROPIC -> ModelListResult(
-                success = false,
-                error = "Anthropic ne propose pas d'endpoint /models public. Ajoutez un ID de modèle manuellement.",
-            )
-            AiProvider.CLOUDFLARE,
+            AiProvider.ANTHROPIC -> anthropicClient.fetchModels(baseUrl, key.orEmpty())
+            AiProvider.CLOUDFLARE -> fetchCloudflareModels(baseUrl, key.orEmpty())
             AiProvider.PERPLEXITY,
             AiProvider.MINIMAX,
             AiProvider.BLACK_FOREST_LABS,
@@ -387,8 +428,8 @@ class AiProviderRouter(
             AiProvider.FAL,
             AiProvider.REPLICATE,
             -> ModelListResult(
-                success = false,
-                error = "${provider.displayName} utilise la liste de modèles intégrée (ajout manuel disponible).",
+                success = true,
+                models = provider.defaultModels,
             )
             else -> openAiClient.fetchModels(
                 providerName = provider.displayName,

@@ -127,6 +127,10 @@ class ChatRepository(private val dao: ChatDao) {
         dao.clearConversationMessages(conversationId)
     }
 
+    suspend fun deleteMessage(id: String) {
+        dao.deleteMessage(id)
+    }
+
     suspend fun deleteMessagesFrom(conversationId: String, fromTimestamp: Long) {
         dao.deleteMessagesFrom(conversationId, fromTimestamp)
     }
