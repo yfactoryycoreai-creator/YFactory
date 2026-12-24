@@ -78,8 +78,21 @@ class ChatViewModel(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    val settings: StateFlow<AppSettings> = preferencesManager.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    private val _loadedSettings = MutableStateFlow<AppSettings?>(null)
+    /** Null until DataStore emits the persisted settings snapshot (prevents startup auth-gate flash). */
+    val loadedSettings: StateFlow<AppSettings?> = _loadedSettings.asStateFlow()
+
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            preferencesManager.settingsFlow.collect { latest ->
+                _settings.value = latest
+                _loadedSettings.value = latest
+            }
+        }
+    }
 
     val configuredProviders: StateFlow<Set<String>> = vaultManager.configuredProviders
 

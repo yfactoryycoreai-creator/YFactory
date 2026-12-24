@@ -310,22 +310,6 @@ fun LoginScreen(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Discreet local BYOK workspace option so offline/local testing is never blocked
-            Text(
-                text = strings.loginContinueLocally,
-                style = MaterialTheme.typography.labelMedium,
-                color = TextTertiary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = !loading) {
-                        scope.launch { preferencesManager.continueAsLocalUser() }
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
         }
 
         // Studio footer note matching React `.auth-corner-note`

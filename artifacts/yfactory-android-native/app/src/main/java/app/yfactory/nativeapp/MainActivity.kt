@@ -4,6 +4,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.theme.GoldPrimary
 import app.yfactory.nativeapp.theme.ObsidianBg
 import app.yfactory.nativeapp.theme.OnGold
@@ -40,6 +43,7 @@ import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.YFactoryTheme
 import app.yfactory.nativeapp.ui.chat.ChatViewModel
 import app.yfactory.nativeapp.ui.navigation.MainShell
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -70,29 +74,47 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
 
+        // Hold the system SplashScreen until persisted DataStore auth state finishes hydrating
+        // so the login screen never flashes before the real auth state is known.
+        val contentView: View = findViewById(android.R.id.content)
+        contentView.viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    return if (settingsLoaded) {
+                        contentView.viewTreeObserver.removeOnPreDrawListener(this)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            },
+        )
+
         handleAuthRedirectIntent(intent)
 
         lifecycleScope.launch {
-            val s = (application as YFactoryApp).preferencesManager.settingsFlow.first()
-            settingsLoaded = true
+            val s = chatViewModel.loadedSettings.filterNotNull().first()
             if (!s.biometricLockEnabled) {
                 unlocked = true
-            } else {
+            }
+            settingsLoaded = true
+            if (s.biometricLockEnabled) {
                 promptBiometricUnlock()
             }
         }
 
         setContent {
-            val settings by chatViewModel.settings.collectAsState()
+            val hydratedSettings by chatViewModel.loadedSettings.collectAsState()
+            val themeSettings = hydratedSettings ?: AppSettings()
             val yFactoryApp = application as YFactoryApp
             YFactoryTheme(
-                themeMode = settings.themeMode,
-                chatFontSizeSp = settings.chatFontSizeSp,
-                languageCode = settings.languageCode,
+                themeMode = themeSettings.themeMode,
+                chatFontSizeSp = themeSettings.chatFontSizeSp,
+                languageCode = themeSettings.languageCode,
             ) {
                 when {
-                    !settingsLoaded -> {
-                        // Seamless warm obsidian canvas matching Android SplashScreen while DataStore hydrates (~10ms)
+                    !settingsLoaded || hydratedSettings == null -> {
+                        // Seamless warm obsidian canvas matching Android SplashScreen while DataStore hydrates
                         Box(
                             modifier = Modifier.fillMaxSize().background(ObsidianBg),
                             contentAlignment = Alignment.Center,
@@ -101,7 +123,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
-                    settings.biometricLockEnabled && !unlocked -> {
+                    hydratedSettings!!.biometricLockEnabled && !unlocked -> {
                         Box(
                             modifier = Modifier.fillMaxSize().background(ObsidianBg),
                             contentAlignment = Alignment.Center,
@@ -127,7 +149,8 @@ class MainActivity : FragmentActivity() {
                     }
 
                     else -> {
-                        val needsAuthGate = settings.authMode != "google" && !settings.hasCompletedAuthGate
+                        val currentSettings = hydratedSettings!!
+                        val needsAuthGate = currentSettings.requiresAuthGate
                         androidx.compose.animation.Crossfade(
                             targetState = needsAuthGate,
                             animationSpec = androidx.compose.animation.core.tween(240),
@@ -135,7 +158,7 @@ class MainActivity : FragmentActivity() {
                         ) { showLogin ->
                             if (showLogin) {
                                 app.yfactory.nativeapp.ui.account.LoginScreen(
-                                    settings = settings,
+                                    settings = currentSettings,
                                     preferencesManager = yFactoryApp.preferencesManager,
                                     vaultManager = yFactoryApp.vaultManager,
                                     googleAuthClient = yFactoryApp.googleAuthClient,

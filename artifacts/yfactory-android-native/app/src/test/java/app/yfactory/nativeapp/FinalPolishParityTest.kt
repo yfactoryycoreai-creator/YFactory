@@ -36,6 +36,18 @@ class FinalPolishParityTest {
         val fresh = AppSettings()
         assertEquals("local", fresh.authMode)
         assertFalse(fresh.hasCompletedAuthGate)
+        assertFalse(fresh.isGoogleSignedIn)
+        assertTrue(fresh.requiresAuthGate)
+
+        // Legacy persisted local bypass flag must NOT bypass the Google auth gate
+        val legacyLocalBypass = AppSettings(authMode = "local", hasCompletedAuthGate = true)
+        assertFalse(legacyLocalBypass.isGoogleSignedIn)
+        assertTrue(legacyLocalBypass.requiresAuthGate)
+
+        // Only Google sign-in unlocks the main tabs (matching React ProtectedHome)
+        val googleSignedIn = AppSettings(authMode = "google", hasCompletedAuthGate = true)
+        assertTrue(googleSignedIn.isGoogleSignedIn)
+        assertFalse(googleSignedIn.requiresAuthGate)
     }
 
     @Test

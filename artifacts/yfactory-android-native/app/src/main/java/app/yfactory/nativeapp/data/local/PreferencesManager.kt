@@ -68,6 +68,8 @@ data class AppSettings(
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
     val routingConfig: ProviderRoutingConfig get() = ProviderRoutingConfig.fromJson(routingConfigJson)
     val isRtl: Boolean get() = AppLocalization.isRtl(languageCode)
+    val isGoogleSignedIn: Boolean get() = authMode == "google"
+    val requiresAuthGate: Boolean get() = !isGoogleSignedIn
 
     val effectiveAgentCanImage: Boolean get() = agentFullAccess || agentAllowImage
     val effectiveAgentCanStories: Boolean get() = agentFullAccess || agentConnectStories
@@ -176,7 +178,7 @@ class PreferencesManager(private val context: Context) {
             profileBio = prefs[KEY_PROFILE_BIO].orEmpty(),
             profileAvatarColorHex = prefs[KEY_PROFILE_AVATAR_COLOR]?.ifBlank { "#E5A93B" } ?: "#E5A93B",
             authMode = if (prefs[KEY_AUTH_MODE] == "google") "google" else "local",
-            hasCompletedAuthGate = (prefs[KEY_AUTH_MODE] == "google") || (prefs[KEY_AUTH_GATE_COMPLETED] ?: false),
+            hasCompletedAuthGate = prefs[KEY_AUTH_MODE] == "google",
             authServerUrl = "",
             profilePhotoUrl = prefs[KEY_PROFILE_PHOTO_URL].orEmpty(),
         )
@@ -401,19 +403,12 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
-    /** Lets a user explicitly continue in local BYOK mode from the first-launch Auth Gate. */
-    suspend fun continueAsLocalUser() {
-        context.dataStore.edit { prefs ->
-            prefs[KEY_AUTH_MODE] = "local"
-            prefs[KEY_AUTH_GATE_COMPLETED] = true
-        }
-    }
-
     suspend fun signOutAccount() {
         context.dataStore.edit { prefs ->
             prefs[KEY_AUTH_MODE] = "local"
             prefs[KEY_AUTH_GATE_COMPLETED] = false
             prefs.remove(KEY_AUTH_SERVER_URL)
+            prefs.remove(KEY_PROFILE_EMAIL)
             prefs.remove(KEY_PROFILE_PHOTO_URL)
         }
     }

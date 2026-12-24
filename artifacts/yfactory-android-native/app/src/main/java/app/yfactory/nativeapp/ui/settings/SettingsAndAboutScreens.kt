@@ -404,10 +404,14 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = settings.profileEmail.ifBlank {
-                                        if (isAr) "تعديل الملف الشخصي والحساب"
-                                        else if (isEn) "Edit profile & account"
-                                        else "Profil local · Compte Google"
+                                    text = if (settings.isGoogleSignedIn) {
+                                        settings.profileEmail.ifBlank {
+                                            if (isAr) "حساب Google"
+                                            else if (isEn) "Google Account"
+                                            else "Compte Google"
+                                        }
+                                    } else {
+                                        strings.localProfile
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
