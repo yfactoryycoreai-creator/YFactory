@@ -109,7 +109,6 @@ fun AccountScreen(
     var avatarColorHex by remember(settings.profileAvatarColorHex) { mutableStateOf(settings.profileAvatarColorHex) }
     var busy by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
-    var showOAuthSetupDialog by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     fun launchGoogleSignIn() {
@@ -120,10 +119,6 @@ fun AccountScreen(
                 else if (isEn) "Unable to start Google sign-in."
                 else "Impossible de lancer la connexion Google."
                 )
-            return
-        }
-        if (!googleAuthClient.isConfigured) {
-            showOAuthSetupDialog = true
             return
         }
         busy = true
@@ -153,7 +148,7 @@ fun AccountScreen(
                 }
                 GoogleSignInResult.Cancelled -> Unit
                 GoogleSignInResult.NotConfigured -> {
-                    showOAuthSetupDialog = true
+                    notice = false to strings.loginConfigError
                 }
                 is GoogleSignInResult.Failure -> {
                     notice = false to when (res.reason) {
@@ -165,10 +160,7 @@ fun AccountScreen(
                             if (isAr) "تعذّر الاتصال بالشبكة. تحقق من الإنترنت وحاول مجدداً."
                             else if (isEn) "Network error. Check your connection and try again."
                             else "Erreur réseau. Vérifiez votre connexion et réessayez."
-                        else ->
-                            if (isAr) "تعذّر تسجيل الدخول بحساب Google. حاول مرة أخرى."
-                            else if (isEn) "Google sign-in failed. Please try again."
-                            else "Échec de la connexion Google. Veuillez réessayer."
+                        else -> strings.loginSignInError
                     }
                 }
             }
@@ -528,26 +520,10 @@ fun AccountScreen(
                                 color = TextPrimary,
                             )
                         } else {
-                            // Crisp Google "G" emblem
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "G",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 14.sp,
-                                    ),
-                                    color = Color(0xFF4285F4),
-                                )
-                            }
+                            GoogleGMark(modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (isAr) "المتابعة باستخدام Google" else if (isEn) "Continue with Google" else "Continuer avec Google",
+                                text = strings.continueWithGoogle,
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = TextPrimary,
                                 maxLines = 1,
@@ -555,181 +531,11 @@ fun AccountScreen(
                             )
                         }
                     }
-
-                    if (googleAuthClient.hasCustomTabsConfig) {
-                        Text(
-                            text = if (isAr) "أو تعديل معرف عميل Google OAuth"
-                            else if (isEn) "Update Google OAuth Client ID"
-                            else "Modifier l'identifiant Google OAuth",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextTertiary,
-                            modifier = Modifier
-                                .clickable { showOAuthSetupDialog = true }
-                                .padding(top = 2.dp),
-                        )
-                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
         }
-    }
-
-    if (showOAuthSetupDialog) {
-        var clientIdDraft by remember { mutableStateOf(googleAuthClient.webClientId) }
-        var authDomainDraft by remember { mutableStateOf(googleAuthClient.firebaseAuthDomain) }
-        var validationError by remember { mutableStateOf<String?>(null) }
-
-        AlertDialog(
-            onDismissRequest = { showOAuthSetupDialog = false },
-            containerColor = ObsidianCard,
-            title = {
-                Text(
-                    text = if (isAr) "ربط Google OAuth"
-                    else if (isEn) "Connect Google OAuth"
-                    else "Connexion Google OAuth",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = TextPrimary,
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = if (isAr) {
-                            "أدخل معرّف عميل الويب العام (Google Web Client ID) أو نطاق Firebase Auth لتفعيل تسجيل الدخول عبر Credential Manager / Chrome."
-                        } else if (isEn) {
-                            "Enter your public Google Web Client ID or Firebase Auth Domain to activate Google Sign-In via Credential Manager / Chrome Custom Tabs."
-                        } else {
-                            "Saisissez votre identifiant client Web Google public ou votre domaine Firebase Auth pour lancer la connexion Google via Credential Manager / Chrome."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-
-                    OutlinedTextField(
-                        value = clientIdDraft,
-                        onValueChange = {
-                            clientIdDraft = it
-                            validationError = null
-                        },
-                        label = { Text("Web Client ID (*.apps.googleusercontent.com)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = ObsidianBorder,
-                            focusedContainerColor = ObsidianSurface,
-                            unfocusedContainerColor = ObsidianSurface,
-                            cursorColor = GoldPrimary,
-                        ),
-                    )
-
-                    OutlinedTextField(
-                        value = authDomainDraft,
-                        onValueChange = {
-                            authDomainDraft = it
-                            validationError = null
-                        },
-                        label = { Text("Firebase Auth Domain (optionnel)") },
-                        placeholder = { Text("mon-projet.firebaseapp.com", color = TextTertiary) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = ObsidianBorder,
-                            focusedContainerColor = ObsidianSurface,
-                            unfocusedContainerColor = ObsidianSurface,
-                            cursorColor = GoldPrimary,
-                        ),
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(ObsidianSurface)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "SHA-1 · app.yfactory.nativeapp",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = TextPrimary,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "Copier SHA-1",
-                                tint = GoldPrimary,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clickable {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("SHA-1", GoogleAuthClient.DEBUG_SHA1))
-                                        notice = true to "SHA-1 copié dans le presse-papiers."
-                                    },
-                            )
-                        }
-                        Text(
-                            text = GoogleAuthClient.DEBUG_SHA1,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = TextSecondary,
-                        )
-                        Text(
-                            text = "Redirect URI : ${GoogleAuthClient.REDIRECT_URI}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = TextTertiary,
-                        )
-                    }
-
-                    validationError?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = StatusRed)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val cid = clientIdDraft.trim()
-                        val dom = GoogleAuthClient.normalizeAuthDomain(authDomainDraft)
-                        if (!GoogleAuthClient.isValidWebClientId(cid) && !GoogleAuthClient.isValidAuthDomain(dom)) {
-                            validationError = if (isAr) {
-                                "أدخل معرّف عميل صالح ينتهي بـ .apps.googleusercontent.com أو نطاق Firebase."
-                            } else if (isEn) {
-                                "Enter a valid Web Client ID (*.apps.googleusercontent.com) or Firebase Auth Domain."
-                            } else {
-                                "Saisissez un Web Client ID valide (*.apps.googleusercontent.com) ou un domaine Firebase."
-                            }
-                            return@TextButton
-                        }
-                        googleAuthClient.saveRuntimeConfig(webClientId = cid, firebaseAuthDomain = dom)
-                        showOAuthSetupDialog = false
-                        launchGoogleSignIn()
-                    },
-                ) {
-                    Text(
-                        text = if (isAr) "متابعة مع Google" else if (isEn) "Continue with Google" else "Continuer avec Google",
-                        color = GoldPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showOAuthSetupDialog = false }) {
-                    Text(if (isAr) "إلغاء" else if (isEn) "Cancel" else "Annuler", color = TextSecondary)
-                }
-            },
-        )
     }
 
     if (showSignOutConfirm) {

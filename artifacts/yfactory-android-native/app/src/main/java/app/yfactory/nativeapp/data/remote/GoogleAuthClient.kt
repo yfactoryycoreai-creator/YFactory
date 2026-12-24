@@ -62,29 +62,21 @@ sealed class GoogleSignInResult {
  */
 class GoogleAuthClient(
     private val httpClient: OkHttpClient,
-    context: Context? = null,
+    @Suppress("UNUSED_PARAMETER") context: Context? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
-    private val runtimePrefs = context?.applicationContext
-        ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     val webClientId: String
-        get() = runtimePrefs?.getString(KEY_WEB_CLIENT_ID, null)?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+        get() = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
 
     val firebaseApiKey: String
-        get() = runtimePrefs?.getString(KEY_FIREBASE_API_KEY, null)?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: BuildConfig.FIREBASE_API_KEY.trim()
+        get() = BuildConfig.FIREBASE_API_KEY.trim()
 
     val firebaseAuthDomain: String
         get() {
-            val saved = runtimePrefs?.getString(KEY_FIREBASE_AUTH_DOMAIN, null)?.trim().orEmpty()
-            if (saved.isNotBlank()) return saved
             val fromBuild = BuildConfig.FIREBASE_AUTH_DOMAIN.trim()
-            if (fromBuild.isNotBlank()) return fromBuild
+            if (fromBuild.isNotBlank()) return normalizeAuthDomain(fromBuild)
             val projectId = BuildConfig.FIREBASE_PROJECT_ID.trim()
             return if (projectId.isNotBlank()) "$projectId.firebaseapp.com" else ""
         }
@@ -97,25 +89,6 @@ class GoogleAuthClient(
 
     val hasCustomTabsConfig: Boolean
         get() = isValidWebClientId(webClientId) || isValidAuthDomain(firebaseAuthDomain)
-
-    fun saveRuntimeConfig(
-        webClientId: String,
-        firebaseAuthDomain: String = "",
-        firebaseApiKey: String = "",
-    ) {
-        runtimePrefs?.edit()?.apply {
-            putString(KEY_WEB_CLIENT_ID, webClientId.trim())
-            putString(KEY_FIREBASE_AUTH_DOMAIN, normalizeAuthDomain(firebaseAuthDomain))
-            if (firebaseApiKey.isNotBlank()) {
-                putString(KEY_FIREBASE_API_KEY, firebaseApiKey.trim())
-            }
-            apply()
-        }
-    }
-
-    fun clearRuntimeConfig() {
-        runtimePrefs?.edit()?.clear()?.apply()
-    }
 
     suspend fun signIn(activity: Activity): GoogleSignInResult {
         if (!isConfigured) return GoogleSignInResult.NotConfigured

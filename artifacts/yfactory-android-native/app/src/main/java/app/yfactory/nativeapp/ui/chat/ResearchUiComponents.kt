@@ -82,8 +82,10 @@ import app.yfactory.nativeapp.theme.TextTertiary
 fun ActivitySummaryCard(
     summary: ActivitySummary,
     isRunning: Boolean,
+    onOpenSheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
     var expanded by remember { mutableStateOf(false) }
 
     Column(
@@ -97,7 +99,9 @@ fun ActivitySummaryCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
+                .clickable {
+                    if (onOpenSheet != null) onOpenSheet() else expanded = !expanded
+                }
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -110,16 +114,18 @@ fun ActivitySummaryCard(
                 )
             } else {
                 Icon(
-                    imageVector = if (summary.mode == "deep") Icons.Rounded.TravelExplore else Icons.Rounded.Language,
+                    imageVector = when (summary.mode) {
+                        "deep" -> Icons.Rounded.TravelExplore
+                        "agent" -> Icons.Rounded.AutoAwesome
+                        else -> Icons.Rounded.Language
+                    },
                     contentDescription = null,
                     tint = GoldPrimary,
                     modifier = Modifier.size(15.dp),
                 )
             }
             Text(
-                text = summary.headline.ifBlank {
-                    if (summary.mode == "deep") "Recherche approfondie" else "Recherche web"
-                },
+                text = summary.headline.ifBlank { strings.activitySummaryTitle },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                 color = if (isRunning) GoldPrimary else TextSecondary,
                 maxLines = 1,
@@ -129,20 +135,26 @@ fun ActivitySummaryCard(
             if (summary.mode == "deep" && !isRunning) {
                 Text(
                     text = "Deep",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                     color = GoldPrimary,
                 )
             }
+            Text(
+                text = strings.activitySummaryTitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = TextTertiary,
+                maxLines = 1,
+            )
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
-                contentDescription = if (expanded) "Réduire" else "Détails",
-                tint = TextTertiary,
+                imageVector = if (onOpenSheet == null && expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
+                contentDescription = strings.activitySummaryTitle,
+                tint = GoldPrimary.copy(alpha = 0.85f),
                 modifier = Modifier.size(16.dp),
             )
         }
 
         AnimatedVisibility(
-            visible = expanded && summary.steps.isNotEmpty(),
+            visible = onOpenSheet == null && expanded && summary.steps.isNotEmpty(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -155,50 +167,170 @@ fun ActivitySummaryCard(
                 HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
                 Spacer(modifier = Modifier.height(2.dp))
                 summary.steps.forEach { step ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val icon = when (step.type) {
-                            "planning" -> Icons.Rounded.AutoAwesome
-                            "web_search" -> Icons.Rounded.Search
-                            "page_read" -> Icons.Rounded.Description
-                            "audit" -> Icons.Rounded.Verified
-                            else -> Icons.Rounded.CheckCircle
-                        }
-                        if (step.status == "running") {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(11.dp),
-                                strokeWidth = 1.4.dp,
-                                color = GoldPrimary,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (step.domain != null) GoldPrimary.copy(alpha = 0.85f) else TextTertiary,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
+                    ActivityStepRowItem(step)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityStepRowItem(step: app.yfactory.nativeapp.data.ysearch.ActivityStep) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val icon = when (step.type) {
+                "planning", "agent_tool" -> Icons.Rounded.AutoAwesome
+                "web_search" -> Icons.Rounded.Search
+                "page_read" -> Icons.Rounded.Description
+                "audit" -> Icons.Rounded.Verified
+                else -> Icons.Rounded.CheckCircle
+            }
+            if (step.status == "running") {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.5.dp,
+                    color = GoldPrimary,
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (step.status == "error") app.yfactory.nativeapp.theme.StatusRed else GoldPrimary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = step.label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (!step.detail.isNullOrBlank()) {
+            Text(
+                text = step.detail,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = TextSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 22.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActivitySummaryBottomSheet(
+    summary: ActivitySummary,
+    sources: List<TurnSource>,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianSurface,
+        contentColor = TextPrimary,
+        scrimColor = Color(0xB3000000),
+        dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 18.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, null, tint = GoldPrimary, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.activitySummaryTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary,
+                    )
+                    if (summary.headline.isNotBlank()) {
                         Text(
-                            text = step.label,
+                            text = summary.headline,
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextPrimary,
+                            color = GoldPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
                         )
                     }
-                    if (!step.detail.isNullOrBlank()) {
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (summary.steps.isNotEmpty()) {
+                    items(summary.steps, key = { it.id }) { step ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianCard)
+                                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                        ) {
+                            ActivityStepRowItem(step)
+                        }
+                    }
+                }
+                if (sources.isNotEmpty()) {
+                    item(key = "activity_sources_hdr") {
                         Text(
-                            text = step.detail,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 21.dp),
+                            text = "Sources (${sources.size})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = GoldPrimary,
+                            modifier = Modifier.padding(top = 6.dp),
                         )
+                    }
+                    items(sources, key = { "act_src_${it.id}" }) { src ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianCard)
+                                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val safe = SafeUrlUtils.sanitizePublicSearchUrl(src.url) ?: return@clickable
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)))
+                                    }
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(src.domain, style = MaterialTheme.typography.labelSmall, color = GoldPrimary, maxLines = 1)
+                                Text(src.title, style = MaterialTheme.typography.bodySmall, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Rounded.OpenInNew, null, tint = TextTertiary, modifier = Modifier.size(15.dp))
+                        }
                     }
                 }
             }
@@ -244,14 +376,15 @@ fun SourcesBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface, // solid opaque #121216
+        containerColor = ObsidianSurface,
         contentColor = TextPrimary,
         scrimColor = Color(0xB3000000),
+        dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier

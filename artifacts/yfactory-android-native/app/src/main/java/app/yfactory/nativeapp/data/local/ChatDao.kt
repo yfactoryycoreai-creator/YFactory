@@ -69,6 +69,9 @@ interface ChatDao {
         activitySummaryJson: String?,
     )
 
+    @Query("UPDATE messages SET attachmentsJson = :attachmentsJson WHERE id = :id")
+    suspend fun updateMessageAttachments(id: String, attachmentsJson: String?)
+
     @Query("DELETE FROM messages WHERE id = :id")
     suspend fun deleteMessage(id: String)
 

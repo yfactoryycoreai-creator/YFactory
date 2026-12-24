@@ -100,6 +100,10 @@ class ChatRepository(private val dao: ChatDao) {
         )
     }
 
+    suspend fun updateMessageAttachments(id: String, attachmentsJson: String?) {
+        dao.updateMessageAttachments(id, attachmentsJson)
+    }
+
     suspend fun touchConversation(id: String, providerId: String, modelId: String) {
         dao.touchConversation(id, providerId, modelId, System.currentTimeMillis())
     }

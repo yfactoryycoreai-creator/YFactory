@@ -38,6 +38,9 @@ class YFactoryApp : Application() {
     val ySearchEngine: YSearchEngine by lazy { YSearchEngine(providerRouter.httpClient) }
     val mcpClient: McpClient by lazy { McpClient(providerRouter.httpClient) }
     val freeMediaClient: FreeMediaClient by lazy { FreeMediaClient(providerRouter.httpClient) }
+    val storyGenerator: app.yfactory.nativeapp.data.remote.StoryGenerator by lazy {
+        app.yfactory.nativeapp.data.remote.StoryGenerator(providerRouter)
+    }
     val agentOrchestrator: AgentOrchestrator by lazy {
         AgentOrchestrator(
             providerRouter = providerRouter,
@@ -45,6 +48,9 @@ class YFactoryApp : Application() {
             studioRepository = studioRepository,
             batch4Repository = batch4Repository,
             mcpClient = mcpClient,
+            imageClient = imageClient,
+            storyGenerator = storyGenerator,
+            vaultManager = vaultManager,
         )
     }
 

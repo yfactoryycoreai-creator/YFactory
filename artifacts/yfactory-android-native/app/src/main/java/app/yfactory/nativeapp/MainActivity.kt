@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
 
     private var unlocked by mutableStateOf(false)
+    private var settingsLoaded by mutableStateOf(false)
 
     private val chatViewModel: ChatViewModel by viewModels {
         val app = application as YFactoryApp
@@ -67,11 +68,13 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
 
         handleAuthRedirectIntent(intent)
 
         lifecycleScope.launch {
             val s = (application as YFactoryApp).preferencesManager.settingsFlow.first()
+            settingsLoaded = true
             if (!s.biometricLockEnabled) {
                 unlocked = true
             } else {
@@ -81,35 +84,67 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val settings by chatViewModel.settings.collectAsState()
+            val yFactoryApp = application as YFactoryApp
             YFactoryTheme(
                 themeMode = settings.themeMode,
                 chatFontSizeSp = settings.chatFontSizeSp,
                 languageCode = settings.languageCode,
             ) {
-                if (settings.biometricLockEnabled && !unlocked) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(ObsidianBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                when {
+                    !settingsLoaded -> {
+                        // Seamless warm obsidian canvas matching Android SplashScreen while DataStore hydrates (~10ms)
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(ObsidianBg),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text("YFactory", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-                            Text("Authentifiez-vous pour déverrouiller.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(GoldPrimary)
-                                    .clickable { promptBiometricUnlock() }
-                                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                            app.yfactory.nativeapp.ui.components.YFactoryFramedSplashLogo(size = 88.dp)
+                        }
+                    }
+
+                    settings.biometricLockEnabled && !unlocked -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(ObsidianBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text("Déverrouiller", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
+                                app.yfactory.nativeapp.ui.components.YFactoryFramedSplashLogo(size = 76.dp)
+                                Text("YFactory", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+                                Text("Authentifiez-vous pour déverrouiller.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(GoldPrimary)
+                                        .clickable { promptBiometricUnlock() }
+                                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                                ) {
+                                    Text("Déverrouiller", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = OnGold)
+                                }
                             }
                         }
                     }
-                } else {
-                    MainShell(viewModel = chatViewModel)
+
+                    else -> {
+                        val needsAuthGate = settings.authMode != "google" && !settings.hasCompletedAuthGate
+                        androidx.compose.animation.Crossfade(
+                            targetState = needsAuthGate,
+                            animationSpec = androidx.compose.animation.core.tween(240),
+                            label = "auth_gate_crossfade",
+                        ) { showLogin ->
+                            if (showLogin) {
+                                app.yfactory.nativeapp.ui.account.LoginScreen(
+                                    settings = settings,
+                                    preferencesManager = yFactoryApp.preferencesManager,
+                                    vaultManager = yFactoryApp.vaultManager,
+                                    googleAuthClient = yFactoryApp.googleAuthClient,
+                                )
+                            } else {
+                                MainShell(viewModel = chatViewModel)
+                            }
+                        }
+                    }
                 }
             }
         }

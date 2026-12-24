@@ -133,10 +133,12 @@ fun ModelPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianSurface, // solid opaque #121216
+        containerColor = ObsidianSurface,
         contentColor = TextPrimary,
         scrimColor = Color(0xB3000000),
+        dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
+        val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,7 +169,7 @@ fun ModelPickerSheet(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Provider Center", color = GoldPrimary)
+                    Text(strings.providerCenter, color = GoldPrimary)
                 }
             }
 

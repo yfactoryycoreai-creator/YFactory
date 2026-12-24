@@ -206,10 +206,6 @@ fun ApiKeysScreen(
         selectedProviderId?.let { ProviderCatalog.findProvider(it) }
     }
 
-    BackHandler(enabled = selectedProvider != null) {
-        selectedProviderId = null
-    }
-
     val filteredProviders = remember(searchQuery, listFilter, allConfiguredIds) {
         val q = searchQuery.trim().lowercase()
         ProviderCatalog.ALL_PROVIDERS.filter { p ->
@@ -249,7 +245,7 @@ fun ApiKeysScreen(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, strings.back, tint = TextPrimary)
             }
             Text(
-                text = if (isAr) "مفاتيح API" else if (isEn) "API Keys" else "Clés API",
+                text = selectedProvider?.name ?: strings.providerCenter,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = TextPrimary,
                 maxLines = 1,
@@ -258,31 +254,37 @@ fun ApiKeysScreen(
         HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
 
         if (selectedProvider != null) {
-            // Dedicated Provider Detail View (exact React mirror)
+            // Dedicated Provider Detail View with Claude-style Predictive Back
             val pKeys = keysByProvider[selectedProvider.id].orEmpty()
             val isConnected = selectedProvider.id in allConfiguredIds || pKeys.isNotEmpty()
-            ProviderDetailView(
-                provider = selectedProvider,
-                keys = pKeys,
-                isConnected = isConnected,
-                advancedView = advancedView,
-                onToggleAdvanced = { advancedView = it },
-                settings = settings,
-                vaultManager = vaultManager,
-                providerRepository = providerRepository,
-                providerRouter = providerRouter,
-                onBackToCenter = { selectedProviderId = null },
-                onSaveLegacyKey = onSaveKey,
-                onDeleteLegacyKey = onDeleteKey,
-                onSaveBaseUrl = onSaveBaseUrl,
-                onAddCustomModel = onAddCustomModel,
-                onActivateModel = onActivateModel,
-                onTestConnection = onTestConnection,
-                onLoadLiveModels = onLoadLiveModels,
-                onOpenUrl = { url ->
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                },
-            )
+            app.yfactory.nativeapp.ui.components.PredictiveBackContainer(
+                enabled = true,
+                onBack = { selectedProviderId = null },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                ProviderDetailView(
+                    provider = selectedProvider,
+                    keys = pKeys,
+                    isConnected = isConnected,
+                    advancedView = advancedView,
+                    onToggleAdvanced = { advancedView = it },
+                    settings = settings,
+                    vaultManager = vaultManager,
+                    providerRepository = providerRepository,
+                    providerRouter = providerRouter,
+                    onBackToCenter = { selectedProviderId = null },
+                    onSaveLegacyKey = onSaveKey,
+                    onDeleteLegacyKey = onDeleteKey,
+                    onSaveBaseUrl = onSaveBaseUrl,
+                    onAddCustomModel = onAddCustomModel,
+                    onActivateModel = onActivateModel,
+                    onTestConnection = onTestConnection,
+                    onLoadLiveModels = onLoadLiveModels,
+                    onOpenUrl = { url ->
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    },
+                )
+            }
             return
         }
 

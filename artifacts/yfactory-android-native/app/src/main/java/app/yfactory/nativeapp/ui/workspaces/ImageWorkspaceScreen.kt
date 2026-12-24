@@ -884,11 +884,12 @@ fun ImageWorkspaceScreen(
     }
 
     if (showHistorySheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         ModalBottomSheet(
             onDismissRequest = { showHistorySheet = false },
             sheetState = sheetState,
             containerColor = ObsidianSurface,
+            dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Column(
                 modifier = Modifier
@@ -946,11 +947,12 @@ fun ImageWorkspaceScreen(
     }
 
     if (showRecentPickerSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         ModalBottomSheet(
             onDismissRequest = { showRecentPickerSheet = false },
             sheetState = sheetState,
             containerColor = ObsidianSurface,
+            dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Column(
                 modifier = Modifier

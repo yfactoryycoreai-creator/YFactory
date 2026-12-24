@@ -951,11 +951,12 @@ fun PdfBookPublisherPane(
     }
 
     if (showStoryPicker) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         ModalBottomSheet(
             onDismissRequest = { showStoryPicker = false },
             sheetState = sheetState,
             containerColor = ObsidianSurface,
+            dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),

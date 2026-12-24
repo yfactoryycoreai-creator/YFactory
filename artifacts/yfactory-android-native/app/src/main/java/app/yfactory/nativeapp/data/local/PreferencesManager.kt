@@ -35,7 +35,13 @@ data class AppSettings(
     val higgsfieldWorkspaceUrl: String = DEFAULT_HIGGSFIELD_URL,
     val higgsfieldAccountLabel: String = "",
     val agentFullAccess: Boolean = true,
-    val agentConnectStories: Boolean = false,
+    val agentAllowImage: Boolean = true,
+    val agentConnectStories: Boolean = true,
+    val agentAllowVideo: Boolean = true,
+    val agentAllowSearch: Boolean = true,
+    val agentAllowYApps: Boolean = true,
+    val agentAllowYNotes: Boolean = true,
+    val agentAllowConnectors: Boolean = true,
     val autoMemoryEnabled: Boolean = true,
     val userDisplayName: String = "Utilisateur local",
     // --- Batch 4B Settings & Account ---
@@ -53,14 +59,27 @@ data class AppSettings(
     val routingConfigJson: String = "",
     val profileEmail: String = "",
     val profileBio: String = "",
-    val profileAvatarColorHex: String = "#D4AF37",
+    val profileAvatarColorHex: String = "#E5A93B",
     val authMode: String = "local",
+    val hasCompletedAuthGate: Boolean = false,
     val authServerUrl: String = "",
     val profilePhotoUrl: String = "",
 ) {
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
     val routingConfig: ProviderRoutingConfig get() = ProviderRoutingConfig.fromJson(routingConfigJson)
     val isRtl: Boolean get() = AppLocalization.isRtl(languageCode)
+
+    val effectiveAgentCanImage: Boolean get() = agentFullAccess || agentAllowImage
+    val effectiveAgentCanStories: Boolean get() = agentFullAccess || agentConnectStories
+    val effectiveAgentCanVideo: Boolean get() = agentFullAccess || agentAllowVideo
+    val effectiveAgentCanSearch: Boolean get() = agentFullAccess || agentAllowSearch
+    val effectiveAgentCanYApps: Boolean get() = agentFullAccess || agentAllowYApps
+    val effectiveAgentCanYNotes: Boolean get() = agentFullAccess || agentAllowYNotes
+    val effectiveAgentCanConnectors: Boolean get() = agentFullAccess || agentAllowConnectors
+    val hasAnyAgentCapability: Boolean
+        get() = effectiveAgentCanImage || effectiveAgentCanStories || effectiveAgentCanVideo ||
+            effectiveAgentCanSearch || effectiveAgentCanYApps || effectiveAgentCanYNotes ||
+            effectiveAgentCanConnectors
 
     fun effectiveBaseUrl(provider: AiProvider): String {
         val custom = customBaseUrls[provider.id]?.trim().orEmpty()
@@ -132,7 +151,13 @@ class PreferencesManager(private val context: Context) {
                 ?: AppSettings.DEFAULT_HIGGSFIELD_URL,
             higgsfieldAccountLabel = prefs[KEY_HIGGSFIELD_LABEL].orEmpty(),
             agentFullAccess = prefs[KEY_AGENT_FULL_ACCESS] ?: true,
-            agentConnectStories = prefs[KEY_AGENT_CONNECT_STORIES] ?: false,
+            agentAllowImage = prefs[KEY_AGENT_ALLOW_IMAGE] ?: true,
+            agentConnectStories = prefs[KEY_AGENT_CONNECT_STORIES] ?: true,
+            agentAllowVideo = prefs[KEY_AGENT_ALLOW_VIDEO] ?: true,
+            agentAllowSearch = prefs[KEY_AGENT_ALLOW_SEARCH] ?: true,
+            agentAllowYApps = prefs[KEY_AGENT_ALLOW_YAPPS] ?: true,
+            agentAllowYNotes = prefs[KEY_AGENT_ALLOW_YNOTES] ?: true,
+            agentAllowConnectors = prefs[KEY_AGENT_ALLOW_CONNECTORS] ?: true,
             autoMemoryEnabled = prefs[KEY_AUTO_MEMORY] ?: true,
             userDisplayName = prefs[KEY_USER_DISPLAY_NAME]?.ifBlank { "Utilisateur local" } ?: "Utilisateur local",
             languageCode = prefs[KEY_LANGUAGE_CODE]?.ifBlank { "fr" } ?: "fr",
@@ -149,8 +174,9 @@ class PreferencesManager(private val context: Context) {
             routingConfigJson = prefs[KEY_ROUTING_CONFIG_JSON].orEmpty(),
             profileEmail = prefs[KEY_PROFILE_EMAIL].orEmpty(),
             profileBio = prefs[KEY_PROFILE_BIO].orEmpty(),
-            profileAvatarColorHex = prefs[KEY_PROFILE_AVATAR_COLOR]?.ifBlank { "#D4AF37" } ?: "#D4AF37",
+            profileAvatarColorHex = prefs[KEY_PROFILE_AVATAR_COLOR]?.ifBlank { "#E5A93B" } ?: "#E5A93B",
             authMode = if (prefs[KEY_AUTH_MODE] == "google") "google" else "local",
+            hasCompletedAuthGate = (prefs[KEY_AUTH_MODE] == "google") || (prefs[KEY_AUTH_GATE_COMPLETED] ?: false),
             authServerUrl = "",
             profilePhotoUrl = prefs[KEY_PROFILE_PHOTO_URL].orEmpty(),
         )
@@ -250,8 +276,32 @@ class PreferencesManager(private val context: Context) {
         context.dataStore.edit { prefs -> prefs[KEY_AGENT_FULL_ACCESS] = enabled }
     }
 
+    suspend fun setAgentAllowImage(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_IMAGE] = enabled }
+    }
+
     suspend fun setAgentConnectStories(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[KEY_AGENT_CONNECT_STORIES] = enabled }
+    }
+
+    suspend fun setAgentAllowVideo(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_VIDEO] = enabled }
+    }
+
+    suspend fun setAgentAllowSearch(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_SEARCH] = enabled }
+    }
+
+    suspend fun setAgentAllowYApps(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_YAPPS] = enabled }
+    }
+
+    suspend fun setAgentAllowYNotes(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_YNOTES] = enabled }
+    }
+
+    suspend fun setAgentAllowConnectors(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_CONNECTORS] = enabled }
     }
 
     suspend fun setAutoMemoryEnabled(enabled: Boolean) {
@@ -335,7 +385,7 @@ class PreferencesManager(private val context: Context) {
             prefs[KEY_USER_DISPLAY_NAME] = displayName.trim().take(60).ifEmpty { "Utilisateur local" }
             prefs[KEY_PROFILE_EMAIL] = email.trim().take(120)
             prefs[KEY_PROFILE_BIO] = bio.trim().take(180)
-            prefs[KEY_PROFILE_AVATAR_COLOR] = avatarColorHex.trim().ifEmpty { "#D4AF37" }
+            prefs[KEY_PROFILE_AVATAR_COLOR] = avatarColorHex.trim().ifEmpty { "#E5A93B" }
         }
     }
 
@@ -343,6 +393,7 @@ class PreferencesManager(private val context: Context) {
     suspend fun setGoogleAccount(displayName: String?, email: String?, photoUrl: String?) {
         context.dataStore.edit { prefs ->
             prefs[KEY_AUTH_MODE] = "google"
+            prefs[KEY_AUTH_GATE_COMPLETED] = true
             prefs.remove(KEY_AUTH_SERVER_URL)
             if (!displayName.isNullOrBlank()) prefs[KEY_USER_DISPLAY_NAME] = displayName.trim().take(60)
             if (email != null) prefs[KEY_PROFILE_EMAIL] = email.trim().take(120)
@@ -350,9 +401,18 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    /** Lets a user explicitly continue in local BYOK mode from the first-launch Auth Gate. */
+    suspend fun continueAsLocalUser() {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_AUTH_MODE] = "local"
+            prefs[KEY_AUTH_GATE_COMPLETED] = true
+        }
+    }
+
     suspend fun signOutAccount() {
         context.dataStore.edit { prefs ->
             prefs[KEY_AUTH_MODE] = "local"
+            prefs[KEY_AUTH_GATE_COMPLETED] = false
             prefs.remove(KEY_AUTH_SERVER_URL)
             prefs.remove(KEY_PROFILE_PHOTO_URL)
         }
@@ -379,7 +439,13 @@ class PreferencesManager(private val context: Context) {
         private val KEY_HIGGSFIELD_URL = stringPreferencesKey("higgsfield_workspace_url")
         private val KEY_HIGGSFIELD_LABEL = stringPreferencesKey("higgsfield_account_label")
         private val KEY_AGENT_FULL_ACCESS = booleanPreferencesKey("agent_full_access")
+        private val KEY_AGENT_ALLOW_IMAGE = booleanPreferencesKey("agent_allow_image")
         private val KEY_AGENT_CONNECT_STORIES = booleanPreferencesKey("agent_connect_stories")
+        private val KEY_AGENT_ALLOW_VIDEO = booleanPreferencesKey("agent_allow_video")
+        private val KEY_AGENT_ALLOW_SEARCH = booleanPreferencesKey("agent_allow_search")
+        private val KEY_AGENT_ALLOW_YAPPS = booleanPreferencesKey("agent_allow_yapps")
+        private val KEY_AGENT_ALLOW_YNOTES = booleanPreferencesKey("agent_allow_ynotes")
+        private val KEY_AGENT_ALLOW_CONNECTORS = booleanPreferencesKey("agent_allow_connectors")
         private val KEY_AUTO_MEMORY = booleanPreferencesKey("auto_memory_enabled")
         private val KEY_USER_DISPLAY_NAME = stringPreferencesKey("user_display_name")
         private val KEY_LANGUAGE_CODE = stringPreferencesKey("app_language_code")
@@ -398,6 +464,7 @@ class PreferencesManager(private val context: Context) {
         private val KEY_PROFILE_BIO = stringPreferencesKey("profile_bio")
         private val KEY_PROFILE_AVATAR_COLOR = stringPreferencesKey("profile_avatar_color")
         private val KEY_AUTH_MODE = stringPreferencesKey("auth_mode")
+        private val KEY_AUTH_GATE_COMPLETED = booleanPreferencesKey("auth_gate_completed")
         private val KEY_AUTH_SERVER_URL = stringPreferencesKey("auth_server_url")
         private val KEY_AGENT_ENABLED = booleanPreferencesKey("agent_ia_enabled")
         private val KEY_PROFILE_PHOTO_URL = stringPreferencesKey("profile_photo_url")

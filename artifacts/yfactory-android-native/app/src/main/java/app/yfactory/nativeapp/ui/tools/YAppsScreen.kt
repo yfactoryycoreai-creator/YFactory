@@ -410,7 +410,7 @@ private fun YAppCreatorSheet(
     onDismiss: () -> Unit,
     onCreate: (String, YAppMode, String) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     var title by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(YAppMode.APP) }
     var prompt by remember { mutableStateOf("") }
@@ -419,6 +419,7 @@ private fun YAppCreatorSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = ObsidianSurface,
+        dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier

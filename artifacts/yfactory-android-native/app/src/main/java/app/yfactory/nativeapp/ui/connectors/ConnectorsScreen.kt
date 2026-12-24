@@ -425,7 +425,7 @@ private fun McpSetupSheet(
     onDismiss: () -> Unit,
     onSaveConnected: (McpServerEntity, String) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(preset?.name.orEmpty()) }
     var url by remember { mutableStateOf(preset?.defaultUrl.orEmpty()) }
@@ -443,6 +443,7 @@ private fun McpSetupSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = ObsidianSurface,
+        dragHandle = { app.yfactory.nativeapp.ui.components.YFactoryDragHandle() },
     ) {
         Column(
             modifier = Modifier
