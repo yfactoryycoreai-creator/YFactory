@@ -34,15 +34,31 @@ android {
         }
         fun authValue(vararg keys: String): String {
             for (k in keys) {
-                val v = System.getenv(k) ?: (project.findProperty(k) as String?) ?: googleAuthProps.getProperty(k)
-                if (!v.isNullOrBlank()) return v.trim().replace("\\", "").replace("\"", "")
+                val candidates = listOf(
+                    System.getenv(k),
+                    project.findProperty(k) as? String,
+                    googleAuthProps.getProperty(k),
+                )
+                val v = candidates.firstOrNull { !it.isNullOrBlank() }
+                if (v != null) return v.trim().replace("\\", "").replace("\"", "")
             }
             return ""
         }
-        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${authValue("YFACTORY_GOOGLE_WEB_CLIENT_ID", "YF_GOOGLE_WEB_CLIENT_ID", "NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID")}\"")
-        buildConfigField("String", "FIREBASE_API_KEY", "\"${authValue("YFACTORY_FIREBASE_API_KEY", "NEXT_PUBLIC_FIREBASE_API_KEY")}\"")
-        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${authValue("YFACTORY_FIREBASE_PROJECT_ID", "NEXT_PUBLIC_FIREBASE_PROJECT_ID")}\"")
-        buildConfigField("String", "FIREBASE_AUTH_DOMAIN", "\"${authValue("YFACTORY_FIREBASE_AUTH_DOMAIN", "NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN")}\"")
+        val googleWebClientId = authValue("YFACTORY_GOOGLE_WEB_CLIENT_ID", "YF_GOOGLE_WEB_CLIENT_ID", "NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID")
+        val firebaseApiKey = authValue("YFACTORY_FIREBASE_API_KEY", "NEXT_PUBLIC_FIREBASE_API_KEY")
+        val firebaseProjectId = authValue("YFACTORY_FIREBASE_PROJECT_ID", "NEXT_PUBLIC_FIREBASE_PROJECT_ID")
+        val firebaseAuthDomain = authValue("YFACTORY_FIREBASE_AUTH_DOMAIN", "NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN")
+        logger.lifecycle(
+            "[YFactory Auth] YFACTORY_GOOGLE_WEB_CLIENT_ID configured=${googleWebClientId.isNotEmpty()} " +
+                "(length=${googleWebClientId.length}), " +
+                "FIREBASE_API_KEY configured=${firebaseApiKey.isNotEmpty()}, " +
+                "FIREBASE_PROJECT_ID configured=${firebaseProjectId.isNotEmpty()}, " +
+                "FIREBASE_AUTH_DOMAIN configured=${firebaseAuthDomain.isNotEmpty()}",
+        )
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"$firebaseApiKey\"")
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"$firebaseProjectId\"")
+        buildConfigField("String", "FIREBASE_AUTH_DOMAIN", "\"$firebaseAuthDomain\"")
     }
 
     val fixedDebugKeystore = file("yfactory-debug.keystore")
