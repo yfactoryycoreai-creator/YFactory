@@ -93,7 +93,9 @@ data class AppSettings(
         val aliasKeys = (listOf(provider.id) + provider.legacyAliases).distinct()
         val custom = aliasKeys.flatMap { customModels[it].orEmpty() }
         val fetched = aliasKeys.flatMap { fetchedModels[it].orEmpty() }
-        return (custom + provider.defaultModels + fetched)
+        // Prefer live discovered models whenever synced; keep static defaults only as offline fallback
+        val primaryPool = if (fetched.isNotEmpty()) custom + fetched else custom + provider.defaultModels
+        return primaryPool
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
@@ -265,7 +267,7 @@ class PreferencesManager(private val context: Context) {
     suspend fun setFetchedModels(providerId: String, models: List<String>) {
         context.dataStore.edit { prefs ->
             val current = decodeStringListMap(prefs[KEY_FETCHED_MODELS]).toMutableMap()
-            current[providerId] = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(120)
+            current[providerId] = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(350)
             prefs[KEY_FETCHED_MODELS] = json.encodeToString(current)
         }
     }

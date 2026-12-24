@@ -162,9 +162,12 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
 
     suspend fun fetchModels(baseUrl: String, apiKey: String): ModelListResult = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
-        val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
-        val url = "$cleanBase/models?key=$encodedKey"
-        val request = Request.Builder().url(url).get().build()
+        val url = "$cleanBase/models?pageSize=200"
+        val request = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", apiKey.trim())
+            .get()
+            .build()
 
         runCatching {
             httpClient.newCall(request).execute().use { response ->
@@ -186,8 +189,8 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
                         ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                         .orEmpty()
                     if (methods.isNotEmpty() && "generateContent" !in methods) return@mapNotNull null
-                    obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")
-                }.distinct().sorted()
+                    obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")?.trim()?.ifEmpty { null }
+                }.distinct().sortedDescending()
                 ModelListResult(success = true, models = ids)
             }
         }.getOrElse {
@@ -199,17 +202,21 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
     }
 
     suspend fun testConnection(baseUrl: String, apiKey: String): ConnectionTestResult {
+        val started = System.currentTimeMillis()
         val result = fetchModels(baseUrl, apiKey)
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         return if (result.success) {
             ConnectionTestResult(
                 success = true,
-                message = "Connexion réussie (${result.models.size} modèles disponibles)",
+                message = "Connecté · ${result.models.size} modèle(s) découvert(s)",
                 discoveredModels = result.models,
+                latencyMs = elapsed,
             )
         } else {
             ConnectionTestResult(
                 success = false,
                 message = result.error ?: "Échec de connexion Gemini.",
+                latencyMs = elapsed,
             )
         }
     }

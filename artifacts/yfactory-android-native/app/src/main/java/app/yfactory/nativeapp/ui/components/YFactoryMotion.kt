@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -164,13 +165,122 @@ fun PredictiveBackContainer(
 
 /**
  * Native Material 3 Drag Handle (`Poignée de déplacement`) used on EVERY ModalBottomSheet.
- * Preserves Material3's built-in interactive drag handle semantics and long-press system tooltip.
+ * Wrapped in Material 3 TooltipBox so long-pressing visibly displays "Poignée de déplacement".
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YFactoryDragHandle() {
-    BottomSheetDefaults.DragHandle(
-        color = TextTertiary.copy(alpha = 0.52f),
+    val tooltipState = androidx.compose.material3.rememberTooltipState()
+    androidx.compose.material3.TooltipBox(
+        positionProvider = androidx.compose.material3.TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = {
+            PlainTooltip(
+                containerColor = app.yfactory.nativeapp.theme.ObsidianRaised,
+                contentColor = TextPrimary,
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                androidx.compose.material3.Text(
+                    text = "Poignée de déplacement",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                )
+            }
+        },
+        state = tooltipState,
+    ) {
+        BottomSheetDefaults.DragHandle(
+            color = TextTertiary.copy(alpha = 0.52f),
+        )
+    }
+}
+
+/**
+ * Concise Material 3 PlainTooltip wrapper for key icon buttons across the app.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun YFactoryTooltipBox(
+    label: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val tooltipState = androidx.compose.material3.rememberTooltipState()
+    androidx.compose.material3.TooltipBox(
+        positionProvider = androidx.compose.material3.TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = {
+            PlainTooltip(
+                containerColor = app.yfactory.nativeapp.theme.ObsidianRaised,
+                contentColor = TextPrimary,
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                androidx.compose.material3.Text(
+                    text = label,
+                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                )
+            }
+        },
+        state = tooltipState,
+        modifier = modifier,
+        content = content,
+    )
+}
+
+/**
+ * Curved dark confirmation dialog required on EVERY delete action across YFactory.
+ */
+@Composable
+fun YFactoryConfirmDeleteDialog(
+    title: String,
+    message: String,
+    confirmLabel: String = "Supprimer",
+    cancelLabel: String = "Annuler",
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = app.yfactory.nativeapp.theme.YFShapes.Dialog,
+        containerColor = ObsidianCard,
+        titleContentColor = TextPrimary,
+        textContentColor = app.yfactory.nativeapp.theme.TextSecondary,
+        title = {
+            androidx.compose.material3.Text(
+                text = title,
+                style = androidx.compose.material3.MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                ),
+                color = TextPrimary,
+            )
+        },
+        text = {
+            androidx.compose.material3.Text(
+                text = message,
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                color = app.yfactory.nativeapp.theme.TextSecondary,
+            )
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                androidx.compose.material3.Text(
+                    text = cancelLabel,
+                    color = app.yfactory.nativeapp.theme.TextSecondary,
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.Button(
+                onClick = onConfirm,
+                shape = RoundedCornerShape(12.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = app.yfactory.nativeapp.theme.StatusRed,
+                    contentColor = Color.White,
+                ),
+            ) {
+                androidx.compose.material3.Text(
+                    text = confirmLabel,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                )
+            }
+        },
     )
 }
 

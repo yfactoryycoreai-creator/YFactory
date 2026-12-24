@@ -272,11 +272,23 @@ fun LocalMemoryScreen(
                         }
                         Text(mem.content, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            var confirmDeleteMem by remember(mem.id) { mutableStateOf(false) }
                             IconButton(onClick = { editingMemory = mem }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Rounded.Edit, "Modifier", tint = GoldPrimary, modifier = Modifier.size(16.dp))
                             }
-                            IconButton(onClick = { scope.launch { batch4Repository.deleteMemory(mem.id) } }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { confirmDeleteMem = true }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(16.dp))
+                            }
+                            if (confirmDeleteMem) {
+                                app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                    title = "Supprimer cette mémoire ?",
+                                    message = "L'entrée « ${mem.title} » sera définitivement supprimée de votre mémoire locale.",
+                                    onDismiss = { confirmDeleteMem = false },
+                                    onConfirm = {
+                                        confirmDeleteMem = false
+                                        scope.launch { batch4Repository.deleteMemory(mem.id) }
+                                    },
+                                )
                             }
                         }
                     }
@@ -302,6 +314,7 @@ fun LocalMemoryScreen(
                     val dateStr = remember(cp.createdAt) {
                         SimpleDateFormat("dd MMM yyyy · HH:mm", Locale.getDefault()).format(Date(cp.createdAt))
                     }
+                    var confirmDeleteCp by remember(cp.id) { mutableStateOf(false) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -334,9 +347,20 @@ fun LocalMemoryScreen(
                             Icon(Icons.Rounded.Restore, null, tint = GoldPrimary, modifier = Modifier.size(14.dp))
                             Text("Restaurer", style = MaterialTheme.typography.labelSmall, color = GoldPrimary)
                         }
-                        IconButton(onClick = { scope.launch { batch4Repository.deleteCheckpoint(cp.id) } }, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = { confirmDeleteCp = true }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = StatusRed, modifier = Modifier.size(16.dp))
                         }
+                    }
+                    if (confirmDeleteCp) {
+                        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                            title = "Supprimer le checkpoint « ${cp.name} » ?",
+                            message = "Ce point de restauration sera définitivement supprimé.",
+                            onDismiss = { confirmDeleteCp = false },
+                            onConfirm = {
+                                confirmDeleteCp = false
+                                scope.launch { batch4Repository.deleteCheckpoint(cp.id) }
+                            },
+                        )
                     }
                 }
             }

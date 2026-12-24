@@ -12,6 +12,8 @@ data class ChatAttachment(
     val textContent: String? = null,
     val localPath: String? = null,
     val sizeBytes: Long = 0L,
+    val thumbnailBase64: String? = null,
+    val durationMs: Long = 0L,
 )
 
 data class ChatTurn(

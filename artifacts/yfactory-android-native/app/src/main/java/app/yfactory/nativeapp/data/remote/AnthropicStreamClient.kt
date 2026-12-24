@@ -154,8 +154,60 @@ class AnthropicStreamClient(private val httpClient: OkHttpClient) {
         }
     }.flowOn(Dispatchers.IO)
 
+    suspend fun fetchModels(baseUrl: String, apiKey: String): ModelListResult = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
+        val root = if (cleanBase.endsWith("/v1", ignoreCase = true)) cleanBase else "$cleanBase/v1"
+        val request = Request.Builder()
+            .url("$root/models?limit=100")
+            .get()
+            .header("x-api-key", apiKey.trim())
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext ModelListResult(
+                        success = false,
+                        error = HttpErrorFormatter.formatHttpError("Anthropic Claude", response.code, body),
+                    )
+                }
+                val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+                val rootObj = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                val dataArr = rootObj?.get("data") as? kotlinx.serialization.json.JsonArray
+                    ?: return@withContext ModelListResult(success = true, models = emptyList())
+                val ids = dataArr.mapNotNull { el ->
+                    ((el as? kotlinx.serialization.json.JsonObject)?.get("id") as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.content
+                        ?.trim()
+                        ?.ifEmpty { null }
+                }.distinct()
+                ModelListResult(success = true, models = ids)
+            }
+        }.getOrElse {
+            ModelListResult(
+                success = false,
+                error = HttpErrorFormatter.formatThrowable("Anthropic Claude", it),
+            )
+        }
+    }
+
     suspend fun testConnection(baseUrl: String, apiKey: String, modelId: String): ConnectionTestResult =
         withContext(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
+            val live = fetchModels(baseUrl, apiKey)
+            val elapsedModels = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            if (live.success) {
+                return@withContext ConnectionTestResult(
+                    success = true,
+                    message = "Connecté · ${live.models.size} modèle(s) découvert(s)",
+                    discoveredModels = live.models,
+                    latencyMs = elapsedModels,
+                )
+            }
+
+            // Fallback probe for custom Anthropic-compatible proxies without /models
             val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
             val probeModel = modelId.trim().ifEmpty { "claude-3-5-haiku-latest" }
             val bodyJson = buildJsonObject {
@@ -181,16 +233,19 @@ class AnthropicStreamClient(private val httpClient: OkHttpClient) {
 
             runCatching {
                 httpClient.newCall(request).execute().use { response ->
+                    val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                     if (response.isSuccessful) {
                         ConnectionTestResult(
                             success = true,
-                            message = "Connexion Anthropic réussie ($probeModel)",
+                            message = "Connecté ($probeModel)",
+                            latencyMs = elapsed,
                         )
                     } else {
                         val errBody = response.body?.string()
                         ConnectionTestResult(
                             success = false,
                             message = HttpErrorFormatter.formatHttpError("Anthropic Claude", response.code, errBody),
+                            latencyMs = elapsed,
                         )
                     }
                 }

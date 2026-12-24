@@ -1482,6 +1482,7 @@ private fun ProSearchKeyRow(
 ) {
     var draft by remember { mutableStateOf("") }
     var configured by remember { mutableStateOf(vaultManager.hasSecretAlias("ysearch-$sourceId")) }
+    var confirmClearKey by remember(sourceId) { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
             value = draft,
@@ -1499,11 +1500,22 @@ private fun ProSearchKeyRow(
                 configured = true
                 onSaved()
             } else if (configured) {
+                confirmClearKey = true
+            }
+        }) { Text(if (draft.isNotBlank()) "OK" else if (configured) "Effacer" else "OK", color = GoldPrimary) }
+    }
+    if (confirmClearKey) {
+        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+            title = "Supprimer la clé $label ?",
+            message = "Cette clé API YSearch sera supprimée du coffre chiffré local.",
+            onDismiss = { confirmClearKey = false },
+            onConfirm = {
+                confirmClearKey = false
                 vaultManager.deleteYSearchByokKey(sourceId)
                 configured = false
                 onSaved()
-            }
-        }) { Text(if (draft.isNotBlank()) "OK" else if (configured) "Effacer" else "OK", color = GoldPrimary) }
+            },
+        )
     }
 }
 

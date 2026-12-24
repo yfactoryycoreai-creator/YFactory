@@ -167,7 +167,12 @@ class ChatViewModel(
     }
 
     fun addAttachment(attachment: ChatAttachment) {
-        _pendingAttachments.value = (_pendingAttachments.value + attachment).take(6)
+        _pendingAttachments.value = _pendingAttachments.value + attachment
+    }
+
+    fun addAttachments(attachments: List<ChatAttachment>) {
+        if (attachments.isEmpty()) return
+        _pendingAttachments.value = _pendingAttachments.value + attachments
     }
 
     fun removeAttachment(id: String) {
@@ -491,6 +496,58 @@ class ChatViewModel(
             runStreamingAssistantTurn(
                 conversationId = convId,
                 userPrompt = lastUserPrompt,
+                history = history,
+                provider = provider,
+                modelId = modelId,
+                currentSettings = currentSettings,
+                searchMode = if (effectiveMode == SearchMode.AGENT) SearchMode.OFF else effectiveMode,
+                agentEnabled = effectiveAgent,
+                timestamp = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun deleteMessage(messageId: String) {
+        viewModelScope.launch {
+            if (_streamingState.value?.messageId == messageId) {
+                stopGeneration()
+                _streamingState.value = null
+            }
+            repository.deleteMessage(messageId)
+        }
+    }
+
+    fun editUserMessageAndRegenerate(userMessage: MessageEntity, newContent: String) {
+        val cleaned = newContent.trim()
+        if (cleaned.isEmpty()) return
+        stopGeneration()
+        val convId = userMessage.conversationId
+        val currentSettings = settings.value
+        val provider = currentSettings.activeProvider
+        val modelId = currentSettings.activeModelId.ifBlank {
+            currentSettings.modelsFor(provider).firstOrNull().orEmpty()
+        }
+        val effectiveMode = SearchMode.fromId(userMessage.searchMode ?: currentSettings.searchMode.id)
+        val effectiveAgent = currentSettings.agentEnabled || effectiveMode == SearchMode.AGENT
+
+        streamJob = viewModelScope.launch {
+            // Update the edited user message, remove all subsequent messages after this turn, and regenerate cleanly
+            repository.updateMessageContent(userMessage.id, cleaned, isError = false)
+            repository.deleteMessagesFrom(convId, userMessage.createdAt + 1L)
+            val history = repository.getMessagesOnce(convId)
+                .filter { !it.isError }
+                .map { msg ->
+                    val atts = if (!msg.attachmentsJson.isNullOrBlank()) {
+                        runCatching { json.decodeFromString<List<ChatAttachment>>(msg.attachmentsJson) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    ChatTurn(role = msg.role, content = msg.content, attachments = atts)
+                }
+            if (history.isEmpty()) return@launch
+            repository.touchConversation(convId, provider.id, modelId)
+
+            runStreamingAssistantTurn(
+                conversationId = convId,
+                userPrompt = cleaned,
                 history = history,
                 provider = provider,
                 modelId = modelId,

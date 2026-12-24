@@ -214,14 +214,38 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                         error = HttpErrorFormatter.formatHttpError(providerName, response.code, body),
                     )
                 }
-                val root = json.parseToJsonElement(body).jsonObject
-                val data = root["data"]?.jsonArray ?: return@withContext ModelListResult(
+                val parsedEl = json.parseToJsonElement(body)
+                val data = when (parsedEl) {
+                    is kotlinx.serialization.json.JsonArray -> parsedEl
+                    is kotlinx.serialization.json.JsonObject -> parsedEl["data"]?.jsonArray
+                        ?: parsedEl["models"]?.jsonArray
+                    else -> null
+                } ?: return@withContext ModelListResult(
                     success = true,
                     models = emptyList(),
                 )
-                val ids = data.mapNotNull { el ->
-                    el.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
+                val lowerProvider = providerName.lowercase()
+                val rawIds = data.mapNotNull { el ->
+                    when (el) {
+                        is kotlinx.serialization.json.JsonPrimitive -> el.contentOrNull?.trim()?.ifEmpty { null }
+                        is kotlinx.serialization.json.JsonObject ->
+                            el["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
+                                ?: el["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
+                        else -> null
+                    }
+                }.filter { id ->
+                    when {
+                        "openai" in lowerProvider ->
+                            !Regex("^(text-embedding|tts-|whisper-|dall-e|babbage|davinci|omni-moderation)", RegexOption.IGNORE_CASE).containsMatchIn(id)
+                        "groq" in lowerProvider -> !id.startsWith("whisper", ignoreCase = true)
+                        else -> true
+                    }
                 }.distinct().sorted()
+                val ids = if (includeOpenRouterHeaders) {
+                    (listOf("openrouter/free", "openrouter/auto") + rawIds).distinct()
+                } else {
+                    rawIds
+                }
                 ModelListResult(success = true, models = ids)
             }
         }.getOrElse {
@@ -239,17 +263,21 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
         includeOpenRouterHeaders: Boolean = false,
         modelsPath: String = "/models",
     ): ConnectionTestResult {
+        val started = System.currentTimeMillis()
         val result = fetchModels(providerName, baseUrl, apiKey, includeOpenRouterHeaders, modelsPath)
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         return if (result.success) {
             ConnectionTestResult(
                 success = true,
-                message = "Connexion réussie (${result.models.size} modèles détectés)",
+                message = "Connecté · ${result.models.size} modèle(s) découvert(s)",
                 discoveredModels = result.models,
+                latencyMs = elapsed,
             )
         } else {
             ConnectionTestResult(
                 success = false,
                 message = result.error ?: "Échec de connexion $providerName.",
+                latencyMs = elapsed,
             )
         }
     }

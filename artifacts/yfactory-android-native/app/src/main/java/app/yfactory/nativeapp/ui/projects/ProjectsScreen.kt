@@ -82,6 +82,7 @@ fun ProjectsScreen(
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
     var editorTarget by remember { mutableStateOf<ProjectEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var pendingDeleteProject by remember { mutableStateOf<ProjectEntity?>(null) }
 
     val selectedProject = remember(projects, selectedProjectId) {
         projects.firstOrNull { it.id == selectedProjectId }
@@ -96,17 +97,27 @@ fun ProjectsScreen(
             conversations = projConvs,
             onBack = { selectedProjectId = null },
             onEdit = { editorTarget = selectedProject },
-            onDelete = {
-                scope.launch {
-                    chatRepository.clearProjectFromConversations(selectedProject.id)
-                    batch4Repository.deleteProject(selectedProject.id)
-                    selectedProjectId = null
-                }
-            },
+            onDelete = { pendingDeleteProject = selectedProject },
             onNewChat = { onStartChatInProject(selectedProject.id) },
             onOpenConversation = onOpenConversation,
         )
-    } else {
+    }
+    pendingDeleteProject?.let { target ->
+        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+            title = "Supprimer le projet « ${target.name} » ?",
+            message = "Le projet sera supprimé. Les conversations associées seront conservées hors projet.",
+            onDismiss = { pendingDeleteProject = null },
+            onConfirm = {
+                pendingDeleteProject = null
+                scope.launch {
+                    chatRepository.clearProjectFromConversations(target.id)
+                    batch4Repository.deleteProject(target.id)
+                    selectedProjectId = null
+                }
+            },
+        )
+    }
+    if (selectedProject == null) {
         Column(
             modifier = Modifier
                 .fillMaxSize()

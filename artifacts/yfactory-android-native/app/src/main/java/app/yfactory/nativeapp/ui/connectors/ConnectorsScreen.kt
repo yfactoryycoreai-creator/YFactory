@@ -104,6 +104,19 @@ fun ConnectorsScreen(
     var editingPreset by remember { mutableStateOf<McpConnectorPreset?>(null) }
     var showCustomSheet by remember { mutableStateOf(false) }
     var expandedServerId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteServer by remember { mutableStateOf<McpServerEntity?>(null) }
+
+    pendingDeleteServer?.let { target ->
+        app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+            title = "Supprimer le connecteur « ${target.name} » ?",
+            message = "Ce serveur MCP et sa configuration locale seront supprimés.",
+            onDismiss = { pendingDeleteServer = null },
+            onConfirm = {
+                pendingDeleteServer = null
+                scope.launch { batch4Repository.deleteMcpServer(target.id) }
+            },
+        )
+    }
 
     val filteredPresets = remember(selectedCategory) {
         if (selectedCategory == McpCategory.ALL) McpPresetsCatalog.ALL
@@ -249,7 +262,7 @@ fun ConnectorsScreen(
                                 )
                             }
                         },
-                        onDelete = { scope.launch { batch4Repository.deleteMcpServer(srv.id) } },
+                        onDelete = { pendingDeleteServer = srv },
                     )
                 }
             }

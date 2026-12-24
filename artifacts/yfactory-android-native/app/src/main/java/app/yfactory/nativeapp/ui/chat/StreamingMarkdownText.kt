@@ -26,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
@@ -56,7 +58,6 @@ import app.yfactory.nativeapp.data.ysearch.CitationUtils
 import app.yfactory.nativeapp.data.ysearch.TurnSource
 import app.yfactory.nativeapp.theme.CodeBlockBg
 import app.yfactory.nativeapp.theme.CodeHeaderBg
-import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
 import app.yfactory.nativeapp.theme.MonospaceStyle
 import app.yfactory.nativeapp.theme.ObsidianBorder
@@ -80,7 +81,7 @@ fun StreamingMarkdownText(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         blocks.forEach { block ->
             when (block) {
@@ -92,8 +93,8 @@ fun StreamingMarkdownText(
                 is MarkdownBlock.BlockQuote -> BlockQuoteCard(block, sourceByIndex, onCitationClick)
                 is MarkdownBlock.Table -> MarkdownTableBlock(block, sourceByIndex, onCitationClick)
                 MarkdownBlock.HorizontalRule -> HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    thickness = 1.dp,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    thickness = 0.8.dp,
                     color = ObsidianBorder,
                 )
             }
@@ -120,9 +121,24 @@ private fun HeadingBlock(
     onCitationClick: ((Int) -> Unit)?,
 ) {
     val style = when (block.level) {
-        1 -> MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp)
-        2 -> MaterialTheme.typography.titleMedium.copy(fontSize = 17.5.sp, lineHeight = 23.sp)
-        else -> MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+        1 -> MaterialTheme.typography.titleLarge.copy(
+            fontSize = 20.sp,
+            lineHeight = 27.sp,
+            fontWeight = FontWeight.Bold,
+            textDirection = TextDirection.Content,
+        )
+        2 -> MaterialTheme.typography.titleMedium.copy(
+            fontSize = 17.5.sp,
+            lineHeight = 24.sp,
+            fontWeight = FontWeight.SemiBold,
+            textDirection = TextDirection.Content,
+        )
+        else -> MaterialTheme.typography.titleSmall.copy(
+            fontSize = 15.5.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            textDirection = TextDirection.Content,
+        )
     }
     RtlAwareBlock(block.text) {
         Text(
@@ -131,7 +147,7 @@ private fun HeadingBlock(
             color = TextPrimary,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp),
+                .padding(top = if (block.level <= 2) 8.dp else 4.dp, bottom = 1.dp),
         )
     }
 }
@@ -142,13 +158,41 @@ private fun ParagraphBlock(
     sourceByIndex: Map<Int, TurnSource>,
     onCitationClick: ((Int) -> Unit)?,
 ) {
-    RtlAwareBlock(text) {
-        Text(
-            text = buildInlineAnnotatedString(text, sourceByIndex, onCitationClick),
-            style = MaterialTheme.typography.bodyLarge,
-            color = TextPrimary,
+    val lines = remember(text) { text.split('\n') }
+    if (lines.size > 1 && lines.any { MarkdownParser.isRtlText(it) } != lines.all { MarkdownParser.isRtlText(it) }) {
+        // Mixed RTL + LTR lines inside one paragraph: render each directional line cleanly with TextDirection.Content
+        Column(
             modifier = Modifier.fillMaxWidth(),
-        )
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            lines.forEach { line ->
+                if (line.isNotBlank()) {
+                    RtlAwareBlock(line) {
+                        Text(
+                            text = buildInlineAnnotatedString(line, sourceByIndex, onCitationClick),
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                lineHeight = 23.sp,
+                                textDirection = TextDirection.Content,
+                            ),
+                            color = TextPrimary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        RtlAwareBlock(text) {
+            Text(
+                text = buildInlineAnnotatedString(text, sourceByIndex, onCitationClick),
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    lineHeight = 23.sp,
+                    textDirection = TextDirection.Content,
+                ),
+                color = TextPrimary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -162,18 +206,21 @@ private fun BulletItemBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = (block.indent * 14).dp),
+                .padding(start = (block.indent * 16 + 2).dp, top = 1.dp, bottom = 1.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Text(
                 text = "•",
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold, lineHeight = 23.sp),
                 color = GoldPrimary,
-                modifier = Modifier.padding(end = 8.dp),
+                modifier = Modifier.padding(end = 9.dp),
             )
             Text(
                 text = buildInlineAnnotatedString(block.text, sourceByIndex, onCitationClick),
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    lineHeight = 23.sp,
+                    textDirection = TextDirection.Content,
+                ),
                 color = TextPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -189,18 +236,26 @@ private fun NumberedItemBlock(
 ) {
     RtlAwareBlock(block.text) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 2.dp, top = 1.dp, bottom = 1.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Text(
                 text = "${block.number}.",
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 23.sp,
+                ),
                 color = GoldPrimary,
                 modifier = Modifier.padding(end = 8.dp),
             )
             Text(
                 text = buildInlineAnnotatedString(block.text, sourceByIndex, onCitationClick),
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    lineHeight = 23.sp,
+                    textDirection = TextDirection.Content,
+                ),
                 color = TextPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -221,7 +276,8 @@ private fun BlockQuoteCard(
                 .height(IntrinsicSize.Min)
                 .clip(RoundedCornerShape(10.dp))
                 .background(ObsidianCard)
-                .padding(end = 12.dp, top = 8.dp, bottom = 8.dp),
+                .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                .padding(end = 12.dp, top = 9.dp, bottom = 9.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -232,7 +288,11 @@ private fun BlockQuoteCard(
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = buildInlineAnnotatedString(block.text, sourceByIndex, onCitationClick),
-                style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontStyle = FontStyle.Italic,
+                    lineHeight = 21.sp,
+                    textDirection = TextDirection.Content,
+                ),
                 color = TextSecondary,
                 modifier = Modifier.weight(1f),
             )
@@ -306,7 +366,7 @@ private fun CodeBlockCard(block: MarkdownBlock.CodeBlock) {
             ) {
                 Text(
                     text = block.code,
-                    style = MonospaceStyle,
+                    style = MonospaceStyle.copy(textDirection = TextDirection.Ltr),
                     color = TextPrimary,
                 )
             }
@@ -320,48 +380,95 @@ private fun MarkdownTableBlock(
     sourceByIndex: Map<Int, TurnSource>,
     onCitationClick: ((Int) -> Unit)?,
 ) {
-    val sample = block.headers.joinToString(" ")
+    val sample = (block.headers + block.rows.flatten()).joinToString(" ")
+    val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount == 0) return
+
+    // Compute balanced fixed column widths per column so cells never overlap across rows
+    val colWidths = remember(block) {
+        List(colCount) { colIdx ->
+            val headerLen = block.headers.getOrNull(colIdx)?.length ?: 0
+            val maxCellLen = block.rows.maxOfOrNull { it.getOrNull(colIdx)?.length ?: 0 } ?: 0
+            val maxChars = maxOf(headerLen, maxCellLen)
+            when {
+                maxChars <= 8 -> 92.dp
+                maxChars <= 18 -> 136.dp
+                maxChars <= 34 -> 182.dp
+                else -> 228.dp
+            }
+        }
+    }
+
     RtlAwareBlock(sample) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                .background(CodeBlockBg)
+                .border(0.8.dp, ObsidianBorder, RoundedCornerShape(12.dp))
                 .horizontalScroll(rememberScrollState()),
         ) {
-            Column {
+            Column(modifier = Modifier.width(IntrinsicSize.Max)) {
                 Row(
                     modifier = Modifier
-                        .background(ObsidianRaised)
-                        .padding(vertical = 8.dp),
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
+                        .background(ObsidianRaised),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    block.headers.forEach { header ->
-                        Text(
-                            text = buildInlineAnnotatedString(header, sourceByIndex, onCitationClick),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = GoldPrimary,
+                    for (c in 0 until colCount) {
+                        val header = block.headers.getOrNull(c).orEmpty()
+                        Box(
                             modifier = Modifier
-                                .widthIn(min = 96.dp, max = 220.dp)
-                                .padding(horizontal = 12.dp),
-                        )
+                                .width(colWidths[c])
+                                .fillMaxHeight()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = buildInlineAnnotatedString(header, sourceByIndex, onCitationClick),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    textDirection = TextDirection.Content,
+                                ),
+                                color = GoldPrimary,
+                            )
+                        }
+                        if (c < colCount - 1) {
+                            VerticalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                        }
                     }
                 }
-                HorizontalDivider(thickness = 1.dp, color = ObsidianBorder)
+                HorizontalDivider(thickness = 0.8.dp, color = ObsidianBorder)
                 block.rows.forEachIndexed { idx, row ->
                     Row(
                         modifier = Modifier
-                            .background(if (idx % 2 == 0) CodeBlockBg else ObsidianCard)
-                            .padding(vertical = 7.dp),
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max)
+                            .background(if (idx % 2 == 0) CodeBlockBg else ObsidianCard),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        row.forEach { cell ->
-                            Text(
-                                text = buildInlineAnnotatedString(cell, sourceByIndex, onCitationClick),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextPrimary,
+                        for (c in 0 until colCount) {
+                            val cell = row.getOrNull(c).orEmpty()
+                            Box(
                                 modifier = Modifier
-                                    .widthIn(min = 96.dp, max = 220.dp)
-                                    .padding(horizontal = 12.dp),
-                            )
+                                    .width(colWidths[c])
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = buildInlineAnnotatedString(cell, sourceByIndex, onCitationClick),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        lineHeight = 20.sp,
+                                        textDirection = TextDirection.Content,
+                                    ),
+                                    color = TextPrimary,
+                                )
+                            }
+                            if (c < colCount - 1) {
+                                VerticalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                            }
                         }
                     }
                     if (idx < block.rows.lastIndex) {
@@ -394,13 +501,15 @@ private fun AnnotatedString.Builder.appendPlainWithCitations(
             append(match.value)
         } else {
             val extraCount = indices.count { it in sourceByIndex } - 1
-            val badgeLabel = if (extraCount > 0) " ${firstSource.publisherLabel} +$extraCount " else " ${firstSource.publisherLabel} "
+            val domainLabel = firstSource.publisherLabel.ifBlank { firstSource.domain }.take(22)
+            val badgeLabel = if (extraCount > 0) "\u00A0$domainLabel +$extraCount\u00A0" else "\u00A0$domainLabel\u00A0"
             val pillStyle = SpanStyle(
                 color = palette.goldPrimary,
                 background = palette.goldContainer,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
             )
+            append(" ")
             if (onCitationClick != null) {
                 val clickIndex = firstSource.index
                 withLink(
@@ -417,6 +526,7 @@ private fun AnnotatedString.Builder.appendPlainWithCitations(
                     append(badgeLabel)
                 }
             }
+            append(" ")
         }
         lastEnd = match.range.last + 1
     }
@@ -457,7 +567,7 @@ private fun buildInlineAnnotatedString(
                             color = palette.goldPrimary,
                         ),
                     ) {
-                        append(" ${span.text} ")
+                        append("\u00A0${span.text}\u00A0")
                     }
                     is InlineSpan.Strike -> withStyle(
                         SpanStyle(textDecoration = TextDecoration.LineThrough, color = palette.textTertiary),

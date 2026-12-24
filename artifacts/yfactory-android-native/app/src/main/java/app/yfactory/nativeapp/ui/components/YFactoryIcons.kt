@@ -662,16 +662,58 @@ object YFIcons {
     val Settings: ImageVector by lazy {
         lucide("Settings") {
             strokePath {
-                moveTo(12f, 9f)
-                arcTo(3f, 3f, 0f, true, true, 11.99f, 9f)
-                moveTo(12f, 3f); verticalLineTo(5.2f)
-                moveTo(12f, 18.8f); verticalLineTo(21f)
-                moveTo(3f, 12f); horizontalLineTo(5.2f)
-                moveTo(18.8f, 12f); horizontalLineTo(21f)
-                moveTo(5.6f, 5.6f); lineTo(7.2f, 7.2f)
-                moveTo(16.8f, 16.8f); lineTo(18.4f, 18.4f)
-                moveTo(18.4f, 5.6f); lineTo(16.8f, 7.2f)
-                moveTo(7.2f, 16.8f); lineTo(5.6f, 18.4f)
+                moveTo(12.22f, 2f)
+                horizontalLineTo(11.78f)
+                arcTo(2f, 2f, 0f, false, false, 9.78f, 3.82f)
+                lineTo(9.63f, 4.91f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 7.93f, 5.62f)
+                lineTo(7.05f, 4.96f)
+                arcTo(2f, 2f, 0f, false, false, 4.44f, 5.15f)
+                lineTo(4.13f, 5.46f)
+                arcTo(2f, 2f, 0f, false, false, 3.94f, 8.07f)
+                lineTo(4.6f, 8.95f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 3.89f, 10.65f)
+                lineTo(2.8f, 10.8f)
+                arcTo(2f, 2f, 0f, false, false, 1f, 12.78f)
+                verticalLineTo(13.22f)
+                arcTo(2f, 2f, 0f, false, false, 2.82f, 15.22f)
+                lineTo(3.91f, 15.37f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 4.62f, 17.07f)
+                lineTo(3.96f, 17.95f)
+                arcTo(2f, 2f, 0f, false, false, 4.15f, 20.56f)
+                lineTo(4.46f, 20.87f)
+                arcTo(2f, 2f, 0f, false, false, 7.07f, 21.06f)
+                lineTo(7.95f, 20.4f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 9.65f, 21.11f)
+                lineTo(9.8f, 22.2f)
+                arcTo(2f, 2f, 0f, false, false, 11.78f, 24f)
+                horizontalLineTo(12.22f)
+                arcTo(2f, 2f, 0f, false, false, 14.22f, 22.18f)
+                lineTo(14.37f, 21.09f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 16.07f, 20.38f)
+                lineTo(16.95f, 21.04f)
+                arcTo(2f, 2f, 0f, false, false, 19.56f, 20.85f)
+                lineTo(19.87f, 20.54f)
+                arcTo(2f, 2f, 0f, false, false, 20.06f, 17.93f)
+                lineTo(19.4f, 17.05f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 20.11f, 15.35f)
+                lineTo(21.2f, 15.2f)
+                arcTo(2f, 2f, 0f, false, false, 23f, 13.22f)
+                verticalLineTo(12.78f)
+                arcTo(2f, 2f, 0f, false, false, 21.18f, 10.78f)
+                lineTo(20.09f, 10.63f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 19.38f, 8.93f)
+                lineTo(20.04f, 8.05f)
+                arcTo(2f, 2f, 0f, false, false, 19.85f, 5.44f)
+                lineTo(19.54f, 5.13f)
+                arcTo(2f, 2f, 0f, false, false, 16.93f, 4.94f)
+                lineTo(16.05f, 5.6f)
+                arcTo(7.4f, 7.4f, 0f, false, false, 14.35f, 4.89f)
+                lineTo(14.2f, 3.8f)
+                arcTo(2f, 2f, 0f, false, false, 12.22f, 2f)
+                close()
+                moveTo(12f, 10f)
+                arcTo(3f, 3f, 0f, true, true, 11.99f, 10f)
             }
         }
     }
@@ -998,6 +1040,183 @@ object YFIcons {
                 close()
                 moveTo(12f, 18f)
                 horizontalLineTo(12.01f)
+            }
+        }
+    }
+
+    val Bookmark: ImageVector by lazy {
+        lucide("Bookmark") {
+            strokePath {
+                moveTo(19f, 21f)
+                lineTo(12f, 16f)
+                lineTo(5f, 21f)
+                verticalLineTo(5f)
+                arcTo(2f, 2f, 0f, false, true, 7f, 3f)
+                horizontalLineTo(17f)
+                arcTo(2f, 2f, 0f, false, true, 19f, 5f)
+                close()
+            }
+        }
+    }
+
+    val BookmarkCheck: ImageVector by lazy {
+        lucide("BookmarkCheck") {
+            strokePath {
+                moveTo(19f, 21f)
+                lineTo(12f, 16f)
+                lineTo(5f, 21f)
+                verticalLineTo(5f)
+                arcTo(2f, 2f, 0f, false, true, 7f, 3f)
+                horizontalLineTo(17f)
+                arcTo(2f, 2f, 0f, false, true, 19f, 5f)
+                close()
+                moveTo(9f, 10f)
+                lineTo(11f, 12f)
+                lineTo(15f, 8f)
+            }
+        }
+    }
+
+    val ThumbsUp: ImageVector by lazy {
+        lucide("ThumbsUp") {
+            strokePath {
+                moveTo(7f, 10f)
+                verticalLineTo(22f)
+                moveTo(15f, 5.88f)
+                lineTo(14f, 10f)
+                horizontalLineTo(19.83f)
+                arcTo(2f, 2f, 0f, false, true, 21.75f, 12.56f)
+                lineTo(19.42f, 20.56f)
+                arcTo(2f, 2f, 0f, false, true, 17.5f, 22f)
+                horizontalLineTo(4f)
+                arcTo(2f, 2f, 0f, false, true, 2f, 20f)
+                verticalLineTo(12f)
+                arcTo(2f, 2f, 0f, false, true, 4f, 10f)
+                horizontalLineTo(6.76f)
+                arcTo(2f, 2f, 0f, false, false, 8.55f, 8.89f)
+                lineTo(11.17f, 3.66f)
+                arcTo(2f, 2f, 0f, false, true, 15f, 4.55f)
+                close()
+            }
+        }
+    }
+
+    val ThumbsDown: ImageVector by lazy {
+        lucide("ThumbsDown") {
+            strokePath {
+                moveTo(17f, 14f)
+                verticalLineTo(2f)
+                moveTo(9f, 18.12f)
+                lineTo(10f, 14f)
+                horizontalLineTo(4.17f)
+                arcTo(2f, 2f, 0f, false, true, 2.25f, 11.44f)
+                lineTo(4.58f, 3.44f)
+                arcTo(2f, 2f, 0f, false, true, 6.5f, 2f)
+                horizontalLineTo(20f)
+                arcTo(2f, 2f, 0f, false, true, 22f, 4f)
+                verticalLineTo(12f)
+                arcTo(2f, 2f, 0f, false, true, 20f, 14f)
+                horizontalLineTo(17.24f)
+                arcTo(2f, 2f, 0f, false, false, 15.45f, 15.11f)
+                lineTo(12.83f, 20.34f)
+                arcTo(2f, 2f, 0f, false, true, 9f, 19.45f)
+                close()
+            }
+        }
+    }
+
+    val Download: ImageVector by lazy {
+        lucide("Download") {
+            strokePath {
+                moveTo(21f, 15f)
+                verticalLineTo(19f)
+                arcTo(2f, 2f, 0f, false, true, 19f, 21f)
+                horizontalLineTo(5f)
+                arcTo(2f, 2f, 0f, false, true, 3f, 19f)
+                verticalLineTo(15f)
+                moveTo(7f, 10f)
+                lineTo(12f, 15f)
+                lineTo(17f, 10f)
+                moveTo(12f, 15f)
+                verticalLineTo(3f)
+            }
+        }
+    }
+
+    val Printer: ImageVector by lazy {
+        lucide("Printer") {
+            strokePath {
+                moveTo(6f, 9f)
+                verticalLineTo(2f)
+                horizontalLineTo(18f)
+                verticalLineTo(9f)
+                moveTo(6f, 18f)
+                horizontalLineTo(4f)
+                arcTo(2f, 2f, 0f, false, true, 2f, 16f)
+                verticalLineTo(11f)
+                arcTo(2f, 2f, 0f, false, true, 4f, 9f)
+                horizontalLineTo(20f)
+                arcTo(2f, 2f, 0f, false, true, 22f, 11f)
+                verticalLineTo(16f)
+                arcTo(2f, 2f, 0f, false, true, 20f, 18f)
+                horizontalLineTo(18f)
+                moveTo(6f, 14f)
+                horizontalLineTo(18f)
+                verticalLineTo(22f)
+                horizontalLineTo(6f)
+                close()
+            }
+        }
+    }
+
+    val ChevronUp: ImageVector by lazy {
+        lucide("ChevronUp") {
+            strokePath {
+                moveTo(18f, 15f)
+                lineTo(12f, 9f)
+                lineTo(6f, 15f)
+            }
+        }
+    }
+
+    val Play: ImageVector by lazy {
+        lucide("Play") {
+            strokePath {
+                moveTo(6f, 4f)
+                lineTo(20f, 12f)
+                lineTo(6f, 20f)
+                close()
+            }
+        }
+    }
+
+    val Clock: ImageVector by lazy {
+        lucide("Clock") {
+            strokePath {
+                moveTo(12f, 2f)
+                arcTo(10f, 10f, 0f, true, true, 11.99f, 2f)
+                moveTo(12f, 6f)
+                verticalLineTo(12f)
+                lineTo(16f, 14f)
+            }
+        }
+    }
+
+    val TextSelect: ImageVector by lazy {
+        lucide("TextSelect") {
+            strokePath {
+                moveTo(5f, 3f); horizontalLineTo(7f)
+                moveTo(11f, 3f); horizontalLineTo(13f)
+                moveTo(17f, 3f); horizontalLineTo(19f)
+                moveTo(5f, 21f); horizontalLineTo(7f)
+                moveTo(11f, 21f); horizontalLineTo(13f)
+                moveTo(17f, 21f); horizontalLineTo(19f)
+                moveTo(3f, 7f); verticalLineTo(9f)
+                moveTo(3f, 15f); verticalLineTo(17f)
+                moveTo(21f, 7f); verticalLineTo(9f)
+                moveTo(21f, 15f); verticalLineTo(17f)
+                moveTo(8f, 10f); horizontalLineTo(16f)
+                moveTo(8f, 14f); horizontalLineTo(14f)
             }
         }
     }

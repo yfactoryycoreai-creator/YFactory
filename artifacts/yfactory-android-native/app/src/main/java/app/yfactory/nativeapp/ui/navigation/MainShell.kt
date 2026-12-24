@@ -24,10 +24,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -216,6 +218,11 @@ fun MainShell(viewModel: ChatViewModel) {
     var showAgentTasksSheet by remember { mutableStateOf(false) }
     var assignProjectTargetId by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<ConversationEntity?>(null) }
+    var pendingDeleteConversation by remember { mutableStateOf<ConversationEntity?>(null) }
+    var pendingDeleteBatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     val chatListState = rememberLazyListState()
 
@@ -314,11 +321,11 @@ fun MainShell(viewModel: ChatViewModel) {
                     },
                     onTogglePin = { viewModel.togglePin(it) },
                     onPinBatch = { ids, pin -> viewModel.pinConversations(ids, pin) },
-                    onDeleteBatch = { ids -> viewModel.deleteConversations(ids) },
+                    onDeleteBatch = { ids -> if (ids.isNotEmpty()) pendingDeleteBatchIds = ids },
                     onRequestRename = { renameTarget = it },
                     onRequestAssignProject = { assignProjectTargetId = it.id },
                     onExportConversation = { conv, fmt -> exportConversation(conv.id, conv.title, fmt) },
-                    onDeleteConversation = { viewModel.deleteConversation(it.id) },
+                    onDeleteConversation = { conv -> pendingDeleteConversation = conv },
                     onOpenYApps = {
                         scope.launch { drawerState.close() }
                         pushSubScreen(SubScreen.YAPPS)
@@ -382,8 +389,10 @@ fun MainShell(viewModel: ChatViewModel) {
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(YFIcons.Menu, "Menu", tint = TextPrimary, modifier = Modifier.size(21.dp))
+                            app.yfactory.nativeapp.ui.components.YFactoryTooltipBox(label = "Menu") {
+                                IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                    Icon(YFIcons.Menu, "Menu", tint = TextPrimary, modifier = Modifier.size(21.dp))
+                                }
                             }
 
                             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -415,24 +424,28 @@ fun MainShell(viewModel: ChatViewModel) {
                                 }
                             }
 
-                            IconButton(
-                                onClick = {
-                                    viewModel.startNewChat()
-                                    activeTab = WorkspaceTab.AGENT
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = YFIcons.SquarePen,
-                                    contentDescription = uiStrings.newConversationCta,
-                                    tint = TextPrimary,
-                                    modifier = Modifier.size(19.dp),
-                                )
+                            app.yfactory.nativeapp.ui.components.YFactoryTooltipBox(label = uiStrings.newConversationCta) {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.startNewChat()
+                                        activeTab = WorkspaceTab.AGENT
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = YFIcons.SquarePen,
+                                        contentDescription = uiStrings.newConversationCta,
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
 
                             // Claude-curved 24dp Contextual ⋮ Overflow Menu (strict empty vs active conversation visibility!)
                             Box {
-                                IconButton(onClick = { showTopMenu = true }) {
-                                    Icon(YFIcons.MoreVertical, "Options", tint = TextSecondary, modifier = Modifier.size(20.dp))
+                                app.yfactory.nativeapp.ui.components.YFactoryTooltipBox(label = "Options") {
+                                    IconButton(onClick = { showTopMenu = true }) {
+                                        Icon(YFIcons.MoreVertical, "Options", tint = TextSecondary, modifier = Modifier.size(20.dp))
+                                    }
                                 }
                                 val hasMessages = activeConversationId != null && messages.isNotEmpty()
                                 val convTitle = activeConversation?.title.orEmpty()
@@ -589,7 +602,7 @@ fun MainShell(viewModel: ChatViewModel) {
                                             isDanger = true,
                                             onClick = {
                                                 showTopMenu = false
-                                                activeConversationId?.let { viewModel.deleteConversation(it) }
+                                                activeConversation?.let { pendingDeleteConversation = it }
                                             },
                                         )
                                     }
@@ -671,6 +684,8 @@ fun MainShell(viewModel: ChatViewModel) {
                                 onSendMessage = viewModel::sendMessage,
                                 onStopGeneration = viewModel::stopGeneration,
                                 onRegenerateMessage = viewModel::regenerateFrom,
+                                onEditUserMessage = viewModel::editUserMessageAndRegenerate,
+                                onDeleteMessage = viewModel::deleteMessage,
                                 onAddAttachment = viewModel::addAttachment,
                                 onRemoveAttachment = viewModel::removeAttachment,
                                 onOpenApiKeys = { pushSubScreen(SubScreen.API_KEYS) },
@@ -704,24 +719,54 @@ fun MainShell(viewModel: ChatViewModel) {
                     }
                 }
 
-                // Clean 3-tab bottom navigation bar with thin 1.5dp outline icons
-                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(ObsidianSurface)
-                        .navigationBarsPadding(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(56.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                // Clean 3-tab bottom navigation bar — collapses cleanly while soft keyboard is open on Agent
+                // so ChatScreen's imePadding() sits 100% flush directly above the keyboard with zero black void!
+                if (!(activeTab == WorkspaceTab.AGENT && isImeVisible)) {
+                    HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ObsidianSurface)
+                            .navigationBarsPadding(),
                     ) {
-                        BottomTabItem(uiStrings.tabImages, YFIcons.ImageIcon, activeTab == WorkspaceTab.IMAGE, { activeTab = WorkspaceTab.IMAGE }, Modifier.weight(1f))
-                        BottomTabItem(uiStrings.tabAgent, YFIcons.MessageSquare, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
-                        BottomTabItem(uiStrings.tabStories, YFIcons.BookOpen, activeTab == WorkspaceTab.STORIES, { activeTab = WorkspaceTab.STORIES }, Modifier.weight(1f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(56.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BottomTabItem(uiStrings.tabImages, YFIcons.ImageIcon, activeTab == WorkspaceTab.IMAGE, { activeTab = WorkspaceTab.IMAGE }, Modifier.weight(1f))
+                            BottomTabItem(uiStrings.tabAgent, YFIcons.MessageSquare, activeTab == WorkspaceTab.AGENT, { activeTab = WorkspaceTab.AGENT }, Modifier.weight(1f))
+                            BottomTabItem(uiStrings.tabStories, YFIcons.BookOpen, activeTab == WorkspaceTab.STORIES, { activeTab = WorkspaceTab.STORIES }, Modifier.weight(1f))
+                        }
                     }
                 }
             }
+        }
+
+        // Mandatory delete confirmation dialogs for individual & batch conversation deletion
+        pendingDeleteConversation?.let { target ->
+            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                title = "Supprimer cette conversation ?",
+                message = "La conversation « ${target.title.ifBlank { "Sans titre" }} » et tous ses messages seront définitivement supprimés.",
+                onConfirm = {
+                    pendingDeleteConversation = null
+                    viewModel.deleteConversation(target.id)
+                },
+                onDismiss = { pendingDeleteConversation = null },
+            )
+        }
+
+        if (pendingDeleteBatchIds.isNotEmpty()) {
+            val count = pendingDeleteBatchIds.size
+            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                title = "Supprimer $count conversation${if (count > 1) "s" else ""} ?",
+                message = "Les conversations sélectionnées et tous leurs messages seront définitivement supprimés.",
+                onConfirm = {
+                    val toDelete = pendingDeleteBatchIds
+                    pendingDeleteBatchIds = emptySet()
+                    viewModel.deleteConversations(toDelete)
+                },
+                onDismiss = { pendingDeleteBatchIds = emptySet() },
+            )
         }
 
         // Full-Screen 100% Opaque Foreground Sub-Screen Layer with clean Predictive Back & zero bleed-through!

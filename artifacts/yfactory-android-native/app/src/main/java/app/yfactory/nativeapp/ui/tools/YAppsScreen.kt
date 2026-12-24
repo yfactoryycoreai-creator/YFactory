@@ -163,17 +163,28 @@ fun YAppsScreen(
     }
 
     if (activeApp != null) {
+        var confirmDeleteActiveApp by remember(activeApp.id) { mutableStateOf(false) }
         YAppDetailScreen(
             app = activeApp,
             settings = settings,
             studioRepository = studioRepository,
             providerRouter = providerRouter,
             onBack = { activeAppId = null },
-            onDelete = {
-                activeAppId = null
-                scope.launch { studioRepository.deleteMiniApp(activeApp.id) }
-            },
+            onDelete = { confirmDeleteActiveApp = true },
         )
+        if (confirmDeleteActiveApp) {
+            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                title = "Supprimer « ${activeApp.title} » ?",
+                message = "Cette mini-application YApps sera définitivement supprimée.",
+                onDismiss = { confirmDeleteActiveApp = false },
+                onConfirm = {
+                    confirmDeleteActiveApp = false
+                    val id = activeApp.id
+                    activeAppId = null
+                    scope.launch { studioRepository.deleteMiniApp(id) }
+                },
+            )
+        }
         return
     }
 
@@ -336,11 +347,23 @@ fun YAppsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        var confirmDeleteItem by remember(item.id) { mutableStateOf(false) }
                         IconButton(
-                            onClick = { scope.launch { studioRepository.deleteMiniApp(item.id) } },
+                            onClick = { confirmDeleteItem = true },
                             modifier = Modifier.size(34.dp),
                         ) {
                             Icon(Icons.Rounded.DeleteOutline, "Supprimer", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                        }
+                        if (confirmDeleteItem) {
+                            app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
+                                title = "Supprimer « ${item.title} » ?",
+                                message = "Cette mini-application YApps sera définitivement supprimée.",
+                                onDismiss = { confirmDeleteItem = false },
+                                onConfirm = {
+                                    confirmDeleteItem = false
+                                    scope.launch { studioRepository.deleteMiniApp(item.id) }
+                                },
+                            )
                         }
                     }
                 }
