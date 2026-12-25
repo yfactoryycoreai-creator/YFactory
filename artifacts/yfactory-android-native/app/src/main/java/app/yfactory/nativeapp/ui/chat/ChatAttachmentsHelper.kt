@@ -42,13 +42,26 @@ object ChatAttachmentsHelper {
         return uri to file
     }
 
+    private fun decodeSampledBytes(rawBytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        val largest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (largest / sample > maxDim * 2 && sample < 16) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+    }
+
     suspend fun loadImageFromPath(filePath: String): ChatAttachment? =
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(filePath)
                 if (!file.exists()) return@runCatching null
                 val rawBytes = file.readBytes()
-                val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                val bitmap = decodeSampledBytes(rawBytes, MAX_IMAGE_DIM)
                     ?: return@runCatching null
                 val scaled = scaleBitmapIfNeeded(bitmap, MAX_IMAGE_DIM)
                 val out = ByteArrayOutputStream()
@@ -97,7 +110,7 @@ object ChatAttachmentsHelper {
                 }
                 val name = queryDisplayName(context, uri) ?: "photo.jpg"
                 val rawBytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-                val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                val bitmap = decodeSampledBytes(rawBytes, MAX_IMAGE_DIM)
                     ?: return@runCatching null
                 val scaled = scaleBitmapIfNeeded(bitmap, MAX_IMAGE_DIM)
                 val out = ByteArrayOutputStream()

@@ -617,7 +617,12 @@ private fun YMotionDetailScreen(
             DisposableEffect(Unit) {
                 onDispose {
                     webViewRef?.apply {
-                        stopLoading(); loadUrl("about:blank"); destroy()
+                        runCatching { stopLoading() }
+                        runCatching { onPause() }
+                        runCatching { loadUrl("about:blank") }
+                        runCatching { clearHistory() }
+                        runCatching { removeAllViews() }
+                        runCatching { destroy() }
                     }
                     webViewRef = null
                 }

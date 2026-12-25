@@ -273,7 +273,7 @@ fun ChatScreen(
             return
         }
         stopInAppVoice(commitPartial = false)
-        val sr = SpeechRecognizer.createSpeechRecognizer(context)
+        val sr = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
         speechRecognizer = sr
         isVoiceListening = true
         voicePartialText = ""
@@ -378,10 +378,11 @@ fun ChatScreen(
         }
     }
 
-    // Native Android TTS for Read-Aloud
+    // Native Android TTS for Read-Aloud (use applicationContext to avoid leaking Activity)
+    val appContext = remember(context) { context.applicationContext }
     var ttsReady by remember { mutableStateOf(false) }
-    val tts = remember(context) {
-        TextToSpeech(context) { status ->
+    val tts = remember(appContext) {
+        TextToSpeech(appContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
         }
     }
@@ -449,14 +450,34 @@ fun ChatScreen(
         }
     }
 
+    // Smart non-fighting auto-scroll: tracks pixel distance from bottom and NEVER fights manual user scrolling
+    var userPinnedToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            val nearBottom = if (total == 0 || lastVisible == null) {
+                true
+            } else {
+                lastVisible.index >= total - 2 &&
+                    (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 140
+            }
+            listState.isScrollInProgress to nearBottom
+        }.collect { (inProgress, nearBottom) ->
+            if (inProgress) {
+                userPinnedToBottom = nearBottom
+            } else if (nearBottom) {
+                userPinnedToBottom = true
+            }
+        }
+    }
+
     LaunchedEffect(messages.size, activeStream?.content?.length, activeStream?.activitySummary?.headline) {
-        if (messages.isNotEmpty()) {
-            val lastIndex = messages.lastIndex
-            val layoutInfo = listState.layoutInfo
-            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val nearBottom = lastIndex - lastVisible <= 2
-            if (nearBottom || (activeStream != null && lastVisible >= lastIndex - 1)) {
-                listState.scrollToItem(lastIndex)
+        if (messages.isNotEmpty() && userPinnedToBottom && !listState.isScrollInProgress) {
+            val targetIndex = listState.layoutInfo.totalItemsCount - 1
+            if (targetIndex >= 0) {
+                listState.scrollToItem(targetIndex)
             }
         }
     }
@@ -556,13 +577,17 @@ fun ChatScreen(
                                 if (isCurrentlyStreamingThis || msg.followUpsJson.isNullOrBlank()) emptyList()
                                 else runCatching { chatJson.decodeFromString<List<String>>(msg.followUpsJson) }.getOrDefault(emptyList())
                             }
+                            val isCodeVideoTurn = (isCurrentlyStreamingThis && activeStream?.isCodeVideo == true) ||
+                                msg.searchMode == "code_video"
 
                             AssistantMessageBlock(
                                 message = msg,
                                 displayContent = displayContent,
                                 conversationTitle = conversationTitle,
+                                languageCode = settings.languageCode,
                                 isStreamingThis = isCurrentlyStreamingThis && isStreaming,
                                 isSearchingThis = isCurrentlyStreamingThis && activeStream?.isSearching == true,
+                                isCodeVideoTurn = isCodeVideoTurn,
                                 isSpeaking = speakingMsgId == msg.id,
                                 activitySummary = activitySummary,
                                 sources = sources,
@@ -590,9 +615,14 @@ fun ChatScreen(
                                 },
                                 onRequestDelete = { pendingDeleteMsg = msg },
                                 onShowFeedbackBanner = onShowBanner,
-                                modifier = Modifier.animateItem(),
+                                // Avoid placement animation jitter while the streaming item grows every 32ms
+                                modifier = if (isCurrentlyStreamingThis) Modifier else Modifier.animateItem(),
                             )
                         }
+                    }
+                    // Bottom anchor item so scrolling follows the tail of tall streaming replies smoothly without snapping to top
+                    item(key = "chat_bottom_anchor", contentType = "anchor") {
+                        Spacer(modifier = Modifier.height(2.dp))
                     }
                 }
             }
@@ -681,12 +711,13 @@ fun ChatScreen(
                 val shouldForceImage = imageMode && !settings.agentEnabled && raw.isNotBlank()
                 val promptWithMode = when {
                     raw.isBlank() -> raw
+                    codeVideoMode -> "${CodeVideoEngine.MODE_PREFIX} $raw"
                     !settings.agentEnabled && storiesMode && !imageMode -> "[Mode Mes histoires] $raw"
                     !settings.agentEnabled && videoEditMode -> "[Mode Montage vidéo] $raw"
-                    !settings.agentEnabled && codeVideoMode -> "[Mode Vidéo par code] $raw"
                     !settings.agentEnabled && connectorsMode -> "[Mode Connecteurs MCP] $raw"
                     else -> raw
                 }
+                userPinnedToBottom = true
                 draft = ""
                 onSaveDraft("")
                 onSendMessage(promptWithMode, shouldForceImage)
@@ -1114,8 +1145,10 @@ private fun AssistantMessageBlock(
     message: MessageEntity,
     displayContent: String,
     conversationTitle: String,
+    languageCode: String = "fr",
     isStreamingThis: Boolean,
     isSearchingThis: Boolean,
+    isCodeVideoTurn: Boolean = false,
     isSpeaking: Boolean,
     activitySummary: ActivitySummary?,
     sources: List<TurnSource>,
@@ -1215,7 +1248,12 @@ private fun AssistantMessageBlock(
                 }
             }
 
-            // Sleek inline Working Spinner (Normal Chat & Deep Search — zero bulky box)
+            // React-aligned fixed-height Working / Thinking Indicator (zero layout jump)
+            val thinkingLabel = when (languageCode.lowercase()) {
+                "ar" -> "جارٍ التفكير…"
+                "en" -> "Thinking…"
+                else -> "Réflexion…"
+            }
             if (activitySummary != null) {
                 ActivitySummaryCard(
                     summary = activitySummary,
@@ -1223,21 +1261,11 @@ private fun AssistantMessageBlock(
                     onOpenSheet = onOpenActivitySheet,
                 )
             } else if (isStreamingThis && displayContent.isEmpty()) {
-                Row(
-                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ThinWorkingRingSpinner(size = 15.dp, color = GoldPrimary)
-                    Text(
-                        text = "Réflexion…",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = TextSecondary,
-                    )
-                }
+                ThinkingStatusRow(
+                    label = thinkingLabel,
+                    useBrokenRing = isCodeVideoTurn,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
             }
 
             val inlineImages = remember(generatedAttachments) {
@@ -1253,10 +1281,8 @@ private fun AssistantMessageBlock(
                         .padding(bottom = 10.dp),
                 ) {
                     inlineImages.forEach { att ->
-                        val bmp = remember(att.localPath) {
-                            runCatching {
-                                BitmapFactory.decodeFile(att.localPath)?.asImageBitmap()
-                            }.getOrNull()
+                        val bmp = remember(att.id, att.localPath) {
+                            decodeAttachmentBitmap(att, maxDim = 1024)
                         }
                         if (bmp != null) {
                             Column(
@@ -1320,6 +1346,16 @@ private fun AssistantMessageBlock(
                 }
             }
 
+            val codeVideoScene = remember(displayContent, isStreamingThis, isCodeVideoTurn) {
+                if (displayContent.isNotEmpty() && !message.isError) {
+                    CodeVideoEngine.extractScene(
+                        markdown = displayContent,
+                        isStreaming = isStreamingThis,
+                        forceDetectHtml = isCodeVideoTurn,
+                    )
+                } else null
+            }
+
             if (message.isError && !isStreamingThis) {
                 Box(
                     modifier = Modifier
@@ -1334,6 +1370,30 @@ private fun AssistantMessageBlock(
                         style = MaterialTheme.typography.bodyMedium,
                         color = StatusRed,
                     )
+                }
+            } else if (codeVideoScene != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (codeVideoScene.proseBefore.isNotBlank()) {
+                        StreamingMarkdownText(
+                            markdown = codeVideoScene.proseBefore,
+                            sources = sources,
+                            onCitationClick = { idx -> onOpenSources(idx) },
+                        )
+                    }
+                    CodeVideoPlayerCard(
+                        scene = codeVideoScene,
+                        onFeedbackBanner = onShowFeedbackBanner,
+                    )
+                    if (codeVideoScene.proseAfter.isNotBlank()) {
+                        StreamingMarkdownText(
+                            markdown = codeVideoScene.proseAfter,
+                            sources = sources,
+                            onCitationClick = { idx -> onOpenSources(idx) },
+                        )
+                    }
                 }
             } else if (displayContent.isNotEmpty()) {
                 StreamingMarkdownText(

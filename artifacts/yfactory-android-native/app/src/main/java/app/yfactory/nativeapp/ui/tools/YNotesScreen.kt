@@ -192,10 +192,8 @@ fun YNotesScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching {
-                activeRecorder?.stop()
-                activeRecorder?.release()
-            }
+            runCatching { activeRecorder?.stop() }
+            runCatching { activeRecorder?.release() }
             activeRecorder = null
         }
     }
@@ -1266,10 +1264,8 @@ private fun NoteEditorScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching {
-                activeRecorder?.stop()
-                activeRecorder?.release()
-            }
+            runCatching { activeRecorder?.stop() }
+            runCatching { activeRecorder?.release() }
             activeRecorder = null
         }
     }
