@@ -748,11 +748,12 @@ private fun SandboxedHtmlPreview(
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.apply {
-                stopLoading()
-                loadUrl("about:blank")
-                clearHistory()
-                removeAllViews()
-                destroy()
+                runCatching { stopLoading() }
+                runCatching { onPause() }
+                runCatching { loadUrl("about:blank") }
+                runCatching { clearHistory() }
+                runCatching { removeAllViews() }
+                runCatching { destroy() }
             }
             webViewRef = null
         }

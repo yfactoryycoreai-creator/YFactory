@@ -96,25 +96,70 @@ object StoryBookPdfExporter {
         }
 
         withContext(Dispatchers.Main) {
+            releaseWebView()
             val webView = WebView(context).apply {
                 settings.javaScriptEnabled = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String?) {
-                        val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
-                        val adapter = view.createPrintDocumentAdapter(safeName)
+                        val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                            ?: run {
+                                releaseWebView(view)
+                                return
+                            }
+                        val delegate = view.createPrintDocumentAdapter(safeName)
+                        val cleanupAdapter = object : android.print.PrintDocumentAdapter() {
+                            override fun onStart() = delegate.onStart()
+                            override fun onLayout(
+                                oldAttributes: PrintAttributes?,
+                                newAttributes: PrintAttributes?,
+                                cancellationSignal: android.os.CancellationSignal?,
+                                callback: LayoutResultCallback?,
+                                extras: android.os.Bundle?,
+                            ) = delegate.onLayout(oldAttributes, newAttributes, cancellationSignal, callback, extras)
+
+                            override fun onWrite(
+                                pages: Array<out android.print.PageRange>?,
+                                destination: android.os.ParcelFileDescriptor?,
+                                cancellationSignal: android.os.CancellationSignal?,
+                                callback: WriteResultCallback?,
+                            ) = delegate.onWrite(pages, destination, cancellationSignal, callback)
+
+                            override fun onFinish() {
+                                try {
+                                    delegate.onFinish()
+                                } finally {
+                                    releaseWebView(view)
+                                }
+                            }
+                        }
                         val attrs = PrintAttributes.Builder()
                             .setMediaSize(mediaSize)
                             .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
                             .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                             .build()
-                        pm.print(safeName, adapter, attrs)
+                        pm.print(safeName, cleanupAdapter, attrs)
                     }
                 }
             }
             activeWebView = webView
             webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+        }
+    }
+
+    private fun releaseWebView(target: WebView? = activeWebView) {
+        if (target == null) return
+        if (activeWebView === target) {
+            activeWebView = null
+        }
+        runCatching {
+            target.stopLoading()
+            target.onPause()
+            target.loadUrl("about:blank")
+            target.clearHistory()
+            target.removeAllViews()
+            target.destroy()
         }
     }
 

@@ -128,7 +128,7 @@ fun AttachmentPreviewTile(
     when (attachment.kind) {
         "image", "generated_image" -> {
             val bmp = remember(attachment.id, attachment.base64Data, attachment.localPath) {
-                decodeAttachmentBitmap(attachment)
+                decodeAttachmentBitmap(attachment, maxDim = 256)
             }
             Box(modifier = Modifier.size(66.dp)) {
                 Box(
@@ -166,7 +166,7 @@ fun AttachmentPreviewTile(
                 attachment.thumbnailBase64?.let { b64 ->
                     runCatching {
                         val bytes = Base64.decode(b64, Base64.NO_WRAP)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        decodeDownsampledByteArray(bytes, maxDim = 320)?.asImageBitmap()
                     }.getOrNull()
                 }
             }
@@ -323,14 +323,43 @@ private fun RemoveAttachmentDot(
     }
 }
 
-fun decodeAttachmentBitmap(att: ChatAttachment) = runCatching {
+private fun computeSampleSize(outWidth: Int, outHeight: Int, maxDim: Int): Int {
+    var sample = 1
+    val largest = maxOf(outWidth, outHeight)
+    while (largest / sample > maxDim * 2 && sample < 16) {
+        sample *= 2
+    }
+    return sample
+}
+
+private fun decodeDownsampledByteArray(bytes: ByteArray, maxDim: Int): android.graphics.Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+private fun decodeDownsampledFile(path: String, maxDim: Int): android.graphics.Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+    }
+    return BitmapFactory.decodeFile(path, opts)
+}
+
+fun decodeAttachmentBitmap(att: ChatAttachment, maxDim: Int = 1280) = runCatching {
     when {
         !att.base64Data.isNullOrBlank() -> {
             val bytes = Base64.decode(att.base64Data, Base64.NO_WRAP)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            decodeDownsampledByteArray(bytes, maxDim)?.asImageBitmap()
         }
         !att.localPath.isNullOrBlank() && File(att.localPath).exists() -> {
-            BitmapFactory.decodeFile(att.localPath)?.asImageBitmap()
+            decodeDownsampledFile(att.localPath, maxDim)?.asImageBitmap()
         }
         else -> null
     }
@@ -434,7 +463,7 @@ fun AttachmentFullScreenPreviewModal(
                 when (attachment.kind) {
                     "image", "generated_image" -> {
                         val bmp = remember(attachment.id, attachment.base64Data, attachment.localPath) {
-                            decodeAttachmentBitmap(attachment)
+                            decodeAttachmentBitmap(attachment, maxDim = 1600)
                         }
                         if (bmp != null) {
                             Image(
@@ -453,6 +482,16 @@ fun AttachmentFullScreenPreviewModal(
                     "video" -> {
                         val pathOrUri = attachment.localPath.orEmpty()
                         if (pathOrUri.isNotBlank()) {
+                            var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+                            androidx.compose.runtime.DisposableEffect(pathOrUri) {
+                                onDispose {
+                                    runCatching {
+                                        videoViewRef?.stopPlayback()
+                                        videoViewRef?.setMediaController(null)
+                                    }
+                                    videoViewRef = null
+                                }
+                            }
                             AndroidView(
                                 factory = { ctx ->
                                     VideoView(ctx).apply {
@@ -465,6 +504,7 @@ fun AttachmentFullScreenPreviewModal(
                                             setVideoPath(pathOrUri)
                                         }
                                         setOnPreparedListener { start() }
+                                        videoViewRef = this
                                     }
                                 },
                                 modifier = Modifier

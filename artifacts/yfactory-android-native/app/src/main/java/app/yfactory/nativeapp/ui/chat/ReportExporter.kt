@@ -70,13 +70,29 @@ object ReportExporter {
         }
     }
 
-    // Hold weak-free reference only while PrintManager creates document adapter
+    // Hold reference only while PrintManager is actively rendering, then destroy & release in onFinish()
     private var activePrintWebView: WebView? = null
+
+    private fun releasePrintWebView(target: WebView? = activePrintWebView) {
+        if (target == null) return
+        if (activePrintWebView === target) {
+            activePrintWebView = null
+        }
+        runCatching {
+            target.stopLoading()
+            target.onPause()
+            target.loadUrl("about:blank")
+            target.clearHistory()
+            target.removeAllViews()
+            target.destroy()
+        }
+    }
 
     fun printAsPdf(context: Context, title: String, markdown: String, sources: List<TurnSource>) {
         val html = renderMarkdownToPrintHtml(title, markdown, sources)
         val safeJobName = title.replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF _-]"), "").trim().take(48).ifEmpty { "YFactory Report" }
 
+        releasePrintWebView()
         val webView = WebView(context).apply {
             settings.javaScriptEnabled = false
             settings.allowFileAccess = false
@@ -84,13 +100,41 @@ object ReportExporter {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
-                        ?: return
-                    val adapter = view.createPrintDocumentAdapter(safeJobName)
+                        ?: run {
+                            releasePrintWebView(view)
+                            return
+                        }
+                    val delegate = view.createPrintDocumentAdapter(safeJobName)
+                    val cleanupAdapter = object : android.print.PrintDocumentAdapter() {
+                        override fun onStart() = delegate.onStart()
+                        override fun onLayout(
+                            oldAttributes: PrintAttributes?,
+                            newAttributes: PrintAttributes?,
+                            cancellationSignal: android.os.CancellationSignal?,
+                            callback: LayoutResultCallback?,
+                            extras: android.os.Bundle?,
+                        ) = delegate.onLayout(oldAttributes, newAttributes, cancellationSignal, callback, extras)
+
+                        override fun onWrite(
+                            pages: Array<out android.print.PageRange>?,
+                            destination: android.os.ParcelFileDescriptor?,
+                            cancellationSignal: android.os.CancellationSignal?,
+                            callback: WriteResultCallback?,
+                        ) = delegate.onWrite(pages, destination, cancellationSignal, callback)
+
+                        override fun onFinish() {
+                            try {
+                                delegate.onFinish()
+                            } finally {
+                                releasePrintWebView(view)
+                            }
+                        }
+                    }
                     val attrs = PrintAttributes.Builder()
                         .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
                         .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
                         .build()
-                    printManager.print(safeJobName, adapter, attrs)
+                    printManager.print(safeJobName, cleanupAdapter, attrs)
                 }
             }
         }

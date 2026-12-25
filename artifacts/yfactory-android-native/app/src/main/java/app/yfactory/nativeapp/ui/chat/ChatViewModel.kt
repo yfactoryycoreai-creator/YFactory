@@ -35,6 +35,8 @@ import app.yfactory.nativeapp.data.ysearch.YSearchEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +45,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -59,6 +62,7 @@ data class StreamingMessageState(
     val providerId: String,
     val searchMode: String? = null,
     val isSearching: Boolean = false,
+    val isCodeVideo: Boolean = false,
     val activitySummary: ActivitySummary? = null,
     val liveSources: List<TurnSource> = emptyList(),
     val liveAttachments: List<ChatAttachment> = emptyList(),
@@ -399,6 +403,14 @@ class ChatViewModel(
         _isStreaming.value = false
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        streamJob?.cancel()
+        streamJob = null
+        bannerJob?.cancel()
+        bannerJob = null
+    }
+
     fun sendMessage(rawPrompt: String, forceImage: Boolean = false) {
         val prompt = rawPrompt.trim()
         val attachmentsSnap = _pendingAttachments.value
@@ -609,9 +621,11 @@ class ChatViewModel(
         forceImage: Boolean = false,
         timestamp: Long,
     ) {
+        val isCodeVideo = CodeVideoEngine.isCodeVideoPrompt(userPrompt)
         val effectiveSearchMode = if (searchMode == SearchMode.AGENT) SearchMode.OFF else searchMode
         val effectiveAgent = agentEnabled || searchMode == SearchMode.AGENT
         val modeId = when {
+            isCodeVideo -> "code_video"
             effectiveSearchMode != SearchMode.OFF -> effectiveSearchMode.id
             effectiveAgent || forceImage -> SearchMode.AGENT.id
             else -> null
@@ -630,13 +644,36 @@ class ChatViewModel(
         _isStreaming.value = true
         val rawBuffer = StringBuilder()
         var lastUiEmitMs = 0L
-        var lastDbSaveMs = 0L
+        var hasUnflushedDelta = false
         var failedMessage: String? = null
         var currentActivity: ActivitySummary? = null
         var currentSources: List<TurnSource> = emptyList()
         var currentAttachments: List<ChatAttachment> = emptyList()
         val effectiveBasePrompt = buildEffectiveBaseSystemPrompt(conversationId, currentSettings)
-        var systemPromptOverride: String? = effectiveBasePrompt
+        var systemPromptOverride: String? = if (isCodeVideo) {
+            CodeVideoEngine.buildSystemPrompt(effectiveBasePrompt, currentSettings.languageCode)
+        } else {
+            effectiveBasePrompt
+        }
+
+        val initialActivity = when {
+            forceImage ->
+                ActivitySummary(mode = SearchMode.AGENT.id, headline = "Génération d'image en cours…")
+            isCodeVideo ->
+                ActivitySummary(mode = "code_video", headline = "Vidéo par code · Three.js + GLSL + Audio…")
+            effectiveSearchMode == SearchMode.DEEP && effectiveAgent ->
+                ActivitySummary(mode = SearchMode.DEEP.id, headline = "Agent IA + Recherche approfondie…")
+            effectiveSearchMode == SearchMode.WEB && effectiveAgent ->
+                ActivitySummary(mode = SearchMode.WEB.id, headline = "Agent IA + Recherche web…")
+            effectiveSearchMode == SearchMode.DEEP ->
+                ActivitySummary(mode = SearchMode.DEEP.id, headline = "Démarrage de la recherche approfondie…")
+            effectiveSearchMode == SearchMode.WEB ->
+                ActivitySummary(mode = SearchMode.WEB.id, headline = "Recherche sur le web…")
+            effectiveAgent ->
+                ActivitySummary(mode = SearchMode.AGENT.id, headline = "Agent IA : analyse des outils…")
+            else -> null
+        }
+        currentActivity = initialActivity
 
         _streamingState.value = StreamingMessageState(
             messageId = assistantMsg.id,
@@ -646,21 +683,8 @@ class ChatViewModel(
             providerId = provider.id,
             searchMode = modeId,
             isSearching = effectiveSearchMode != SearchMode.OFF || effectiveAgent || forceImage,
-            activitySummary = when {
-                forceImage ->
-                    ActivitySummary(mode = SearchMode.AGENT.id, headline = "Génération d'image en cours…")
-                effectiveSearchMode == SearchMode.DEEP && effectiveAgent ->
-                    ActivitySummary(mode = SearchMode.DEEP.id, headline = "Agent IA + Recherche approfondie…")
-                effectiveSearchMode == SearchMode.WEB && effectiveAgent ->
-                    ActivitySummary(mode = SearchMode.WEB.id, headline = "Agent IA + Recherche web…")
-                effectiveSearchMode == SearchMode.DEEP ->
-                    ActivitySummary(mode = SearchMode.DEEP.id, headline = "Démarrage de la recherche approfondie…")
-                effectiveSearchMode == SearchMode.WEB ->
-                    ActivitySummary(mode = SearchMode.WEB.id, headline = "Recherche sur le web…")
-                effectiveAgent ->
-                    ActivitySummary(mode = SearchMode.AGENT.id, headline = "Agent IA : analyse des outils…")
-                else -> null
-            },
+            isCodeVideo = isCodeVideo,
+            activitySummary = initialActivity,
         )
 
         try {
@@ -765,6 +789,7 @@ class ChatViewModel(
                             providerId = provider.id,
                             searchMode = modeId,
                             isSearching = true,
+                            isCodeVideo = isCodeVideo,
                             activitySummary = summary,
                             liveSources = currentSources,
                             liveAttachments = currentAttachments,
@@ -774,14 +799,19 @@ class ChatViewModel(
 
                 currentActivity = response.activitySummary
                 currentSources = CitationUtils.buildTurnSources(response, "")
-                systemPromptOverride = YSearchEngine.buildSynthesisSystemPrompt(
+                val synthesisPrompt = YSearchEngine.buildSynthesisSystemPrompt(
                     baseSystemPrompt = effectiveBasePrompt,
                     response = response,
                 )
+                systemPromptOverride = if (isCodeVideo) {
+                    CodeVideoEngine.buildSystemPrompt(synthesisPrompt, currentSettings.languageCode)
+                } else {
+                    synthesisPrompt
+                }
             }
 
             // Phase 1b: Agent IA multi-step tool loop (runs independently OR combined with Web/Deep)
-            if (effectiveAgent && userPrompt.isNotBlank()) {
+            if (effectiveAgent && !isCodeVideo && userPrompt.isNotBlank()) {
                 val priorActivity = currentActivity
                 val agentResult = agentOrchestrator.runToolLoop(
                     userPrompt = userPrompt,
@@ -816,6 +846,7 @@ class ChatViewModel(
                             providerId = provider.id,
                             searchMode = modeId,
                             isSearching = true,
+                            isCodeVideo = isCodeVideo,
                             activitySummary = summary,
                             liveSources = currentSources,
                             liveAttachments = currentAttachments,
@@ -866,6 +897,7 @@ class ChatViewModel(
                 providerId = provider.id,
                 searchMode = modeId,
                 isSearching = false,
+                isCodeVideo = isCodeVideo,
                 activitySummary = currentActivity,
                 liveSources = currentSources,
                 liveAttachments = currentAttachments,
@@ -915,38 +947,46 @@ class ChatViewModel(
                         )
                     }
 
+                    fun flushStreamingUi(force: Boolean) {
+                        if (!hasUnflushedDelta && !force) return
+                        val now = System.currentTimeMillis()
+                        if (!force && now - lastUiEmitMs < STREAM_UI_BATCH_MS) return
+                        lastUiEmitMs = now
+                        hasUnflushedDelta = false
+                        val rawSnapshot = rawBuffer.toString()
+                        val visible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
+                            FollowUpParser.stripFollowUpMarkerStreaming(rawSnapshot)
+                        } else {
+                            rawSnapshot
+                        }
+                        _streamingState.value = StreamingMessageState(
+                            messageId = assistantMsg.id,
+                            conversationId = conversationId,
+                            content = visible,
+                            modelId = targetModelId,
+                            providerId = targetAiProvider.id,
+                            searchMode = modeId,
+                            isSearching = false,
+                            isCodeVideo = isCodeVideo,
+                            activitySummary = currentActivity,
+                            liveSources = currentSources,
+                            liveAttachments = currentAttachments,
+                        )
+                    }
+
                     flow.collect { event ->
                         when (event) {
                             is StreamEvent.Delta -> {
                                 rawBuffer.append(event.text)
-                                val visible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
-                                    FollowUpParser.stripFollowUpMarkerStreaming(rawBuffer.toString())
-                                } else {
-                                    rawBuffer.toString()
-                                }
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiEmitMs >= 35L) {
-                                    lastUiEmitMs = now
-                                    _streamingState.value = StreamingMessageState(
-                                        messageId = assistantMsg.id,
-                                        conversationId = conversationId,
-                                        content = visible,
-                                        modelId = targetModelId,
-                                        providerId = targetAiProvider.id,
-                                        searchMode = modeId,
-                                        isSearching = false,
-                                        activitySummary = currentActivity,
-                                        liveSources = currentSources,
-                                        liveAttachments = currentAttachments,
-                                    )
-                                }
-                                if (now - lastDbSaveMs >= 650L) {
-                                    lastDbSaveMs = now
-                                    repository.updateMessageContent(assistantMsg.id, visible, false)
-                                }
+                                hasUnflushedDelta = true
+                                // Batch incoming chunks (~32ms) so Compose never recomposes per token
+                                // and avoid mid-stream Room writes that would force full LazyColumn re-diffs.
+                                flushStreamingUi(force = false)
                             }
 
-                            StreamEvent.Completed -> Unit
+                            StreamEvent.Completed -> {
+                                flushStreamingUi(force = true)
+                            }
 
                             is StreamEvent.Failed -> {
                                 failedMessage = event.message
@@ -972,27 +1012,30 @@ class ChatViewModel(
                 }
             }
         } catch (ce: CancellationException) {
-            val rawPartial = rawBuffer.toString()
-            val partialVisible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
-                FollowUpParser.stripFollowUpMarkerStreaming(rawPartial)
-            } else rawPartial
-            val contentToSave = partialVisible.ifBlank { "Génération interrompue." }
-            val sourcesJson = currentSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
-            val activityJson = currentActivity?.let { json.encodeToString(it) }
-            if (currentAttachments.isNotEmpty()) {
-                repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
+            // Persist partial streamed response inside NonCancellable so Stop/exit never skips DB cleanup or leaves stale streaming UI
+            withContext(NonCancellable) {
+                val rawPartial = rawBuffer.toString()
+                val partialVisible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
+                    FollowUpParser.stripFollowUpMarkerStreaming(rawPartial)
+                } else rawPartial
+                val contentToSave = partialVisible.ifBlank { "Génération interrompue." }
+                val sourcesJson = currentSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+                val activityJson = currentActivity?.let { json.encodeToString(it) }
+                if (currentAttachments.isNotEmpty()) {
+                    repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
+                }
+                repository.updateMessageWithResearch(
+                    id = assistantMsg.id,
+                    content = contentToSave,
+                    isError = false,
+                    sourcesJson = sourcesJson,
+                    followUpsJson = null,
+                    searchMode = modeId,
+                    activitySummaryJson = activityJson,
+                )
+                _streamingState.value = null
+                _isStreaming.value = false
             }
-            repository.updateMessageWithResearch(
-                id = assistantMsg.id,
-                content = contentToSave,
-                isError = false,
-                sourcesJson = sourcesJson,
-                followUpsJson = null,
-                searchMode = modeId,
-                activitySummaryJson = activityJson,
-            )
-            _streamingState.value = null
-            _isStreaming.value = false
             throw ce
         }
 
@@ -1007,7 +1050,12 @@ class ChatViewModel(
         val finalSources = currentSources.map { src -> src.copy(citedInText = src.index in citedIndices) }
         val sourcesJson = finalSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
         val followUpsJson = followUps.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
-        val activityJson = currentActivity?.let { json.encodeToString(it) }
+        val finalActivity = if (isCodeVideo && failedMessage == null && cleanText.isNotBlank()) {
+            ActivitySummary(mode = "code_video", headline = "Vidéo par code · Three.js + GLSL + Audio")
+        } else {
+            currentActivity
+        }
+        val activityJson = finalActivity?.let { json.encodeToString(it) }
         if (currentAttachments.isNotEmpty()) {
             repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
         }
@@ -1042,6 +1090,10 @@ class ChatViewModel(
         repository.touchConversation(conversationId, provider.id, modelId)
         _streamingState.value = null
         _isStreaming.value = false
+    }
+
+    companion object {
+        private const val STREAM_UI_BATCH_MS = 32L
     }
 
     /**

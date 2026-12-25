@@ -222,7 +222,10 @@ fun MainShell(viewModel: ChatViewModel) {
     var pendingDeleteBatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val isImeVisible by remember(density, imeInsets) {
+        androidx.compose.runtime.derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
 
     val chatListState = rememberLazyListState()
 

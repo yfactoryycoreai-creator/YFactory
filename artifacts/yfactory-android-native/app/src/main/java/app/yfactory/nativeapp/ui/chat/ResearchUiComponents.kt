@@ -80,7 +80,138 @@ import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
 
 /**
- * Sleek thin animated rotating arc ring matching React's `BrokenRingLoader` (16dp, 1.5dp stroke).
+ * Exact Compose port of React's `OrbitPairLoader` (`activity-loaders.css`):
+ * Two counter-rotating warm-gold orbital stars pulsing smoothly along a subtle circular path.
+ * Single infinite animation ticker + zero per-frame allocations for 60fps on low-end Android.
+ */
+@Composable
+fun OrbitPairLoader(
+    size: androidx.compose.ui.unit.Dp = 16.dp,
+    color: Color = GoldPrimary,
+    modifier: Modifier = Modifier,
+) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "yf_orbit_pair")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = 1400,
+                easing = androidx.compose.animation.core.LinearEasing,
+            ),
+        ),
+        label = "orbit_phase",
+    )
+    androidx.compose.foundation.Canvas(modifier = modifier.size(size)) {
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val orbitRadius = this.size.minDimension * 0.32f
+        val trackStroke = (this.size.minDimension * 0.045f).coerceAtLeast(1.dp.toPx())
+        val baseDotRadius = (this.size.minDimension * 0.115f).coerceAtLeast(1.4.dp.toPx())
+
+        // Subtle orbital track (20% alpha)
+        drawCircle(
+            color = color.copy(alpha = 0.20f),
+            radius = orbitRadius,
+            center = androidx.compose.ui.geometry.Offset(cx, cy),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = trackStroke),
+        )
+
+        val radA = (phase * 2.0 * kotlin.math.PI) - (kotlin.math.PI / 2.0)
+        val radB = (-phase * 2.0 * kotlin.math.PI) - (kotlin.math.PI / 2.0)
+
+        // Ease-in-out size & opacity pulse matching CSS `um-pair-size` (star-b shifted by 0.5 cycle)
+        val pulseA = (0.5 + 0.5 * kotlin.math.cos(phase * 2.0 * kotlin.math.PI)).toFloat()
+        val pulseB = (0.5 + 0.5 * kotlin.math.cos((phase + 0.5) * 2.0 * kotlin.math.PI)).toFloat()
+
+        val scaleA = 0.55f + 0.45f * pulseA
+        val alphaA = 0.45f + 0.55f * pulseA
+        val scaleB = 0.55f + 0.45f * pulseB
+        val alphaB = 0.45f + 0.55f * pulseB
+
+        drawCircle(
+            color = color.copy(alpha = alphaA),
+            radius = baseDotRadius * scaleA,
+            center = androidx.compose.ui.geometry.Offset(
+                x = cx + (orbitRadius * kotlin.math.cos(radA)).toFloat(),
+                y = cy + (orbitRadius * kotlin.math.sin(radA)).toFloat(),
+            ),
+        )
+        drawCircle(
+            color = color.copy(alpha = alphaB),
+            radius = baseDotRadius * scaleB,
+            center = androidx.compose.ui.geometry.Offset(
+                x = cx + (orbitRadius * kotlin.math.cos(radB)).toFloat(),
+                y = cy + (orbitRadius * kotlin.math.sin(radB)).toFloat(),
+            ),
+        )
+    }
+}
+
+/**
+ * Exact Compose port of React's `BrokenRingLoader` (`activity-loaders.css`):
+ * Dashed rotating ring with gentle breathing opacity/scale for search, tools, and scene building.
+ */
+@Composable
+fun BrokenRingLoader(
+    size: androidx.compose.ui.unit.Dp = 16.dp,
+    color: Color = GoldPrimary,
+    modifier: Modifier = Modifier,
+) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "yf_broken_ring")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = 1300,
+                easing = androidx.compose.animation.core.LinearEasing,
+            ),
+        ),
+        label = "ring_angle",
+    )
+    val breathe by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = 910,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+            ),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "ring_breathe",
+    )
+    androidx.compose.foundation.Canvas(modifier = modifier.size(size)) {
+        val scale = 0.88f + 0.12f * breathe
+        val alpha = 0.55f + 0.40f * breathe
+        val strokePx = (this.size.minDimension * 0.085f).coerceAtLeast(1.4.dp.toPx())
+        val radius = (this.size.minDimension * 0.36f) * scale
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val topLeft = androidx.compose.ui.geometry.Offset(cx - radius, cy - radius)
+        val arcSize = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f)
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = strokePx,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+        )
+        // 6 evenly spaced dashed arc segments matching CSS dashed border
+        for (i in 0 until 6) {
+            drawArc(
+                color = color.copy(alpha = alpha),
+                startAngle = angle + i * 60f,
+                sweepAngle = 36f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = stroke,
+            )
+        }
+    }
+}
+
+/**
+ * Backwards-compatible alias delegating to [BrokenRingLoader].
  */
 @Composable
 fun ThinWorkingRingSpinner(
@@ -88,54 +219,50 @@ fun ThinWorkingRingSpinner(
     color: Color = GoldPrimary,
     modifier: Modifier = Modifier,
 ) {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "yf_working_ring")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(
-                durationMillis = 1050,
-                easing = androidx.compose.animation.core.LinearEasing,
+    BrokenRingLoader(size = size, color = color, modifier = modifier)
+}
+
+/**
+ * Stable fixed-height inline Thinking / Working indicator matching React `.yf-kimi-step-trigger`.
+ * Fixed 28.dp row height guarantees zero vertical layout jump as states transition.
+ */
+@Composable
+fun ThinkingStatusRow(
+    label: String,
+    useBrokenRing: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (useBrokenRing) {
+            BrokenRingLoader(size = 16.dp, color = GoldPrimary)
+        } else {
+            OrbitPairLoader(size = 16.dp, color = GoldPrimary)
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
             ),
-        ),
-        label = "ring_angle",
-    )
-    androidx.compose.foundation.Canvas(modifier = modifier.size(size)) {
-        val strokePx = 1.6.dp.toPx()
-        val inset = strokePx / 2f
-        val arcSize = androidx.compose.ui.geometry.Size(this.size.width - strokePx, this.size.height - strokePx)
-        val topLeft = androidx.compose.ui.geometry.Offset(inset, inset)
-        // Subtle track
-        drawArc(
-            color = color.copy(alpha = 0.20f),
-            startAngle = 0f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx),
-        )
-        // Sleek rotating primary arc
-        drawArc(
-            color = color,
-            startAngle = angle,
-            sweepAngle = 115f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = strokePx,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-            ),
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 /**
  * Exact React `.yf-kimi-step-trigger`:
- * Sleek transparent inline row directly under the `YFactory` header — thin animated ring while
- * running (`Wave 1...`, `Wave 2...`, `Writing cited report...`, or `Réflexion...`) or crisp
- * subtle icon when completed, tappable to open `Résumé d'activité`. Zero bulky boxed card.
+ * Sleek transparent inline row directly under the `YFactory` header — fixed 28.dp trigger height
+ * with [OrbitPairLoader] / [BrokenRingLoader] while running or crisp subtle icon when completed,
+ * tappable to open `Résumé d'activité`. Zero bulky boxed card and zero layout jump.
  */
 @Composable
 fun ActivitySummaryCard(
@@ -146,14 +273,18 @@ fun ActivitySummaryCard(
 ) {
     val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
     var expanded by remember { mutableStateOf(false) }
-    val activeStepLabel = remember(summary.steps, summary.headline, isRunning) {
+    val activeRunningStep = remember(summary.steps, isRunning) {
+        if (isRunning) summary.steps.lastOrNull { it.status == "running" } else null
+    }
+    val activeStepLabel = remember(activeRunningStep, summary.headline, isRunning) {
         if (isRunning) {
-            summary.steps.lastOrNull { it.status == "running" }?.label?.takeIf { it.isNotBlank() }
+            activeRunningStep?.label?.takeIf { it.isNotBlank() }
                 ?: summary.headline.ifBlank { strings.activitySummaryTitle }
         } else {
             summary.headline.ifBlank { strings.activitySummaryTitle }
         }
     }
+    val useOrbit = activeRunningStep?.type == "thinking"
 
     Column(
         modifier = modifier
@@ -162,23 +293,33 @@ fun ActivitySummaryCard(
     ) {
         Row(
             modifier = Modifier
+                .height(28.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .clickable {
                     if (onOpenSheet != null) onOpenSheet() else expanded = !expanded
                 }
-                .padding(horizontal = 2.dp, vertical = 5.dp),
+                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (isRunning) {
-                ThinWorkingRingSpinner(size = 15.dp, color = GoldPrimary)
-            } else {
-                Icon(
-                    imageVector = app.yfactory.nativeapp.ui.components.YFIcons.Clock,
-                    contentDescription = null,
-                    tint = TextTertiary,
-                    modifier = Modifier.size(13.5.dp),
-                )
+            Box(
+                modifier = Modifier.size(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isRunning) {
+                    if (useOrbit) {
+                        OrbitPairLoader(size = 16.dp, color = GoldPrimary)
+                    } else {
+                        BrokenRingLoader(size = 16.dp, color = GoldPrimary)
+                    }
+                } else {
+                    Icon(
+                        imageVector = app.yfactory.nativeapp.ui.components.YFIcons.Clock,
+                        contentDescription = null,
+                        tint = TextTertiary,
+                        modifier = Modifier.size(13.5.dp),
+                    )
+                }
             }
             Text(
                 text = activeStepLabel,
@@ -234,11 +375,7 @@ private fun ActivityStepRowItem(step: app.yfactory.nativeapp.data.ysearch.Activi
                 else -> Icons.Rounded.CheckCircle
             }
             if (step.status == "running") {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.5.dp,
-                    color = GoldPrimary,
-                )
+                BrokenRingLoader(size = 13.dp, color = GoldPrimary)
             } else {
                 Icon(
                     imageVector = icon,

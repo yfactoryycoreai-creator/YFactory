@@ -83,20 +83,22 @@ fun StreamingMarkdownText(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        blocks.forEach { block ->
-            when (block) {
-                is MarkdownBlock.Heading -> HeadingBlock(block, sourceByIndex, onCitationClick)
-                is MarkdownBlock.Paragraph -> ParagraphBlock(block.text, sourceByIndex, onCitationClick)
-                is MarkdownBlock.CodeBlock -> CodeBlockCard(block)
-                is MarkdownBlock.BulletItem -> BulletItemBlock(block, sourceByIndex, onCitationClick)
-                is MarkdownBlock.NumberedItem -> NumberedItemBlock(block, sourceByIndex, onCitationClick)
-                is MarkdownBlock.BlockQuote -> BlockQuoteCard(block, sourceByIndex, onCitationClick)
-                is MarkdownBlock.Table -> MarkdownTableBlock(block, sourceByIndex, onCitationClick)
-                MarkdownBlock.HorizontalRule -> HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 6.dp),
-                    thickness = 0.8.dp,
-                    color = ObsidianBorder,
-                )
+        blocks.forEachIndexed { idx, block ->
+            androidx.compose.runtime.key(idx) {
+                when (block) {
+                    is MarkdownBlock.Heading -> HeadingBlock(block, sourceByIndex, onCitationClick)
+                    is MarkdownBlock.Paragraph -> ParagraphBlock(block.text, sourceByIndex, onCitationClick)
+                    is MarkdownBlock.CodeBlock -> CodeBlockCard(block)
+                    is MarkdownBlock.BulletItem -> BulletItemBlock(block, sourceByIndex, onCitationClick)
+                    is MarkdownBlock.NumberedItem -> NumberedItemBlock(block, sourceByIndex, onCitationClick)
+                    is MarkdownBlock.BlockQuote -> BlockQuoteCard(block, sourceByIndex, onCitationClick)
+                    is MarkdownBlock.Table -> MarkdownTableBlock(block, sourceByIndex, onCitationClick)
+                    MarkdownBlock.HorizontalRule -> HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        thickness = 0.8.dp,
+                        color = ObsidianBorder,
+                    )
+                }
             }
         }
     }
