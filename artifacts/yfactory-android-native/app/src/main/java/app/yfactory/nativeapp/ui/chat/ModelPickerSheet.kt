@@ -68,11 +68,13 @@ import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
 
+@androidx.compose.runtime.Immutable
 private data class ModelRowItem(
     val provider: AiProvider,
     val modelId: String,
     val isCustom: Boolean,
     val hasKey: Boolean,
+    val capabilities: List<String>,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,27 +109,36 @@ fun ModelPickerSheet(
             }
             else -> AiProvider.chatProviders
         }
-        providers.flatMap { provider ->
+        val seenCanonical = HashSet<String>()
+        val rows = ArrayList<ModelRowItem>()
+        for (provider in providers) {
             val aliasKeys = (listOf(provider.id) + provider.legacyAliases).distinct()
             val customSet = aliasKeys.flatMap { settings.customModels[it].orEmpty() }.map { it.lowercase() }.toSet()
             val hasKey = provider.id in normalizedConfigured ||
                 app.yfactory.nativeapp.data.model.ProviderCatalog.legacyKeyIdsFor(provider.id).any { it in configuredProviders }
-            settings.modelsFor(provider)
-                .filter { model ->
-                    q.isEmpty() ||
-                        model.lowercase().contains(q) ||
-                        provider.displayName.lowercase().contains(q) ||
-                        provider.shortName.lowercase().contains(q)
-                }
-                .map { model ->
+            val filteredModels = settings.modelsFor(provider)
+            for (model in filteredModels) {
+                if (!app.yfactory.nativeapp.data.model.ChatModelFilter.isChatCompatible(model)) continue
+                if (q.isNotEmpty() &&
+                    !model.lowercase().contains(q) &&
+                    !provider.displayName.lowercase().contains(q) &&
+                    !provider.shortName.lowercase().contains(q)
+                ) continue
+                val canonical = app.yfactory.nativeapp.data.model.ChatModelFilter.canonicalKey(model)
+                val dedupeKey = if (selectedProvider != null) "${provider.id.lowercase()}::$canonical" else canonical
+                if (!seenCanonical.add(dedupeKey)) continue
+                rows.add(
                     ModelRowItem(
                         provider = provider,
                         modelId = model,
                         isCustom = model.lowercase() in customSet,
                         hasKey = hasKey,
-                    )
-                }
-        }.distinctBy { "${it.provider.id.lowercase()}::${it.modelId.lowercase()}" }
+                        capabilities = app.yfactory.nativeapp.data.model.ChatModelFilter.inferCapabilities(model),
+                    ),
+                )
+            }
+        }
+        rows
     }
 
     ModalBottomSheet(
@@ -401,7 +412,7 @@ fun ModelPickerSheet(
                                 )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -417,6 +428,27 @@ fun ModelPickerSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextTertiary,
                                     )
+                                    row.capabilities.take(3).forEach { cap ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (cap == "Reasoning") GoldContainer.copy(alpha = 0.7f)
+                                                    else ObsidianRaised,
+                                                )
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(
+                                                text = cap,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = androidx.compose.ui.unit.TextUnit(9.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                                color = if (cap == "Reasoning") GoldPrimary else TextSecondary,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (row.isCustom) {

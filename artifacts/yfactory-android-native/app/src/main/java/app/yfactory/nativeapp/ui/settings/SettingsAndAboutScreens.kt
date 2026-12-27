@@ -724,7 +724,12 @@ fun SettingsScreen(
                                     title = lang.nativeName,
                                     subtitle = if (lang.isRtl) "${lang.englishName} · RTL" else lang.englishName,
                                     selected = selected,
-                                    onClick = { pendingLangCode = lang.code },
+                                    onClick = {
+                                        pendingLangCode = lang.code
+                                        scope.launch {
+                                            preferencesManager?.setLanguageCode(lang.code)
+                                        }
+                                    },
                                 )
                             }
                         }

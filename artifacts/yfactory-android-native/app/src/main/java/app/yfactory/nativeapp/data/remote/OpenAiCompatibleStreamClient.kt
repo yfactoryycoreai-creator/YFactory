@@ -146,6 +146,7 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                     }
                 BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                     var emittedAny = false
+                    val thinkParser = ThinkTagStreamParser()
                     while (currentCoroutineContext().isActive) {
                         val line = reader.readLine() ?: break
                         val payload = SseParser.extractDataPayload(line) ?: continue
@@ -155,10 +156,31 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                             emit(StreamEvent.Failed("$providerName: $inlineErr"))
                             return@flow
                         }
-                        val delta = SseParser.parseOpenAiDelta(payload)
-                        if (!delta.isNullOrEmpty()) {
-                            emittedAny = true
-                            emit(StreamEvent.Delta(delta))
+                        val chunk = SseParser.parseOpenAiChunk(payload) ?: continue
+                        if (!chunk.thinking.isNullOrEmpty()) {
+                            emit(StreamEvent.ThinkingDelta(chunk.thinking))
+                        }
+                        if (!chunk.text.isNullOrEmpty()) {
+                            thinkParser.push(chunk.text).forEach { ev ->
+                                when (ev) {
+                                    is NormalizedStreamEvent.ThinkingDelta -> emit(StreamEvent.ThinkingDelta(ev.text))
+                                    is NormalizedStreamEvent.AnswerDelta -> {
+                                        emittedAny = true
+                                        emit(StreamEvent.Delta(ev.text))
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    thinkParser.flush().forEach { ev ->
+                        when (ev) {
+                            is NormalizedStreamEvent.ThinkingDelta -> emit(StreamEvent.ThinkingDelta(ev.text))
+                            is NormalizedStreamEvent.AnswerDelta -> {
+                                emittedAny = true
+                                emit(StreamEvent.Delta(ev.text))
+                            }
+                            else -> Unit
                         }
                     }
                     if (!emittedAny && currentCoroutineContext().isActive) {
@@ -224,7 +246,6 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                     success = true,
                     models = emptyList(),
                 )
-                val lowerProvider = providerName.lowercase()
                 val rawIds = data.mapNotNull { el ->
                     when (el) {
                         is kotlinx.serialization.json.JsonPrimitive -> el.contentOrNull?.trim()?.ifEmpty { null }
@@ -233,18 +254,16 @@ class OpenAiCompatibleStreamClient(private val httpClient: OkHttpClient) {
                                 ?: el["name"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
                         else -> null
                     }
-                }.filter { id ->
-                    when {
-                        "openai" in lowerProvider ->
-                            !Regex("^(text-embedding|tts-|whisper-|dall-e|babbage|davinci|omni-moderation)", RegexOption.IGNORE_CASE).containsMatchIn(id)
-                        "groq" in lowerProvider -> !id.startsWith("whisper", ignoreCase = true)
-                        else -> true
-                    }
-                }.distinct().sorted()
+                }
+                val filtered = app.yfactory.nativeapp.data.model.ChatModelFilter
+                    .filterAndDeduplicate(rawIds)
+                    .sorted()
                 val ids = if (includeOpenRouterHeaders) {
-                    (listOf("openrouter/free", "openrouter/auto") + rawIds).distinct()
+                    app.yfactory.nativeapp.data.model.ChatModelFilter.filterAndDeduplicate(
+                        listOf("openrouter/free", "openrouter/auto") + filtered,
+                    )
                 } else {
-                    rawIds
+                    filtered
                 }
                 ModelListResult(success = true, models = ids)
             }

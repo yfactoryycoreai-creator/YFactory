@@ -119,6 +119,7 @@ class AnthropicStreamClient(private val httpClient: OkHttpClient) {
                     }
                 BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                     var emittedAny = false
+                    val thinkParser = ThinkTagStreamParser()
                     while (currentCoroutineContext().isActive) {
                         val line = reader.readLine() ?: break
                         val payload = SseParser.extractDataPayload(line) ?: continue
@@ -128,10 +129,31 @@ class AnthropicStreamClient(private val httpClient: OkHttpClient) {
                             emit(StreamEvent.Failed("Anthropic Claude: $inlineErr"))
                             return@flow
                         }
-                        val delta = SseParser.parseAnthropicDelta(payload)
-                        if (!delta.isNullOrEmpty()) {
-                            emittedAny = true
-                            emit(StreamEvent.Delta(delta))
+                        val chunk = SseParser.parseAnthropicChunk(payload) ?: continue
+                        if (!chunk.thinking.isNullOrEmpty()) {
+                            emit(StreamEvent.ThinkingDelta(chunk.thinking))
+                        }
+                        if (!chunk.text.isNullOrEmpty()) {
+                            thinkParser.push(chunk.text).forEach { ev ->
+                                when (ev) {
+                                    is NormalizedStreamEvent.ThinkingDelta -> emit(StreamEvent.ThinkingDelta(ev.text))
+                                    is NormalizedStreamEvent.AnswerDelta -> {
+                                        emittedAny = true
+                                        emit(StreamEvent.Delta(ev.text))
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    thinkParser.flush().forEach { ev ->
+                        when (ev) {
+                            is NormalizedStreamEvent.ThinkingDelta -> emit(StreamEvent.ThinkingDelta(ev.text))
+                            is NormalizedStreamEvent.AnswerDelta -> {
+                                emittedAny = true
+                                emit(StreamEvent.Delta(ev.text))
+                            }
+                            else -> Unit
                         }
                     }
                     if (!emittedAny && currentCoroutineContext().isActive) {
@@ -177,12 +199,13 @@ class AnthropicStreamClient(private val httpClient: OkHttpClient) {
                 val rootObj = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
                 val dataArr = rootObj?.get("data") as? kotlinx.serialization.json.JsonArray
                     ?: return@withContext ModelListResult(success = true, models = emptyList())
-                val ids = dataArr.mapNotNull { el ->
+                val rawIds = dataArr.mapNotNull { el ->
                     ((el as? kotlinx.serialization.json.JsonObject)?.get("id") as? kotlinx.serialization.json.JsonPrimitive)
                         ?.content
                         ?.trim()
                         ?.ifEmpty { null }
-                }.distinct()
+                }
+                val ids = app.yfactory.nativeapp.data.model.ChatModelFilter.filterAndDeduplicate(rawIds)
                 ModelListResult(success = true, models = ids)
             }
         }.getOrElse {

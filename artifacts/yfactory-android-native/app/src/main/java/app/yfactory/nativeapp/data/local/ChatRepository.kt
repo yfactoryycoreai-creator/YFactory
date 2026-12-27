@@ -88,6 +88,7 @@ class ChatRepository(private val dao: ChatDao) {
         followUpsJson: String?,
         searchMode: String?,
         activitySummaryJson: String?,
+        timelineStepsJson: String? = null,
     ) {
         dao.updateMessageWithResearch(
             id = id,
@@ -97,6 +98,7 @@ class ChatRepository(private val dao: ChatDao) {
             followUpsJson = followUpsJson,
             searchMode = searchMode,
             activitySummaryJson = activitySummaryJson,
+            timelineStepsJson = timelineStepsJson,
         )
     }
 

@@ -125,6 +125,7 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
                     }
                 BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                     var emittedAny = false
+                    val thinkParser = ThinkTagStreamParser()
                     while (currentCoroutineContext().isActive) {
                         val line = reader.readLine() ?: break
                         val payload = SseParser.extractDataPayload(line) ?: continue
@@ -134,10 +135,31 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
                             emit(StreamEvent.Failed("Google Gemini: $inlineErr"))
                             return@flow
                         }
-                        val delta = SseParser.parseGeminiDelta(payload)
-                        if (!delta.isNullOrEmpty()) {
-                            emittedAny = true
-                            emit(StreamEvent.Delta(delta))
+                        val chunk = SseParser.parseGeminiChunk(payload) ?: continue
+                        if (!chunk.thinking.isNullOrEmpty()) {
+                            emit(StreamEvent.ThinkingDelta(chunk.thinking))
+                        }
+                        if (!chunk.text.isNullOrEmpty()) {
+                            thinkParser.push(chunk.text).forEach { ev ->
+                                when (ev) {
+                                    is NormalizedStreamEvent.ThinkingDelta -> emit(StreamEvent.ThinkingDelta(ev.text))
+                                    is NormalizedStreamEvent.AnswerDelta -> {
+                                        emittedAny = true
+                                        emit(StreamEvent.Delta(ev.text))
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    thinkParser.flush().forEach { ev ->
+                        when (ev) {
+                            is NormalizedStreamEvent.ThinkingDelta -> emit(StreamEvent.ThinkingDelta(ev.text))
+                            is NormalizedStreamEvent.AnswerDelta -> {
+                                emittedAny = true
+                                emit(StreamEvent.Delta(ev.text))
+                            }
+                            else -> Unit
                         }
                     }
                     if (!emittedAny && currentCoroutineContext().isActive) {
@@ -183,14 +205,17 @@ class GeminiStreamClient(private val httpClient: OkHttpClient) {
                     success = true,
                     models = emptyList(),
                 )
-                val ids = modelsArray.mapNotNull { el ->
+                val rawIds = modelsArray.mapNotNull { el ->
                     val obj = el.jsonObject
                     val methods = obj["supportedGenerationMethods"]?.jsonArray
                         ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                         .orEmpty()
                     if (methods.isNotEmpty() && "generateContent" !in methods) return@mapNotNull null
                     obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")?.trim()?.ifEmpty { null }
-                }.distinct().sortedDescending()
+                }
+                val ids = app.yfactory.nativeapp.data.model.ChatModelFilter
+                    .filterAndDeduplicate(rawIds)
+                    .sortedDescending()
                 ModelListResult(success = true, models = ids)
             }
         }.getOrElse {

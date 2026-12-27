@@ -8,24 +8,41 @@ package app.yfactory.nativeapp.ui.chat
  *   (no LaTeX math mangling).
  * - Provides fast per-block RTL detection for Arabic/Hebrew mixed with French/English.
  */
+@androidx.compose.runtime.Immutable
 sealed interface MarkdownBlock {
+    @androidx.compose.runtime.Immutable
     data class Heading(val level: Int, val text: String) : MarkdownBlock
+    @androidx.compose.runtime.Immutable
     data class Paragraph(val text: String) : MarkdownBlock
+    @androidx.compose.runtime.Immutable
     data class CodeBlock(val language: String, val code: String, val isClosed: Boolean) : MarkdownBlock
+    @androidx.compose.runtime.Immutable
     data class BulletItem(val text: String, val indent: Int = 0) : MarkdownBlock
+    @androidx.compose.runtime.Immutable
     data class NumberedItem(val number: String, val text: String) : MarkdownBlock
+    @androidx.compose.runtime.Immutable
     data class BlockQuote(val text: String) : MarkdownBlock
+    @androidx.compose.runtime.Immutable
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    @androidx.compose.runtime.Immutable
     data object HorizontalRule : MarkdownBlock
 }
 
+@androidx.compose.runtime.Immutable
 sealed interface InlineSpan {
+    @androidx.compose.runtime.Immutable
     data class Plain(val text: String) : InlineSpan
+    @androidx.compose.runtime.Immutable
     data class Bold(val text: String) : InlineSpan
+    @androidx.compose.runtime.Immutable
     data class Italic(val text: String) : InlineSpan
+    @androidx.compose.runtime.Immutable
     data class BoldItalic(val text: String) : InlineSpan
+    @androidx.compose.runtime.Immutable
     data class Code(val text: String) : InlineSpan
+    @androidx.compose.runtime.Immutable
     data class Strike(val text: String) : InlineSpan
+    @androidx.compose.runtime.Immutable
     data class Link(val label: String, val url: String) : InlineSpan
 }
 

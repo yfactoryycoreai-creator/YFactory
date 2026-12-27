@@ -190,14 +190,50 @@ const MiniAppRunnerModal = lazy(() =>
   import("@/components/miniapps").then((m) => ({ default: m.MiniAppRunnerModal })),
 );
 import {
+  createVoiceNote,
   formatNoteContextForChat,
   listVoiceNotes,
+  searchVoiceNotes,
   type VoiceNoteRecord,
 } from "@/lib/notes";
 const VoiceNotesStudio = lazy(() =>
   import("@/components/notes").then((m) => ({ default: m.VoiceNotesStudio })),
 );
-import { listYMotionProjects } from "@/lib/ymotion";
+import {
+  createBlankScene,
+  createDraftProject,
+  listYMotionProjects,
+  saveYMotionProject,
+} from "@/lib/ymotion";
+import {
+  NATIVE_AGENT_TOOL_DEFINITIONS,
+  buildMobileYFactoryAgentSystemPrompt,
+  executeNativeAgentTool,
+  isNativeAgentTool,
+  type AgentActionCard,
+  type NativeAgentToolHandlers,
+} from "@/lib/agent/nativeAgentTools";
+import {
+  TimelineAccumulator,
+  deserializeTimelineSteps,
+  serializeTimelineSteps,
+  type TimelineStep,
+} from "@/lib/streaming/timelineNormalizer";
+import {
+  canonicalModelId,
+  inferChatCapabilityBadges,
+  isChatCompatibleModelId,
+} from "@/lib/providers/modelFilter";
+import {
+  readChatComposerToggles,
+  readSelectedChatModelKey,
+  writeChatComposerToggles,
+  writeConversationScrollPosition,
+  writeLastActiveConversationId,
+  writeSelectedChatModelKey,
+} from "@/lib/appPreferences";
+import { updateMiniApp } from "@/lib/miniapps";
+import type { StoredAgentActionCard } from "@/lib/chatApi";
 const YMotionStudio = lazy(() =>
   import("@/components/ymotion").then((m) => ({ default: m.YMotionStudio })),
 );
@@ -466,9 +502,11 @@ type ChatMessage = {
   previewImages?: string[];
   generatedImages?: StoredGeneratedImageRef[];
   generatedFiles?: StoredGeneratedFileRef[];
+  actionCards?: StoredAgentActionCard[];
   sources?: StoredChatSource[];
   progressSteps?: ChatProgressStep[];
   activitySteps?: TurnActivityStep[];
+  timelineStepsJson?: string;
   followUps?: string[];
   searchMode?: "off" | "web" | "deep";
   searchModeUsed?: "web" | "deep";
@@ -611,6 +649,10 @@ const ModelPickerItem = memo(function ModelPickerItem({
   keysLabel,
   onSelect,
 }: ModelPickerItemProps) {
+  const badges = useMemo(
+    () => inferChatCapabilityBadges(entry.modelName),
+    [entry.modelName],
+  );
   return (
     <button
       type="button"
@@ -620,11 +662,25 @@ const ModelPickerItem = memo(function ModelPickerItem({
       aria-checked={selected}
     >
       <span className="chat-model-option-main">
-        <span className="chat-model-option-name" dir="ltr">
-          {entry.modelName}
+        <span className="chat-model-option-title-row">
+          <span className="chat-model-option-name" dir="ltr">
+            {entry.modelName}
+          </span>
+          {keyCount > 1 && (
+            <span className="chat-model-keys-pill">{keysLabel}</span>
+          )}
         </span>
-        {keyCount > 1 && (
-          <span className="chat-model-keys-pill">{keysLabel}</span>
+        {badges.length > 0 && (
+          <span className="chat-model-cap-row" dir="ltr">
+            {badges.map((badge) => (
+              <span
+                key={badge}
+                className={`chat-model-cap-tag is-${badge.toLowerCase()}`}
+              >
+                {badge}
+              </span>
+            ))}
+          </span>
         )}
       </span>
       <span
@@ -976,6 +1032,9 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
     ...(m.generatedFiles && m.generatedFiles.length > 0
       ? { generatedFiles: m.generatedFiles }
       : {}),
+    ...(m.actionCards && m.actionCards.length > 0
+      ? { actionCards: m.actionCards }
+      : {}),
     ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
     ...(m.followUps && m.followUps.length > 0 ? { followUps: m.followUps.slice(0, 3) } : {}),
     ...(m.searchMode ? { searchMode: m.searchMode } : m.searchModeUsed ? { searchMode: m.searchModeUsed } : {}),
@@ -991,6 +1050,7 @@ function toStored(list: ChatMessage[]): StoredChatMessage[] {
     ...(m.activitySteps && m.activitySteps.length > 0
       ? { activitySteps: m.activitySteps }
       : {}),
+    ...(m.timelineStepsJson ? { timelineStepsJson: m.timelineStepsJson } : {}),
     ...(typeof m.thinkingDurationMs === "number" && Number.isFinite(m.thinkingDurationMs)
       ? { thinkingDurationMs: m.thinkingDurationMs }
       : {}),
@@ -1213,8 +1273,9 @@ export default function ChatScreen({
   const [models, setModels] = useState<ChatModelOption[]>([]);
   const [vaultKeys, setVaultKeys] = useState<BrowserVaultKeyMetadata[]>([]);
   const [readinessTick, setReadinessTick] = useState(0);
-  const [selModelKey, setSelModelKey] = useState("");
+  const [selModelKey, setSelModelKey] = useState(() => readSelectedChatModelKey() ?? "");
   const [modelPickerSearch, setModelPickerSearch] = useState("");
+  const [modelPickerProvider, setModelPickerProvider] = useState<string>("all");
   const deferredModelPickerSearch = useDeferredValue(modelPickerSearch);
   const [setupKey, setSetupKey] = useState<
     Pick<VaultKey, "provider" | "id"> | null
@@ -1300,9 +1361,18 @@ export default function ChatScreen({
     },
     [conversationCodeVideoAssets, conversationVideoEditSources],
   );
-  const [permissions, setPermissions] = useState<ChatPermissions>(
-    () => ({ ...DEFAULT_CHAT_PERMISSIONS }),
-  );
+  const [permissions, setPermissions] = useState<ChatPermissions>(() => {
+    const saved = readChatComposerToggles();
+    return {
+      ...DEFAULT_CHAT_PERMISSIONS,
+      agent: saved.agentFullAccess,
+      image: saved.canGenerateImages,
+      stories: saved.canAccessStories,
+      connectors: saved.canUseConnectors,
+      videoEdit: false,
+      codeVideo: false,
+    };
+  });
   const effectivePermissions = resolveEffectivePermissions(permissions);
   const togglePermission = useCallback((key: ChatPermissionKey) => {
     setPermissions((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1623,6 +1693,7 @@ export default function ChatScreen({
             pastedContents: m.pastedContents,
             generatedImages: m.generatedImages,
             generatedFiles: m.generatedFiles,
+            actionCards: m.actionCards,
             sources: m.sources,
             ...(m.followUps && m.followUps.length > 0 ? { followUps: m.followUps.slice(0, 3) } : {}),
             ...(m.searchMode ? { searchMode: m.searchMode } : m.searchModeUsed ? { searchMode: m.searchModeUsed } : {}),
@@ -1635,7 +1706,27 @@ export default function ChatScreen({
             progressSteps: m.progressSteps
               ? m.progressSteps.filter((s) => !isLegacyBoilerplateStep(s))
               : undefined,
-            activitySteps: m.activitySteps,
+            activitySteps:
+              m.activitySteps && m.activitySteps.length > 0
+                ? m.activitySteps
+                : m.timelineStepsJson
+                  ? deserializeTimelineSteps(m.timelineStepsJson).map((ts) => ({
+                      id: ts.id,
+                      type:
+                        ts.kind === "thinking"
+                          ? ("thinking" as const)
+                          : ts.kind === "search"
+                            ? ("web_search" as const)
+                            : ts.kind === "file"
+                              ? ("file_created" as const)
+                              : ("tool_call" as const),
+                      label: ts.title,
+                      status: ts.status,
+                      detail: [ts.inputSummary, ts.outputSummary].filter(Boolean).join("\n\n") || undefined,
+                      timestamp: ts.timestamp,
+                    }))
+                  : undefined,
+            timelineStepsJson: m.timelineStepsJson,
             thinkingDurationMs: m.thinkingDurationMs,
             createdAt: m.createdAt,
           })),
@@ -1677,6 +1768,7 @@ export default function ChatScreen({
             setSelModelKey(modelKey(anyOwnerMatch));
           }
         }
+        writeLastActiveConversationId(d.id);
         try {
           window.localStorage.setItem(CONV_STORE_KEY, d.id);
         } catch {
@@ -1687,6 +1779,7 @@ export default function ChatScreen({
         requestAnimationFrame(() => {
           if (threadRef.current) {
             threadRef.current.scrollTop = threadRef.current.scrollHeight;
+            setShowDown(false);
           }
         });
       };
@@ -1740,6 +1833,10 @@ export default function ChatScreen({
 
   const [vaultStatus, setVaultStatus] = useState<VaultStatusSnapshot | null>(null);
   const [ysearchMode, setYsearchMode] = useState<YSearchComposerMode>(() => {
+    const savedToggles = readChatComposerToggles();
+    if (savedToggles.searchMode === "web" || savedToggles.searchMode === "deep") {
+      return savedToggles.searchMode;
+    }
     const def = loadYSearchPreferences().defaultMode;
     const prefFallback: YSearchComposerMode =
       def === "deep" ? "deep" : def === "web" ? "web" : "off";
@@ -1750,8 +1847,24 @@ export default function ChatScreen({
     ysearchModeRef.current = ysearchMode;
   }, [ysearchMode]);
   useEffect(() => {
+    writeChatComposerToggles({
+      agentFullAccess: permissions.agent,
+      canGenerateImages: permissions.image,
+      canAccessStories: permissions.stories,
+      canUseConnectors: permissions.connectors,
+      searchMode: ysearchMode,
+    });
+  }, [
+    permissions.agent,
+    permissions.image,
+    permissions.stories,
+    permissions.connectors,
+    ysearchMode,
+  ]);
+  useEffect(() => {
     if (activeConvId) {
       setSessionActiveConvId(activeConvId);
+      writeLastActiveConversationId(activeConvId);
     }
   }, [activeConvId]);
   const [expandedSourcesMsgIds, setExpandedSourcesMsgIds] = useState<Record<string, boolean>>({});
@@ -1988,6 +2101,17 @@ export default function ChatScreen({
     return () => window.clearTimeout(timer);
   }, [selModelReadiness.readiness, selModelReadiness.retryAfterSec]);
 
+  const pickerProviders = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of models) {
+      if (!isChatCompatibleModelId(entry.modelName)) continue;
+      if (!map.has(entry.provider)) {
+        map.set(entry.provider, entry.providerName || entry.provider);
+      }
+    }
+    return [...map.entries()];
+  }, [models]);
+
   const byProvider = useMemo(() => {
     const q = deferredModelPickerSearch.trim().toLowerCase();
     const providerMap = new Map<
@@ -1995,6 +2119,8 @@ export default function ChatScreen({
       Map<string, { entry: ChatModelOption; keyCount: number }>
     >();
     for (const entry of models) {
+      if (!isChatCompatibleModelId(entry.modelName)) continue;
+      if (modelPickerProvider !== "all" && entry.provider !== modelPickerProvider) continue;
       if (q) {
         const matchModel = entry.modelName.toLowerCase().includes(q);
         const matchProvider = entry.providerName.toLowerCase().includes(q);
@@ -2006,7 +2132,7 @@ export default function ChatScreen({
         modelMap = new Map();
         providerMap.set(entry.provider, modelMap);
       }
-      const dedupeId = entry.modelName.trim().toLowerCase();
+      const dedupeId = canonicalModelId(entry.modelName);
       const existing = modelMap.get(dedupeId);
       if (existing) {
         existing.keyCount += 1;
@@ -2026,7 +2152,7 @@ export default function ChatScreen({
     return [...providerMap.entries()].map(
       ([prov, modelMap]) => [prov, [...modelMap.values()]] as const,
     );
-  }, [models, deferredModelPickerSearch, selModelKey]);
+  }, [models, deferredModelPickerSearch, selModelKey, modelPickerProvider]);
 
   const persistMsgs = useCallback(
     async (
@@ -2416,6 +2542,7 @@ export default function ChatScreen({
     setCachedModelName(entry.modelName);
     setPickerOpen(false);
     void refreshVaultReadiness();
+    writeSelectedChatModelKey(k);
     try {
       window.localStorage.setItem(MODEL_STORE_KEY, k);
       window.localStorage.setItem(MODEL_NAME_STORE_KEY, entry.modelName);
@@ -2474,7 +2601,6 @@ export default function ChatScreen({
     setPastedCards([]);
     setPreviewPastedItem(null);
     setVoiceOverlayOpen(false);
-    setPermissions({ ...DEFAULT_CHAT_PERMISSIONS });
     setFailCode("");
     setCustomErr("");
     setEditId(null);
@@ -2724,6 +2850,10 @@ export default function ChatScreen({
       autoScrollRef.current = false;
     } else if (dist <= 28) {
       autoScrollRef.current = true;
+    }
+
+    if (activeIdRef.current) {
+      writeConversationScrollPosition(activeIdRef.current, currentTop);
     }
 
     setShowDown(dist > 64 && !autoScrollRef.current);
@@ -3506,12 +3636,62 @@ ${candidate}` : candidate));
 
     let liveSteps: ChatProgressStep[] = [];
     let liveActivity: TurnActivityStep[] = [];
+    const timelineAcc = new TimelineAccumulator();
+    const collectedActionCards: StoredAgentActionCard[] = [];
+    const collectedGeneratedImages: StoredGeneratedImageRef[] = [];
     const collectedYSearchSources: YSearchResult[] = [];
     const collectedYSearchResponses: YSearchResponse[] = [];
     let activeSearchModeUsed: "web" | "deep" | undefined = undefined;
     let priorResearchPages: PriorCachedPage[] = [];
     let priorResearchSummary = "";
     let liveReasoningText = "";
+    let activityFlushRaf: number | null = null;
+    let lastActivityFlushAt = 0;
+
+    const flushActivityToUi = () => {
+      activityFlushRaf = null;
+      lastActivityFlushAt = Date.now();
+      if (!isStillActiveSession()) return;
+      const snap = liveActivity;
+      const cardsSnap = collectedActionCards.length > 0 ? [...collectedActionCards] : undefined;
+      const imgsSnap = collectedGeneratedImages.length > 0 ? [...collectedGeneratedImages] : undefined;
+      setMessages((cur) =>
+        cur.map((m) =>
+          m.id === aid
+            ? {
+                ...m,
+                ...(snap.length > 0 ? { activitySteps: snap } : {}),
+                ...(cardsSnap ? { actionCards: cardsSnap } : {}),
+                ...(imgsSnap ? { generatedImages: imgsSnap } : {}),
+              }
+            : m,
+        ),
+      );
+    };
+
+    const scheduleActivityUiSync = (immediate = false) => {
+      if (!isStillActiveSession()) return;
+      if (immediate) {
+        if (activityFlushRaf !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(activityFlushRaf);
+          activityFlushRaf = null;
+        }
+        flushActivityToUi();
+        return;
+      }
+      if (activityFlushRaf !== null) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        activityFlushRaf = window.requestAnimationFrame(() => {
+          if (Date.now() - lastActivityFlushAt < 16) {
+            activityFlushRaf = window.requestAnimationFrame(flushActivityToUi);
+            return;
+          }
+          flushActivityToUi();
+        });
+      } else {
+        flushActivityToUi();
+      }
+    };
 
     const commitLiveSteps = (
       event: Parameters<typeof applyLiveStepEvent>[1],
@@ -3538,12 +3718,36 @@ ${candidate}` : candidate));
       } else {
         return;
       }
-      if (syncUi && isStillActiveSession()) {
-        const snap = liveActivity;
-        setMessages((cur) =>
-          cur.map((m) => (m.id === aid ? { ...m, activitySteps: snap } : m)),
-        );
+      if (syncUi) {
+        scheduleActivityUiSync(false);
       }
+    };
+
+    const buildPersistedTimelineJson = (): string | undefined => {
+      timelineAcc.finalizeAll();
+      const accSteps = timelineAcc.snapshot();
+      const merged: TimelineStep[] = [...accSteps];
+      const existingIds = new Set(merged.map((s) => s.id));
+      for (const act of liveActivity) {
+        if (existingIds.has(act.id)) continue;
+        merged.push({
+          id: act.id,
+          kind:
+            act.type === "thinking"
+              ? "thinking"
+              : act.type === "web_search" || act.type === "page_read"
+                ? "search"
+                : act.type === "file_created"
+                  ? "file"
+                  : "tool",
+          title: act.label,
+          status: act.status,
+          ...(act.query ? { inputSummary: act.query } : {}),
+          ...(act.detail ? { outputSummary: act.detail } : {}),
+          timestamp: act.timestamp ?? Date.now(),
+        });
+      }
+      return merged.length > 0 ? serializeTimelineSteps(merged) : undefined;
     };
 
     setMessages([
@@ -3649,12 +3853,36 @@ ${candidate}` : candidate));
         }
       }
 
-      const activeTools: UnifiedToolDefinition[] = [
-        ...(autoLearnEnabled ? LOCAL_MEMORY_TOOLS : []),
-        ...(activeYSearchMode !== "off" && !shouldPrefetchYSearch ? YSEARCH_TOOLS : []),
-        ...LOCAL_MINIAPP_TOOLS,
-        ...mcpBundle.definitions,
-      ];
+      const mergedToolsMap = new Map<string, UnifiedToolDefinition>();
+      const registerTools = (defs: readonly UnifiedToolDefinition[]) => {
+        for (const def of defs) {
+          if (!mergedToolsMap.has(def.name)) {
+            mergedToolsMap.set(def.name, def);
+          }
+        }
+      };
+      if (permissionsAtSend.agent) {
+        registerTools(NATIVE_AGENT_TOOL_DEFINITIONS);
+      }
+      if (autoLearnEnabled) registerTools(LOCAL_MEMORY_TOOLS);
+      if (activeYSearchMode !== "off" && !shouldPrefetchYSearch) registerTools(YSEARCH_TOOLS);
+      registerTools(LOCAL_MINIAPP_TOOLS);
+      registerTools(mcpBundle.definitions);
+      const activeTools: UnifiedToolDefinition[] = [...mergedToolsMap.values()];
+
+      if (permissionsAtSend.agent) {
+        const mobileAgentDirective = buildMobileYFactoryAgentSystemPrompt(locale);
+        finalReqMsgs =
+          finalReqMsgs[0]?.role === "system"
+            ? [
+                {
+                  ...finalReqMsgs[0],
+                  content: `${finalReqMsgs[0].content}\n\n${mobileAgentDirective}`,
+                },
+                ...finalReqMsgs.slice(1),
+              ]
+            : [{ role: "system", content: mobileAgentDirective }, ...finalReqMsgs];
+      }
 
       {
         const yappsDirective = buildMiniAppsSystemPrompt(editingMiniApp);
@@ -3995,11 +4223,14 @@ ${candidate}` : candidate));
               if (liveReasoningText.length < 4000) {
                 liveReasoningText = (liveReasoningText + chunk).slice(0, 4000);
               }
+              timelineAcc.ingest({ type: "ThinkingDelta", text: chunk });
+              const thinkSteps = timelineAcc.snapshot().filter((s) => s.kind === "thinking");
+              const latestThink = thinkSteps[thinkSteps.length - 1];
               upsertActivity({
-                id: "thinking",
+                id: latestThink?.id ?? "thinking",
                 type: "thinking",
                 status: "running",
-                label: tr("جارٍ التفكير...", "Réflexion...", "Thinking..."),
+                label: latestThink?.title ?? tr("جارٍ التفكير...", "Réflexion...", "Thinking..."),
                 detail: liveReasoningText.trim(),
               });
             },
@@ -4011,14 +4242,14 @@ ${candidate}` : candidate));
               if (!hasReceivedDelta) {
                 hasReceivedDelta = true;
                 firstTokenAt = Date.now();
+                timelineAcc.ingest({ type: "AnswerDelta", text: chunk });
                 if (liveReasoningText.trim()) {
-                  upsertActivity({
-                    id: "thinking",
-                    type: "thinking",
-                    status: "done",
-                    label: tr("ملخص التفكير", "Réflexion", "Thought process"),
-                    detail: liveReasoningText.trim(),
-                  });
+                  liveActivity = liveActivity.map((s) =>
+                    s.type === "thinking" && s.status === "running"
+                      ? { ...s, status: "done" as const }
+                      : s,
+                  );
+                  scheduleActivityUiSync(false);
                 }
                 if (liveActivity.some((s) => s.id === "retry" && s.status === "running")) {
                   upsertActivity({
@@ -4071,6 +4302,229 @@ ${candidate}` : candidate));
           // Non-fatal if IndexedDB checkpoints are unavailable.
         }
 
+        const nativeAgentHandlers: NativeAgentToolHandlers = {
+          webSearch: async (query, deep) => {
+            const res = await runMultiSourceSearch(query, {
+              mode: deep ? "deep" : "auto",
+              maxResults: deep ? 25 : 8,
+              priorCachedPages: priorResearchPages,
+              priorMemorySummary: priorResearchSummary,
+              signal: ctrl.signal,
+            });
+            if (res.results.length > 0) {
+              collectedYSearchSources.push(...res.results);
+              activeSearchModeUsed = deep ? "deep" : activeSearchModeUsed ?? "web";
+            }
+            if (res.results.length > 0 || res.pages.length > 0) {
+              collectedYSearchResponses.push(res);
+            }
+            const lines = res.results.slice(0, 8).map(
+              (r, idx) => `[${idx + 1}] ${r.title} (${r.domain}) — ${r.url}\n${(r.snippet ?? "").slice(0, 220)}`,
+            );
+            return {
+              sourceCount: res.results.length,
+              summary:
+                lines.length > 0
+                  ? lines.join("\n\n")
+                  : `Search for "${query}" returned 0 live web sources.`,
+            };
+          },
+          createOrUpdateYApp: async (args) => {
+            if (args.appId) {
+              const updated = await updateMiniApp({
+                appId: args.appId,
+                title: args.title,
+                description: args.description,
+                htmlCode: args.html,
+              });
+              setMiniAppsRefreshSeq((n) => n + 1);
+              return { id: updated.id, title: updated.title, op: "updated" };
+            }
+            const created = await createMiniApp({
+              title: args.title,
+              description: args.description ?? "",
+              htmlCode: args.html,
+              category: "other",
+            });
+            setMiniAppsRefreshSeq((n) => n + 1);
+            return { id: created.id, title: created.title, op: "created" };
+          },
+          createMotionProject: async (args) => {
+            const pipeline =
+              args.track === "documentary"
+                ? "documentary"
+                : args.track === "storyboard"
+                  ? "cinematic"
+                  : "explainer";
+            const lang = args.language?.toLowerCase().startsWith("ar")
+              ? "ar"
+              : isAr
+                ? "ar"
+                : "en";
+            const draftProj = createDraftProject({
+              topic: args.topic || args.title,
+              title: args.title,
+              pipeline,
+              aspectRatio: args.aspectRatio === "16:9" ? "16:9" : "9:16",
+              language: lang,
+            });
+            const scenesInput =
+              args.scenes && args.scenes.length > 0
+                ? args.scenes
+                : [
+                    {
+                      title: args.title,
+                      narration: args.topic || args.title,
+                      visualQuery: args.topic || args.title,
+                      durationSec: 6,
+                    },
+                  ];
+            draftProj.scenes = scenesInput.map((sc, idx) => {
+              const blank = createBlankScene(idx, { pipeline, language: lang });
+              return {
+                ...blank,
+                caption: sc.title || blank.caption,
+                narration: sc.narration || "",
+                visualQuery: sc.visualQuery || sc.title || args.topic,
+                visualPrompt: sc.cameraPrompt || sc.visualQuery || sc.narration || "",
+                durationSec:
+                  typeof sc.durationSec === "number" && sc.durationSec >= 2 && sc.durationSec <= 20
+                    ? sc.durationSec
+                    : 6,
+              };
+            });
+            if (args.scriptCode) {
+              draftProj.storyBible = {
+                ...draftProj.storyBible,
+                styleNotes: `${draftProj.storyBible.styleNotes}\n\n${args.scriptCode.slice(0, 4000)}`,
+              };
+            }
+            draftProj.stage = "script_review";
+            const saved = await saveYMotionProject(draftProj);
+            setYMotionRefreshSeq((n) => n + 1);
+            return { id: saved.id, title: saved.title, sceneCount: saved.scenes.length };
+          },
+          manageYNotes: async (args) => {
+            if (args.action === "create") {
+              const content = (args.content ?? "").trim();
+              const created = await createVoiceNote({
+                title: (args.title ?? "").trim() || content.slice(0, 60) || "YFactory Note",
+                sourceType: "pasted",
+                language: isAr ? "ar" : "en",
+                transcript: content,
+                summary: content.slice(0, 320),
+                tags: ["agent"],
+              });
+              setNotesRefreshSeq((n) => n + 1);
+              return { id: created.id, summary: `Saved note "${created.title}" (id: ${created.id}) in YNotes.` };
+            }
+            if (args.action === "search" && args.query) {
+              const hits = await searchVoiceNotes(args.query, { limit: 8 });
+              return {
+                summary:
+                  hits.length > 0
+                    ? hits.map((n) => `- ${n.title}: ${(n.summary || n.transcript).slice(0, 180)}`).join("\n")
+                    : `No YNotes matched "${args.query}".`,
+              };
+            }
+            const notes = await listVoiceNotes();
+            return {
+              summary:
+                notes.length > 0
+                  ? notes.slice(0, 10).map((n) => `- ${n.title}: ${(n.summary || n.transcript).slice(0, 160)}`).join("\n")
+                  : "YNotes is currently empty.",
+            };
+          },
+          manageMyStories: async (args) => {
+            if (!user?.uid) {
+              return { summary: "Sign in to access My Stories." };
+            }
+            if (args.action === "list") {
+              const stories = await listStories();
+              return {
+                summary:
+                  stories.length > 0
+                    ? stories.slice(0, 10).map((s) => `- ${s.storyName} (id: ${s.storyId})`).join("\n")
+                    : "No stories found in My Stories.",
+              };
+            }
+            const title = (args.title ?? args.sceneTitle ?? "New Story").trim();
+            const promptText = (args.imagePrompt || args.topic || args.narration || title).trim();
+            const res = await createAndImportStory({
+              title,
+              language: isAr ? "ar" : isFr ? "fr" : "en",
+              scenes: [
+                {
+                  prompt: promptText,
+                  narration: args.narration || args.topic || title,
+                  ...(args.motionPrompt ? { motionPrompt: args.motionPrompt } : {}),
+                },
+              ],
+            });
+            return {
+              id: res.storyId,
+              title: res.storyName,
+              summary: `Saved story "${res.storyName}" (id: ${res.storyId}) in My Stories.`,
+            };
+          },
+          generateImage: async (args) => {
+            const safeRatio =
+              args.aspectRatio === "16:9" ||
+              args.aspectRatio === "9:16" ||
+              args.aspectRatio === "1:1"
+                ? args.aspectRatio
+                : "1:1";
+            const batch = await generateImagesBatch({
+              prompts: [{ prompt: args.prompt, label: args.style || "Agent visual" }],
+              aspectRatio: safeRatio,
+              signal: ctrl.signal,
+            });
+            const first = batch.assets[0];
+            if (first) {
+              return {
+                provider: first.provider || "image",
+                summary: `Generated image "${first.label}" (${first.ref}) using ${first.provider || "configured provider"}.`,
+              };
+            }
+            return {
+              summary:
+                batch.failed.length > 0
+                  ? `Image generation failed (${batch.failed[0]?.error ?? "check image API key in Settings"}).`
+                  : "No image returned by provider.",
+            };
+          },
+          callMcpTool: async (args) => {
+            const matchedRoute =
+              mcpBundle.routeMap.get(args.toolName) ??
+              [...mcpBundle.routeMap.values()].find(
+                (r) =>
+                  r.originalToolName.toLowerCase() === args.toolName.toLowerCase() &&
+                  (!args.serverName ||
+                    r.server.name.toLowerCase().includes(args.serverName.toLowerCase())),
+              );
+            if (!matchedRoute) {
+              return {
+                output: `No connected MCP tool named "${args.toolName}" found.`,
+                isError: true,
+              };
+            }
+            const resolvedSecrets = await resolveMcpServerSecrets(
+              matchedRoute.server.id,
+              matchedRoute.server,
+            );
+            const res = await callRemoteMcpTool(
+              toRemoteMcpConfig(matchedRoute.server, resolvedSecrets),
+              matchedRoute.originalToolName,
+              args.arguments ?? {},
+              ctrl.signal,
+            );
+            return {
+              output: res.contentText.slice(0, 4500) || (res.isError ? "MCP error" : "OK"),
+              isError: Boolean(res.isError),
+            };
+          },
+        };
+
         const toolResultMessages: ChatMessageInput[] = [];
         for (const tc of toolCalls) {
           if (ctrl.signal.aborted) {
@@ -4078,6 +4532,60 @@ ${candidate}` : candidate));
               void markCheckpointStatus(agentCheckpointId, "failed").catch(() => {});
             }
             throw new ChatStreamAbortedError();
+          }
+
+          if (isNativeAgentTool(tc.name)) {
+            const toolRes = await executeNativeAgentTool(tc, nativeAgentHandlers, {
+              locale,
+              onTimelineEvent: (ev) => {
+                timelineAcc.ingest(ev);
+                if (ev.type === "ToolStart") {
+                  upsertActivity({
+                    id: ev.id,
+                    type:
+                      ev.category === "search"
+                        ? "web_search"
+                        : ev.category === "file"
+                          ? "file_created"
+                          : "tool_call",
+                    status: "running",
+                    label: ev.title,
+                    ...(ev.inputSummary ? { detail: ev.inputSummary } : {}),
+                  });
+                } else if (ev.type === "ToolEnd") {
+                  upsertActivity({
+                    id: ev.id,
+                    type:
+                      ev.category === "search"
+                        ? "web_search"
+                        : ev.category === "file"
+                          ? "file_created"
+                          : "tool_call",
+                    status: ev.isError ? "error" : "done",
+                    label: ev.title || ev.toolName,
+                    ...(ev.outputSummary ? { detail: ev.outputSummary } : {}),
+                  });
+                }
+              },
+              onActionCard: (card: AgentActionCard) => {
+                if (card.kind === "yapp" || card.kind === "ymotion") {
+                  collectedActionCards.push({
+                    kind: card.kind,
+                    id: card.targetId,
+                    title: card.title,
+                    ...(card.subtitle ? { subtitle: card.subtitle } : {}),
+                  });
+                  scheduleActivityUiSync(false);
+                }
+              },
+            });
+            toolResultMessages.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: toolRes.outputText.slice(0, 9000),
+            });
+            continue;
           }
 
           if (isLocalMemoryTool(tc.name)) {
@@ -4679,9 +5187,14 @@ ${candidate}` : candidate));
         }
       }
       // Settle any lingering running activity entries cleanly
+      if (activityFlushRaf !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(activityFlushRaf);
+        activityFlushRaf = null;
+      }
       liveActivity = liveActivity.map((s) =>
         s.status === "running" ? { ...s, status: "done" as const } : s,
       );
+      const persistedTimelineJson = buildPersistedTimelineJson();
       if (fileCreationCancelled) parsedCmd = null;
       finalMsgs = [
         ...hist,
@@ -4702,7 +5215,11 @@ ${candidate}` : candidate));
                 searchMode: "off" as const,
                 isDeepResearch: false,
               }),
+          ...(collectedGeneratedImages.length > 0
+            ? { generatedImages: collectedGeneratedImages }
+            : {}),
           ...(builtFileRefs.length > 0 ? { generatedFiles: builtFileRefs } : {}),
+          ...(collectedActionCards.length > 0 ? { actionCards: collectedActionCards } : {}),
           ...(collectedMemoryEvents.length > 0
             ? { memoryEvents: collectedMemoryEvents }
             : {}),
@@ -4714,6 +5231,7 @@ ${candidate}` : candidate));
             : {}),
           ...(liveSteps.length > 0 ? { progressSteps: liveSteps } : {}),
           ...(liveActivity.length > 0 ? { activitySteps: liveActivity } : {}),
+          ...(persistedTimelineJson ? { timelineStepsJson: persistedTimelineJson } : {}),
           thinkingDurationMs,
           ...(fileCreationCancelled ? { stopped: true } : {}),
           ...(parsedCmd
@@ -4726,6 +5244,10 @@ ${candidate}` : candidate));
       hasAssistantInFinal = true;
       if (isStillActiveSession()) setMessages(finalMsgs);
     } catch (err) {
+      if (activityFlushRaf !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(activityFlushRaf);
+        activityFlushRaf = null;
+      }
       if (agentCheckpointId) {
         void markCheckpointStatus(agentCheckpointId, "failed").catch(() => {});
       }
@@ -4768,6 +5290,7 @@ ${candidate}` : candidate));
           ? { ...s, status: aborted ? ("done" as const) : ("error" as const) }
           : s,
       );
+      const partialTimelineJson = buildPersistedTimelineJson();
 
       const cleanPartial = aborted
         ? frozenDisplayed.trim() || stripStreamingActionBlocks(acc)
@@ -4789,6 +5312,7 @@ ${candidate}` : candidate));
             modelName: modelLabel,
             feedback: null,
             ...(partialSources.length > 0 ? { sources: partialSources } : {}),
+            ...(collectedActionCards.length > 0 ? { actionCards: collectedActionCards } : {}),
             ...(activeSearchModeUsed
               ? {
                   searchMode: activeSearchModeUsed,
@@ -4798,6 +5322,7 @@ ${candidate}` : candidate));
               : {}),
             ...(liveSteps.length > 0 ? { progressSteps: liveSteps } : {}),
             ...(liveActivity.length > 0 ? { activitySteps: liveActivity } : {}),
+            ...(partialTimelineJson ? { timelineStepsJson: partialTimelineJson } : {}),
             thinkingDurationMs,
             ...(aborted ? { stopped: true } : {}),
             createdAt: ats,
@@ -6438,29 +6963,12 @@ ${candidate}` : candidate));
                         setMiniAppsRefreshSeq((n) => n + 1);
                       }}
                       data-testid="quick-open-yapps"
-                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 transition hover:bg-white/10"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/10 bg-[#13151B] px-4 text-sm font-medium text-zinc-100 transition hover:border-white/20 hover:bg-[#191C24]"
                       style={{ touchAction: "manipulation" }}
                     >
                       <LayoutGrid size={16} className="text-amber-400" aria-hidden="true" />
                       <span>
-                        {isArChat ? "تطبيقاتي (YApps)" : isFrChat ? "YApps" : "YApps"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConvsOpen(false);
-                        setActiveProjectHubId(null);
-                        setChatView("ynotes");
-                        setNotesRefreshSeq((n) => n + 1);
-                      }}
-                      data-testid="quick-open-ynotes"
-                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 transition hover:bg-white/10"
-                      style={{ touchAction: "manipulation" }}
-                    >
-                      <Mic size={16} className="text-amber-400" aria-hidden="true" />
-                      <span>
-                        {isArChat ? "الملاحظات (YNotes)" : isFrChat ? "YNotes" : "YNotes"}
+                        {isArChat ? "تطبيقاتي (YApps)" : "YApps"}
                       </span>
                     </button>
                     <button
@@ -6472,12 +6980,29 @@ ${candidate}` : candidate));
                         setYMotionRefreshSeq((n) => n + 1);
                       }}
                       data-testid="quick-open-ymotion"
-                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 text-sm font-medium text-zinc-100 transition hover:bg-white/10"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-amber-400/35 bg-[#16181F] px-4 text-sm font-medium text-zinc-50 transition hover:border-amber-400/55 hover:bg-[#1C1F28]"
                       style={{ touchAction: "manipulation" }}
                     >
                       <Clapperboard size={16} className="text-amber-400" aria-hidden="true" />
                       <span>
-                        {isArChat ? "الفيديو (YMotion)" : isFrChat ? "YMotion" : "YMotion"}
+                        {isArChat ? "الفيديو (YMotion)" : "YMotion"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConvsOpen(false);
+                        setActiveProjectHubId(null);
+                        setChatView("ynotes");
+                        setNotesRefreshSeq((n) => n + 1);
+                      }}
+                      data-testid="quick-open-ynotes"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/10 bg-[#13151B] px-4 text-sm font-medium text-zinc-100 transition hover:border-white/20 hover:bg-[#191C24]"
+                      style={{ touchAction: "manipulation" }}
+                    >
+                      <Mic size={16} className="text-amber-400" aria-hidden="true" />
+                      <span>
+                        {isArChat ? "الملاحظات (YNotes)" : "YNotes"}
                       </span>
                     </button>
                   </div>
@@ -6886,6 +7411,57 @@ ${candidate}` : candidate));
 
                           return null;
                         })()}
+
+                        {msg.actionCards && msg.actionCards.length > 0 && (
+                          <div className="yf-agent-action-cards" data-testid="chat-agent-action-cards">
+                            {msg.actionCards.map((card) => {
+                              const isYApp = card.kind === "yapp";
+                              const ctaLabel = isArChat
+                                ? isYApp
+                                  ? "فتح في YApps"
+                                  : "فتح في YMotion"
+                                : isFrChat
+                                  ? isYApp
+                                    ? "Ouvrir dans YApps"
+                                    : "Ouvrir dans YMotion"
+                                  : isYApp
+                                    ? "Open in YApps"
+                                    : "Open in YMotion";
+                              return (
+                                <button
+                                  key={`${card.kind}_${card.id}`}
+                                  type="button"
+                                  className="yf-agent-action-card"
+                                  data-testid={`agent-card-${card.kind}-${card.id}`}
+                                  onClick={() => {
+                                    setConvsOpen(false);
+                                    setActiveProjectHubId(null);
+                                    if (isYApp) {
+                                      setChatView("yapps");
+                                      setMiniAppsRefreshSeq((n) => n + 1);
+                                    } else {
+                                      setChatView("ymotion");
+                                      setYMotionRefreshSeq((n) => n + 1);
+                                    }
+                                  }}
+                                >
+                                  <span className="yf-agent-action-card-icon" aria-hidden="true">
+                                    {isYApp ? <LayoutGrid size={16} /> : <Clapperboard size={16} />}
+                                  </span>
+                                  <span className="yf-agent-action-card-body">
+                                    <span className="yf-agent-action-card-title" dir="auto">
+                                      {card.title}
+                                    </span>
+                                    <span className="yf-agent-action-card-cta">
+                                      {ctaLabel}
+                                    </span>
+                                  </span>
+                                  <ChevronRight size={16} className="yf-agent-action-card-arrow" aria-hidden="true" />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
 
                         {(msg.text.trim().length > 0 ||
                           (msg.generatedFiles && msg.generatedFiles.length > 0) ||
@@ -8226,58 +8802,6 @@ ${candidate}` : candidate));
                   {connectedDevCount > 0 ? ` (${connectedDevCount})` : ""}
                 </span>
               </button>
-              <button
-                type="button"
-                className={`chat-mode-pill ${
-                  permissions.videoEdit
-                    ? "is-active"
-                    : permissions.agent
-                      ? "is-inherited"
-                      : ""
-                }`}
-                aria-pressed={effectivePermissions.canVideoEdit}
-                onClick={() => {
-                  togglePermission("videoEdit");
-                  requestAnimationFrame(() => inputRef.current?.focus());
-                }}
-                disabled={sending}
-                data-testid="button-chat-pill-video-edit"
-              >
-                <Scissors size={14} aria-hidden="true" />
-                <span>
-                  {isArChat
-                    ? "مونتاج الفيديو"
-                    : isFrChat
-                      ? "Montage vidéo"
-                      : "Video Edit"}
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`chat-mode-pill ${
-                  permissions.codeVideo
-                    ? "is-active"
-                    : permissions.agent
-                      ? "is-inherited"
-                      : ""
-                }`}
-                aria-pressed={effectivePermissions.canCodeVideo}
-                onClick={() => {
-                  togglePermission("codeVideo");
-                  requestAnimationFrame(() => inputRef.current?.focus());
-                }}
-                disabled={sending}
-                data-testid="button-chat-pill-code-video"
-              >
-                <FileCode2 size={14} aria-hidden="true" />
-                <span>
-                  {isArChat
-                    ? "فيديو بالكود"
-                    : isFrChat
-                      ? "Vidéo par code"
-                      : "Code Video"}
-                </span>
-              </button>
               {effectivePermissions.canStories && (
                 <button
                   type="button"
@@ -8609,19 +9133,38 @@ ${candidate}` : candidate));
                 }
                 dir="auto"
                 data-testid="input-chat-model-search"
-                style={{
-                  width: "100%",
-                  minHeight: 40,
-                  padding: "0 12px",
-                  borderRadius: 10,
-                  border: "1px solid var(--app-separator)",
-                  background: "var(--app-surface)",
-                  color: "var(--app-text)",
-                  fontSize: 15,
-                  outline: "none",
-                  boxSizing: "border-box",
-                }}
+                className="chat-model-search-input"
               />
+              {pickerProviders.length > 1 && (
+                <div
+                  className="chat-model-provider-tabs"
+                  role="tablist"
+                  aria-label={isArChat ? "المزوّدون" : isFrChat ? "Fournisseurs" : "Providers"}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={modelPickerProvider === "all"}
+                    className={`chat-model-provider-tab ${modelPickerProvider === "all" ? "is-active" : ""}`}
+                    onClick={() => setModelPickerProvider("all")}
+                  >
+                    {isArChat ? "الكل" : isFrChat ? "Tous" : "All"}
+                  </button>
+                  {pickerProviders.map(([provId, provLabel]) => (
+                    <button
+                      key={provId}
+                      type="button"
+                      role="tab"
+                      aria-selected={modelPickerProvider === provId}
+                      className={`chat-model-provider-tab ${modelPickerProvider === provId ? "is-active" : ""}`}
+                      onClick={() => setModelPickerProvider(provId)}
+                      dir="ltr"
+                    >
+                      {provLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {(vaultStatus?.state === "locked" ||

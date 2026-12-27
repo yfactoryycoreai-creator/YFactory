@@ -65,6 +65,12 @@ data class AppSettings(
     val authServerUrl: String = "",
     val profilePhotoUrl: String = "",
     val chatDraftText: String = "",
+    val lastActiveConversationId: String = "",
+    val lastScrollIndex: Int = 0,
+    val lastScrollOffset: Int = 0,
+    val composerImageMode: Boolean = false,
+    val composerStoriesMode: Boolean = false,
+    val composerConnectorsMode: Boolean = false,
 ) {
     val activeProvider: AiProvider get() = AiProvider.fromId(activeProviderId)
     val routingConfig: ProviderRoutingConfig get() = ProviderRoutingConfig.fromJson(routingConfigJson)
@@ -95,10 +101,7 @@ data class AppSettings(
         val fetched = aliasKeys.flatMap { fetchedModels[it].orEmpty() }
         // Prefer live discovered models whenever synced; keep static defaults only as offline fallback
         val primaryPool = if (fetched.isNotEmpty()) custom + fetched else custom + provider.defaultModels
-        return primaryPool
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
+        return app.yfactory.nativeapp.data.model.ChatModelFilter.filterAndDeduplicate(primaryPool)
     }
 
     companion object {
@@ -185,18 +188,34 @@ class PreferencesManager(private val context: Context) {
             authServerUrl = "",
             profilePhotoUrl = prefs[KEY_PROFILE_PHOTO_URL].orEmpty(),
             chatDraftText = prefs[KEY_CHAT_DRAFT].orEmpty(),
+            lastActiveConversationId = prefs[KEY_LAST_CONVERSATION_ID].orEmpty(),
+            lastScrollIndex = prefs[KEY_LAST_SCROLL_INDEX] ?: 0,
+            lastScrollOffset = prefs[KEY_LAST_SCROLL_OFFSET] ?: 0,
+            composerImageMode = prefs[KEY_COMPOSER_IMAGE_MODE] ?: false,
+            composerStoriesMode = prefs[KEY_COMPOSER_STORIES_MODE] ?: false,
+            composerConnectorsMode = prefs[KEY_COMPOSER_CONNECTORS_MODE] ?: false,
         )
     }
 
+    /**
+     * Durable non-cancellable DataStore write on Dispatchers.IO so settings, language,
+     * model selection, and toggles NEVER drop on rapid navigation or app kill.
+     */
+    private suspend fun safeEdit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            context.dataStore.edit { prefs -> block(prefs) }
+        }
+    }
+
     suspend fun setActiveModel(provider: AiProvider, modelId: String) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_PROVIDER] = provider.id
             prefs[KEY_MODEL] = modelId.trim()
         }
     }
 
     suspend fun setActiveImageModel(providerId: String, modelId: String) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_IMAGE_PROVIDER] = providerId.trim()
             prefs[KEY_IMAGE_MODEL] = modelId.trim()
         }
@@ -205,21 +224,21 @@ class PreferencesManager(private val context: Context) {
     suspend fun setHiggsfieldLink(accountLabel: String, workspaceUrl: String) {
         val cleanedUrl = workspaceUrl.trim()
         val safeUrl = if (cleanedUrl.startsWith("https://")) cleanedUrl else AppSettings.DEFAULT_HIGGSFIELD_URL
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_HIGGSFIELD_LABEL] = accountLabel.trim().take(80)
             prefs[KEY_HIGGSFIELD_URL] = safeUrl
         }
     }
 
     suspend fun clearHiggsfieldLink() {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs.remove(KEY_HIGGSFIELD_LABEL)
             prefs[KEY_HIGGSFIELD_URL] = AppSettings.DEFAULT_HIGGSFIELD_URL
         }
     }
 
     suspend fun setSearchMode(mode: SearchMode) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             if (mode == SearchMode.AGENT) {
                 prefs[KEY_AGENT_ENABLED] = true
             } else {
@@ -229,14 +248,40 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setAgentEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_AGENT_ENABLED] = enabled
             if (prefs[KEY_SEARCH_MODE] == SearchMode.AGENT.id) prefs[KEY_SEARCH_MODE] = SearchMode.OFF.id
         }
     }
 
+    suspend fun setComposerImageMode(enabled: Boolean) {
+        safeEdit { prefs -> prefs[KEY_COMPOSER_IMAGE_MODE] = enabled }
+    }
+
+    suspend fun setComposerStoriesMode(enabled: Boolean) {
+        safeEdit { prefs -> prefs[KEY_COMPOSER_STORIES_MODE] = enabled }
+    }
+
+    suspend fun setComposerConnectorsMode(enabled: Boolean) {
+        safeEdit { prefs -> prefs[KEY_COMPOSER_CONNECTORS_MODE] = enabled }
+    }
+
+    suspend fun setLastActiveConversation(conversationId: String?) {
+        safeEdit { prefs ->
+            val clean = conversationId?.trim().orEmpty()
+            if (clean.isEmpty()) prefs.remove(KEY_LAST_CONVERSATION_ID) else prefs[KEY_LAST_CONVERSATION_ID] = clean
+        }
+    }
+
+    suspend fun setLastScrollPosition(index: Int, offset: Int) {
+        safeEdit { prefs ->
+            prefs[KEY_LAST_SCROLL_INDEX] = index.coerceAtLeast(0)
+            prefs[KEY_LAST_SCROLL_OFFSET] = offset.coerceAtLeast(0)
+        }
+    }
+
     suspend fun setCustomBaseUrl(providerId: String, baseUrl: String) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             val current = decodeStringMap(prefs[KEY_BASE_URLS]).toMutableMap()
             val cleaned = baseUrl.trim().trimEnd('/')
             if (cleaned.isEmpty()) current.remove(providerId) else current[providerId] = cleaned
@@ -247,7 +292,7 @@ class PreferencesManager(private val context: Context) {
     suspend fun addCustomModel(providerId: String, modelId: String) {
         val cleaned = modelId.trim()
         if (cleaned.isEmpty()) return
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             val current = decodeStringListMap(prefs[KEY_CUSTOM_MODELS]).toMutableMap()
             val list = (listOf(cleaned) + current[providerId].orEmpty()).distinct()
             current[providerId] = list
@@ -256,7 +301,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun removeCustomModel(providerId: String, modelId: String) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             val current = decodeStringListMap(prefs[KEY_CUSTOM_MODELS]).toMutableMap()
             val list = current[providerId].orEmpty().filterNot { it == modelId }
             if (list.isEmpty()) current.remove(providerId) else current[providerId] = list
@@ -265,57 +310,59 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setFetchedModels(providerId: String, models: List<String>) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             val current = decodeStringListMap(prefs[KEY_FETCHED_MODELS]).toMutableMap()
-            current[providerId] = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(350)
+            current[providerId] = app.yfactory.nativeapp.data.model.ChatModelFilter
+                .filterAndDeduplicate(models)
+                .take(350)
             prefs[KEY_FETCHED_MODELS] = json.encodeToString(current)
         }
     }
 
     suspend fun setSystemPrompt(prompt: String) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_SYSTEM_PROMPT] = prompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
         }
     }
 
     suspend fun setAgentFullAccess(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_FULL_ACCESS] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_FULL_ACCESS] = enabled }
     }
 
     suspend fun setAgentAllowImage(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_IMAGE] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_ALLOW_IMAGE] = enabled }
     }
 
     suspend fun setAgentConnectStories(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_CONNECT_STORIES] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_CONNECT_STORIES] = enabled }
     }
 
     suspend fun setAgentAllowVideo(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_VIDEO] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_ALLOW_VIDEO] = enabled }
     }
 
     suspend fun setAgentAllowSearch(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_SEARCH] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_ALLOW_SEARCH] = enabled }
     }
 
     suspend fun setAgentAllowYApps(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_YAPPS] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_ALLOW_YAPPS] = enabled }
     }
 
     suspend fun setAgentAllowYNotes(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_YNOTES] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_ALLOW_YNOTES] = enabled }
     }
 
     suspend fun setAgentAllowConnectors(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AGENT_ALLOW_CONNECTORS] = enabled }
+        safeEdit { prefs -> prefs[KEY_AGENT_ALLOW_CONNECTORS] = enabled }
     }
 
     suspend fun setAutoMemoryEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AUTO_MEMORY] = enabled }
+        safeEdit { prefs -> prefs[KEY_AUTO_MEMORY] = enabled }
     }
 
     suspend fun setUserDisplayName(name: String) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_USER_DISPLAY_NAME] = name.trim().take(60).ifEmpty { "Utilisateur local" }
         }
     }
@@ -323,52 +370,52 @@ class PreferencesManager(private val context: Context) {
     // --- Batch 4B setters ---
     suspend fun setLanguageCode(code: String) {
         val valid = AppLocalization.find(code).code
-        context.dataStore.edit { prefs -> prefs[KEY_LANGUAGE_CODE] = valid }
+        safeEdit { prefs -> prefs[KEY_LANGUAGE_CODE] = valid }
     }
 
     suspend fun setChatFontSizeSp(sizeSp: Float) {
         val safe = if (sizeSp in AppSettings.TEXT_SIZE_OPTIONS) sizeSp else 14.5f
-        context.dataStore.edit { prefs -> prefs[KEY_FONT_SIZE_SP] = safe }
+        safeEdit { prefs -> prefs[KEY_FONT_SIZE_SP] = safe }
     }
 
     suspend fun setDefaultStartScreen(screen: String) {
         val safe = screen.takeIf { it in setOf("agent", "images", "stories") } ?: "agent"
-        context.dataStore.edit { prefs -> prefs[KEY_DEFAULT_START_SCREEN] = safe }
+        safeEdit { prefs -> prefs[KEY_DEFAULT_START_SCREEN] = safe }
     }
 
     suspend fun setThemeMode(mode: String) {
         val safe = mode.takeIf { it in setOf("obsidian_gold", "amoled_black", "light") } ?: "obsidian_gold"
-        context.dataStore.edit { prefs -> prefs[KEY_THEME_MODE] = safe }
+        safeEdit { prefs -> prefs[KEY_THEME_MODE] = safe }
     }
 
     suspend fun setAutoNavigate(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_AUTO_NAVIGATE] = enabled }
+        safeEdit { prefs -> prefs[KEY_AUTO_NAVIGATE] = enabled }
     }
 
     suspend fun setHapticsEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_HAPTICS_ENABLED] = enabled }
+        safeEdit { prefs -> prefs[KEY_HAPTICS_ENABLED] = enabled }
     }
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_BIOMETRIC_LOCK] = enabled }
+        safeEdit { prefs -> prefs[KEY_BIOMETRIC_LOCK] = enabled }
     }
 
     suspend fun setTemperature(value: Float) {
-        context.dataStore.edit { prefs -> prefs[KEY_TEMPERATURE] = value.coerceIn(0f, 2f) }
+        safeEdit { prefs -> prefs[KEY_TEMPERATURE] = value.coerceIn(0f, 2f) }
     }
 
     suspend fun setMaxTokens(tokens: Int) {
-        context.dataStore.edit { prefs -> prefs[KEY_MAX_TOKENS] = tokens.coerceIn(256, 32768) }
+        safeEdit { prefs -> prefs[KEY_MAX_TOKENS] = tokens.coerceIn(256, 32768) }
     }
 
     suspend fun setTtsVoiceEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[KEY_TTS_VOICE_ENABLED] = enabled }
+        safeEdit { prefs -> prefs[KEY_TTS_VOICE_ENABLED] = enabled }
     }
 
     suspend fun toggleYSearchSource(sourceId: String, enabled: Boolean) {
         val allowed = AppSettings.DEFAULT_YSEARCH_SOURCES
         if (sourceId !in allowed) return
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             val current = (prefs[KEY_YSEARCH_SOURCES] ?: allowed).toMutableSet()
             if (enabled) current.add(sourceId) else current.remove(sourceId)
             prefs[KEY_YSEARCH_SOURCES] = current
@@ -376,7 +423,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setRoutingConfig(config: ProviderRoutingConfig) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_ROUTING_CONFIG_JSON] = config.toJson()
         }
     }
@@ -387,7 +434,7 @@ class PreferencesManager(private val context: Context) {
         bio: String,
         avatarColorHex: String,
     ) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_USER_DISPLAY_NAME] = displayName.trim().take(60).ifEmpty { "Utilisateur local" }
             prefs[KEY_PROFILE_EMAIL] = email.trim().take(120)
             prefs[KEY_PROFILE_BIO] = bio.trim().take(180)
@@ -397,7 +444,7 @@ class PreferencesManager(private val context: Context) {
 
     /** Google-only account state (mirrors React Firebase Auth `onAuthStateChanged` user). */
     suspend fun setGoogleAccount(displayName: String?, email: String?, photoUrl: String?) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_AUTH_MODE] = "google"
             prefs[KEY_AUTH_GATE_COMPLETED] = true
             prefs.remove(KEY_AUTH_SERVER_URL)
@@ -408,7 +455,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun signOutAccount() {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_AUTH_MODE] = "local"
             prefs[KEY_AUTH_GATE_COMPLETED] = false
             prefs.remove(KEY_AUTH_SERVER_URL)
@@ -418,7 +465,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setChatDraftText(draft: String) {
-        context.dataStore.edit { prefs ->
+        safeEdit { prefs ->
             val trimmed = draft.take(8_000)
             if (trimmed.isEmpty()) prefs.remove(KEY_CHAT_DRAFT) else prefs[KEY_CHAT_DRAFT] = trimmed
         }
@@ -475,5 +522,11 @@ class PreferencesManager(private val context: Context) {
         private val KEY_AGENT_ENABLED = booleanPreferencesKey("agent_ia_enabled")
         private val KEY_PROFILE_PHOTO_URL = stringPreferencesKey("profile_photo_url")
         private val KEY_CHAT_DRAFT = stringPreferencesKey("chat_draft_text")
+        private val KEY_LAST_CONVERSATION_ID = stringPreferencesKey("last_active_conversation_id")
+        private val KEY_LAST_SCROLL_INDEX = intPreferencesKey("last_scroll_index")
+        private val KEY_LAST_SCROLL_OFFSET = intPreferencesKey("last_scroll_offset")
+        private val KEY_COMPOSER_IMAGE_MODE = booleanPreferencesKey("composer_image_mode")
+        private val KEY_COMPOSER_STORIES_MODE = booleanPreferencesKey("composer_stories_mode")
+        private val KEY_COMPOSER_CONNECTORS_MODE = booleanPreferencesKey("composer_connectors_mode")
     }
 }

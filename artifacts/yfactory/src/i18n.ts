@@ -1,21 +1,51 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
-const getInitialLanguage = () => {
+export const SUPPORTED_APP_LANGUAGES = ['en', 'ar', 'fr', 'es'] as const;
+export type SupportedAppLanguage = (typeof SUPPORTED_APP_LANGUAGES)[number];
+
+export const LOCALE_STORAGE_KEY = 'yfactory.locale';
+
+export function normalizeAppLanguage(raw: string | null | undefined): SupportedAppLanguage {
+  if (!raw) return 'en';
+  const base = raw.trim().toLowerCase().split(/[-_]/)[0];
+  return (SUPPORTED_APP_LANGUAGES as readonly string[]).includes(base)
+    ? (base as SupportedAppLanguage)
+    : 'en';
+}
+
+export function readPersistedAppLanguage(): SupportedAppLanguage {
   try {
     const savedLanguage =
       typeof window !== 'undefined'
-        ? window.localStorage.getItem('yfactory.locale')
+        ? window.localStorage.getItem(LOCALE_STORAGE_KEY)
         : null;
-    return savedLanguage === 'ar' || savedLanguage === 'fr' || savedLanguage === 'es'
-      ? savedLanguage
-      : 'en';
+    if (savedLanguage) {
+      return normalizeAppLanguage(savedLanguage);
+    }
+    return 'en';
   } catch {
     return 'en';
   }
-};
+}
 
-const initialLanguage = getInitialLanguage();
+export function persistAppLanguage(language: string): SupportedAppLanguage {
+  const normalized = normalizeAppLanguage(language);
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = normalized;
+    document.documentElement.dir = normalized === 'ar' ? 'rtl' : 'ltr';
+  }
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // Keep the selected language active for this session if storage is unavailable.
+  }
+  return normalized;
+}
+
+const initialLanguage = readPersistedAppLanguage();
 
 if (typeof document !== 'undefined') {
   document.documentElement.lang = initialLanguage;
@@ -2169,15 +2199,7 @@ void i18n.use(initReactI18next).init({
 });
 
 i18n.on('languageChanged', (language) => {
-  if (typeof document !== 'undefined') {
-    document.documentElement.lang = language;
-    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
-  }
-  try {
-    window.localStorage.setItem('yfactory.locale', language);
-  } catch {
-    // Keep the selected language active for this session if storage is unavailable.
-  }
+  persistAppLanguage(language);
 });
 
 export default i18n;

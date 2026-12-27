@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PingHistoryEntity::class,
         PublishedBookEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class YFactoryDatabase : RoomDatabase() {
@@ -341,6 +341,12 @@ abstract class YFactoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `timelineStepsJson` TEXT")
+            }
+        }
+
         fun getInstance(context: Context): YFactoryDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -354,6 +360,7 @@ abstract class YFactoryDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
+                        MIGRATION_6_7,
                     )
                     .fallbackToDestructiveMigration()
                     .fallbackToDestructiveMigrationOnDowngrade()

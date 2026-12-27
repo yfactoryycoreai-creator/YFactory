@@ -55,7 +55,8 @@ interface ChatDao {
             sourcesJson = :sourcesJson,
             followUpsJson = :followUpsJson,
             searchMode = :searchMode,
-            activitySummaryJson = :activitySummaryJson
+            activitySummaryJson = :activitySummaryJson,
+            timelineStepsJson = :timelineStepsJson
         WHERE id = :id
         """,
     )
@@ -67,6 +68,7 @@ interface ChatDao {
         followUpsJson: String?,
         searchMode: String?,
         activitySummaryJson: String?,
+        timelineStepsJson: String? = null,
     )
 
     @Query("UPDATE messages SET attachmentsJson = :attachmentsJson WHERE id = :id")

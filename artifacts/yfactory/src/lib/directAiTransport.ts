@@ -19,6 +19,7 @@ import {
   getCustomGatewayByProviderId,
   isCustomGatewayProviderId,
 } from "./providers/customGateways.ts";
+import { ThinkTagStreamParser } from "./streaming/timelineNormalizer.ts";
 
 async function loadNativeCapacitorHttp(): Promise<{
   request: (opts: {
@@ -1170,11 +1171,42 @@ function extractOpenAiChunkText(parsed: Record<string, unknown>): string {
 
 function extractOpenAiChunkReasoning(parsed: Record<string, unknown>): string {
   const choices = parsed.choices as
-    | Array<{ delta?: { reasoning_content?: unknown; reasoning?: unknown } }>
+    | Array<{
+        delta?: {
+          reasoning_content?: unknown;
+          reasoning?: unknown;
+          thinking?: unknown;
+          reasoning_details?: unknown;
+        };
+        message?: {
+          reasoning_content?: unknown;
+          reasoning?: unknown;
+          thinking?: unknown;
+          reasoning_details?: unknown;
+        };
+      }>
     | undefined;
-  const delta = choices?.[0]?.delta;
-  if (typeof delta?.reasoning_content === "string") return delta.reasoning_content;
-  if (typeof delta?.reasoning === "string") return delta.reasoning;
+  const source = choices?.[0]?.delta ?? choices?.[0]?.message;
+  if (!source) return "";
+  if (typeof source.reasoning_content === "string" && source.reasoning_content) {
+    return source.reasoning_content;
+  }
+  if (typeof source.reasoning === "string" && source.reasoning) {
+    return source.reasoning;
+  }
+  if (typeof source.thinking === "string" && source.thinking) {
+    return source.thinking;
+  }
+  if (Array.isArray(source.reasoning_details)) {
+    let acc = "";
+    for (const entry of source.reasoning_details) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as { text?: unknown; summary?: unknown };
+      if (typeof obj.text === "string" && obj.text) acc += obj.text;
+      else if (typeof obj.summary === "string" && obj.summary) acc += obj.summary;
+    }
+    if (acc) return acc;
+  }
   return "";
 }
 
@@ -1623,6 +1655,7 @@ async function executeSingleAttempt(params: {
     const openAiAcc = createOpenAiToolCallAccumulator();
     const anthropicAcc = createAnthropicToolCallAccumulator();
     const geminiCalls: UnifiedToolCall[] = [];
+    const thinkParser = new ThinkTagStreamParser();
 
     const handleSseLine = (rawLine: string) => {
       const line = rawLine.trim();
@@ -1663,8 +1696,15 @@ async function executeSingleAttempt(params: {
         params.onReasoningDelta?.(reasoningDelta);
       }
       if (delta) {
-        fullText += delta;
-        params.onDelta?.(delta);
+        const events = thinkParser.push(delta);
+        for (const ev of events) {
+          if (ev.type === "ThinkingDelta") {
+            params.onReasoningDelta?.(ev.text);
+          } else if (ev.type === "AnswerDelta") {
+            fullText += ev.text;
+            params.onDelta?.(ev.text);
+          }
+        }
       }
     };
 
@@ -1682,6 +1722,14 @@ async function executeSingleAttempt(params: {
       buffer += decoder.decode();
       if (buffer.trim()) {
         for (const line of buffer.split(/\r?\n/)) handleSseLine(line);
+      }
+      for (const ev of thinkParser.flush()) {
+        if (ev.type === "ThinkingDelta") {
+          params.onReasoningDelta?.(ev.text);
+        } else if (ev.type === "AnswerDelta") {
+          fullText += ev.text;
+          params.onDelta?.(ev.text);
+        }
       }
     } catch (err) {
       if (params.signal?.aborted) throw new DirectStreamAbortedError();

@@ -65,6 +65,10 @@ import {
 } from "@/lib/providers/autoSwitch";
 import type { TurnActivityStep } from "@/lib/ysearch/citations";
 import { LruCache } from "@/lib/perfCache";
+import {
+  canonicalModelId,
+  isChatCompatibleModelId,
+} from "@/lib/providers/modelFilter";
 
 export type { AutoSwitchEvent };
 
@@ -175,6 +179,13 @@ export type StoredChatProgressStep = {
 
 export type StoredPastedContent = PastedContentItem;
 
+export type StoredAgentActionCard = {
+  kind: "yapp" | "ymotion";
+  id: string;
+  title: string;
+  subtitle?: string;
+};
+
 export type StoredChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -187,9 +198,11 @@ export type StoredChatMessage = {
   pastedContents?: StoredPastedContent[];
   generatedImages?: StoredGeneratedImageRef[];
   generatedFiles?: StoredGeneratedFileRef[];
+  actionCards?: StoredAgentActionCard[];
   sources?: StoredChatSource[];
   progressSteps?: StoredChatProgressStep[];
   activitySteps?: TurnActivityStep[];
+  timelineStepsJson?: string;
   followUps?: string[];
   searchMode?: "off" | "web" | "deep";
   searchModeUsed?: "web" | "deep";
@@ -319,9 +332,10 @@ export function buildChatModelOptionsFromVault(
     ];
 
     for (const rawModel of candidateModels) {
-      const modelName = rawModel.trim();
+      const modelName = rawModel.trim().replace(/^models\//i, "");
       if (!modelName) continue;
-      const dedupeKey = `${key.provider.trim().toLowerCase()}::${modelName.toLowerCase()}`;
+      if (!isChatCompatibleModelId(modelName)) continue;
+      const dedupeKey = `${key.provider.trim().toLowerCase()}::${canonicalModelId(modelName)}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
       options.push({
@@ -925,6 +939,32 @@ function sanitizeMessages(raw: unknown): StoredChatMessage[] {
       }).filter((x): x is TurnActivityStep => x !== null && Boolean(x.label));
       if (cleaned.length > 0) {
         msg.activitySteps = cleaned;
+      }
+    }
+    if (typeof m.timelineStepsJson === "string" && m.timelineStepsJson.trim()) {
+      msg.timelineStepsJson = m.timelineStepsJson.trim().slice(0, 64_000);
+    }
+    if (Array.isArray(m.actionCards)) {
+      const cleanedCards = m.actionCards
+        .slice(0, 8)
+        .map((c) => {
+          if (!c || typeof c !== "object") return null;
+          const card = c as Record<string, unknown>;
+          const kind = card.kind === "yapp" || card.kind === "ymotion" ? card.kind : null;
+          if (!kind) return null;
+          const cardId = typeof card.id === "string" ? card.id.slice(0, 128) : "";
+          const title = typeof card.title === "string" ? card.title.slice(0, 160) : "";
+          if (!cardId || !title) return null;
+          return stripUndefined({
+            kind,
+            id: cardId,
+            title,
+            subtitle: typeof card.subtitle === "string" ? card.subtitle.slice(0, 200) : undefined,
+          }) as StoredAgentActionCard;
+        })
+        .filter((x): x is StoredAgentActionCard => x !== null);
+      if (cleanedCards.length > 0) {
+        msg.actionCards = cleanedCards;
       }
     }
     if (

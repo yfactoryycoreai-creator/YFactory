@@ -555,3 +555,127 @@ export function notifyUserIfEnabled(title: string, body: string): void {
     // Non-fatal on browsers restricting Notification constructor.
   }
 }
+
+/* ==================== DURABLE CHAT STATE PERSISTENCE ==================== */
+
+const CHAT_COMPOSER_TOGGLES_KEY = 'yfactory.chat.composerToggles.v1';
+const CHAT_SELECTED_MODEL_KEY = 'yfactory.chat.selectedModel.v1';
+const CHAT_LAST_CONV_ID_KEY = 'yfactory.chat.lastActiveConvId.v1';
+const CHAT_SCROLL_POS_PREFIX = 'yfactory.chat.scrollPos.v1.';
+
+export type PersistedChatComposerToggles = {
+  agentFullAccess: boolean;
+  canGenerateImages: boolean;
+  canAccessStories: boolean;
+  canUseConnectors: boolean;
+  searchMode: 'off' | 'web' | 'deep';
+};
+
+export const DEFAULT_PERSISTED_COMPOSER_TOGGLES: PersistedChatComposerToggles = {
+  agentFullAccess: false,
+  canGenerateImages: false,
+  canAccessStories: false,
+  canUseConnectors: false,
+  searchMode: 'off',
+};
+
+export function readChatComposerToggles(): PersistedChatComposerToggles {
+  if (typeof window === 'undefined') return { ...DEFAULT_PERSISTED_COMPOSER_TOGGLES };
+  try {
+    const raw = window.localStorage.getItem(CHAT_COMPOSER_TOGGLES_KEY);
+    if (!raw) return { ...DEFAULT_PERSISTED_COMPOSER_TOGGLES };
+    const parsed = JSON.parse(raw) as Partial<PersistedChatComposerToggles>;
+    const searchMode =
+      parsed.searchMode === 'web' || parsed.searchMode === 'deep' || parsed.searchMode === 'off'
+        ? parsed.searchMode
+        : 'off';
+    return {
+      agentFullAccess: parsed.agentFullAccess === true,
+      canGenerateImages: parsed.canGenerateImages === true,
+      canAccessStories: parsed.canAccessStories === true,
+      canUseConnectors: parsed.canUseConnectors === true,
+      searchMode,
+    };
+  } catch {
+    return { ...DEFAULT_PERSISTED_COMPOSER_TOGGLES };
+  }
+}
+
+export function writeChatComposerToggles(toggles: PersistedChatComposerToggles): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CHAT_COMPOSER_TOGGLES_KEY, JSON.stringify(toggles));
+  } catch {
+    // Non-fatal when storage is unavailable
+  }
+}
+
+export function readSelectedChatModelKey(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.localStorage.getItem(CHAT_SELECTED_MODEL_KEY);
+    return saved && saved.trim() ? saved.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSelectedChatModelKey(modelKey: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!modelKey || !modelKey.trim()) {
+      window.localStorage.removeItem(CHAT_SELECTED_MODEL_KEY);
+    } else {
+      window.localStorage.setItem(CHAT_SELECTED_MODEL_KEY, modelKey.trim());
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function readLastActiveConversationId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.localStorage.getItem(CHAT_LAST_CONV_ID_KEY);
+    return saved && saved.trim() ? saved.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastActiveConversationId(conversationId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!conversationId || !conversationId.trim()) {
+      window.localStorage.removeItem(CHAT_LAST_CONV_ID_KEY);
+    } else {
+      window.localStorage.setItem(CHAT_LAST_CONV_ID_KEY, conversationId.trim());
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function readConversationScrollPosition(conversationId: string): number | null {
+  if (typeof window === 'undefined' || !conversationId) return null;
+  try {
+    const raw = window.localStorage.getItem(`${CHAT_SCROLL_POS_PREFIX}${conversationId}`);
+    if (raw === null) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeConversationScrollPosition(conversationId: string, scrollTop: number): void {
+  if (typeof window === 'undefined' || !conversationId) return;
+  try {
+    window.localStorage.setItem(
+      `${CHAT_SCROLL_POS_PREFIX}${conversationId}`,
+      String(Math.max(0, Math.round(scrollTop))),
+    );
+  } catch {
+    // ignore
+  }
+}
