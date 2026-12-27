@@ -2,9 +2,13 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
   ChevronRight,
+  Clapperboard,
   FileText,
-  Globe,
+  Image as ImageIcon,
+  Search,
+  StickyNote,
   Wrench,
 } from "lucide-react";
 import SmoothBottomSheet from "@/components/smooth-bottom-sheet";
@@ -29,6 +33,29 @@ export type ActivitySummarySheetProps = {
   onSelectSource: (source: TurnSource) => void;
 };
 
+function inferToolIcon(step: TurnActivityStep) {
+  const hint = `${step.type} ${step.label} ${step.detail ?? ""}`.toLowerCase();
+  if (step.type === "web_search" || hint.includes("search") || hint.includes("بحث")) {
+    return <Search size={14} aria-hidden="true" />;
+  }
+  if (hint.includes("ymotion") || hint.includes("motion") || hint.includes("higgsfield") || hint.includes("video")) {
+    return <Clapperboard size={14} aria-hidden="true" />;
+  }
+  if (hint.includes("story") || hint.includes("stories") || hint.includes("قصة") || hint.includes("histoire")) {
+    return <BookOpen size={14} aria-hidden="true" />;
+  }
+  if (hint.includes("note") || hint.includes("ynotes") || hint.includes("ملاحظة")) {
+    return <StickyNote size={14} aria-hidden="true" />;
+  }
+  if (hint.includes("image") || hint.includes("صورة")) {
+    return <ImageIcon size={14} aria-hidden="true" />;
+  }
+  if (step.type === "page_read" || step.type === "file_created" || hint.includes("yapp") || hint.includes("mini-app")) {
+    return <FileText size={14} aria-hidden="true" />;
+  }
+  return <Wrench size={14} aria-hidden="true" />;
+}
+
 export default function ActivitySummarySheet({
   open,
   steps,
@@ -39,12 +66,12 @@ export default function ActivitySummarySheet({
   onSelectSource,
 }: ActivitySummarySheetProps) {
   const [activeSearchStepId, setActiveSearchStepId] = useState<string | null>(null);
-  const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!open) {
       setActiveSearchStepId(null);
-      setExpandedThinking({});
+      setExpandedSteps({});
     }
   }, [open]);
 
@@ -65,32 +92,24 @@ export default function ActivitySummarySheet({
 
   const title = activeSearchStep
     ? tr("نتائج البحث", "Résultats de recherche", "Search results")
-    : tr("ملخص النشاط", "Résumé d’activité", "Summary");
+    : tr("ملخص", "Résumé", "Summary");
 
   const renderNodeIcon = (step: TurnActivityStep) => {
     const running = step.status === "running" && isStreaming;
     if (step.status === "error") {
-      return <AlertCircle size={15} className="yf-act-icon-err" aria-hidden="true" />;
+      return <AlertCircle size={14} className="yf-act-icon-err" aria-hidden="true" />;
     }
     if (running) {
       return step.type === "thinking" ? (
-        <OrbitPairLoader size={15} color="#f5c451" speed={1.4} />
+        <OrbitPairLoader size={14} color="#E5A93B" speed={1.4} />
       ) : (
-        <BrokenRingLoader size={15} color="#f5c451" speed={1.3} />
+        <BrokenRingLoader size={14} color="#E5A93B" speed={1.3} />
       );
     }
-    switch (step.type) {
-      case "web_search":
-        return <Globe size={15} aria-hidden="true" />;
-      case "page_read":
-      case "file_created":
-        return <FileText size={15} aria-hidden="true" />;
-      case "tool_call":
-        return <Wrench size={15} aria-hidden="true" />;
-      case "thinking":
-      default:
-        return <span className="yf-kimi-timeline-dot" aria-hidden="true" />;
+    if (step.type === "thinking") {
+      return <span className="yf-kimi-timeline-dot" aria-hidden="true" />;
     }
+    return inferToolIcon(step);
   };
 
   return (
@@ -200,9 +219,9 @@ export default function ActivitySummarySheet({
             const hasSearchResults =
               step.type === "web_search" && Boolean(step.results && step.results.length > 0);
             const hasPageLink = step.type === "page_read" && Boolean(step.url);
-            const hasDetail = step.type === "thinking" && Boolean(step.detail?.trim());
-            const isOpen = Boolean(expandedThinking[step.id]);
-            const isInteractive = hasSearchResults || hasPageLink || hasDetail;
+            const hasExpandableDetail = Boolean(step.detail?.trim());
+            const isOpen = Boolean(expandedSteps[step.id]);
+            const isInteractive = hasSearchResults || hasPageLink || hasExpandableDetail;
 
             const inner = (
               <>
@@ -214,7 +233,10 @@ export default function ActivitySummarySheet({
                 </span>
                 <span className="yf-kimi-timeline-content">
                   <span className="yf-act-row-main">
-                    <span className="yf-kimi-timeline-label" dir="auto">
+                    <span
+                      className={`yf-kimi-timeline-label${step.type !== "thinking" ? " is-tool-title" : ""}`}
+                      dir="auto"
+                    >
                       {step.label}
                     </span>
                     {hasSearchResults && (
@@ -225,7 +247,7 @@ export default function ActivitySummarySheet({
                     {isInteractive && (
                       <ChevronRight
                         size={15}
-                        className={`yf-act-row-chevron${hasDetail && isOpen ? " is-open" : ""}`}
+                        className={`yf-act-row-chevron rtl:rotate-180${hasExpandableDetail && isOpen ? " is-open" : ""}`}
                         aria-hidden="true"
                       />
                     )}
@@ -235,9 +257,9 @@ export default function ActivitySummarySheet({
                       {step.domain}
                     </span>
                   )}
-                  {step.status === "error" && step.detail && (
+                  {step.status === "error" && step.detail && !isOpen && (
                     <span className="yf-kimi-timeline-note is-failed" dir="auto">
-                      {step.detail}
+                      {step.detail.slice(0, 140)}
                     </span>
                   )}
                 </span>
@@ -253,7 +275,7 @@ export default function ActivitySummarySheet({
                   <button
                     type="button"
                     className="yf-kimi-timeline-head is-expandable"
-                    aria-expanded={hasDetail ? isOpen : undefined}
+                    aria-expanded={hasExpandableDetail ? isOpen : undefined}
                     onClick={() => {
                       if (hasSearchResults) {
                         setActiveSearchStepId(step.id);
@@ -272,8 +294,8 @@ export default function ActivitySummarySheet({
                         });
                         return;
                       }
-                      if (hasDetail) {
-                        setExpandedThinking((prev) => ({
+                      if (hasExpandableDetail) {
+                        setExpandedSteps((prev) => ({
                           ...prev,
                           [step.id]: !prev[step.id],
                         }));
@@ -286,7 +308,7 @@ export default function ActivitySummarySheet({
                   <div className="yf-kimi-timeline-head is-static">{inner}</div>
                 )}
 
-                {hasDetail && isOpen && step.detail && (
+                {hasExpandableDetail && isOpen && step.detail && (
                   <div className="yf-kimi-timeline-detail" dir="auto">
                     {step.detail}
                   </div>

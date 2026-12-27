@@ -23,6 +23,7 @@ data class ChatTurn(
 )
 
 sealed interface StreamEvent {
+    data class ThinkingDelta(val text: String) : StreamEvent
     data class Delta(val text: String) : StreamEvent
     data object Completed : StreamEvent
     data class Failed(val message: String) : StreamEvent

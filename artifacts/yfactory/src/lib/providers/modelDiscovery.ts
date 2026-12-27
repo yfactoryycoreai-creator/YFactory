@@ -5,6 +5,7 @@ import {
   toCustomGatewayProviderId,
   type CustomGatewayProtocol,
 } from "./customGateways.ts";
+import { isChatCompatibleModelId } from "./modelFilter.ts";
 
 export type DiscoveredModelSource = "live" | "catalog" | "manual";
 
@@ -648,7 +649,7 @@ export async function syncProviderModels(params: {
       if (Array.isArray(methods) && !methods.includes("generateContent")) continue;
       const rawName = typeof m.name === "string" ? m.name : typeof m.id === "string" ? m.id : "";
       const id = rawName.replace(/^models\//, "").trim();
-      if (!id || seen.has(id.toLowerCase())) continue;
+      if (!id || !isChatCompatibleModelId(id) || seen.has(id.toLowerCase())) continue;
       seen.add(id.toLowerCase());
       const label =
         typeof m.displayName === "string" && m.displayName.trim() ? m.displayName.trim() : id;
@@ -689,14 +690,7 @@ export async function syncProviderModels(params: {
 
     for (const entry of rawList) {
       const id = typeof entry.id === "string" ? entry.id.trim() : "";
-      if (!id || seen.has(id.toLowerCase())) continue;
-      if (
-        normalized === "openai" &&
-        /^(text-embedding|tts-|whisper-|dall-e|babbage|davinci|omni-moderation)/i.test(id)
-      ) {
-        continue;
-      }
-      if (normalized === "groq" && /^whisper/i.test(id)) continue;
+      if (!id || !isChatCompatibleModelId(id) || seen.has(id.toLowerCase())) continue;
       seen.add(id.toLowerCase());
 
       const label =

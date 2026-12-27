@@ -76,32 +76,95 @@ fun StreamingMarkdownText(
     sources: List<TurnSource> = emptyList(),
     onCitationClick: ((Int) -> Unit)? = null,
 ) {
-    val blocks = remember(markdown) { MarkdownParser.parseBlocks(markdown) }
+    // Split settled markdown prefix from the active tail so settled blocks (including finished code blocks)
+    // keep stable immutable instances and Compose skips recomposing them on every streaming frame.
+    val (settledRaw, tailRaw) = remember(markdown) { splitSettledPrefixForStreaming(markdown) }
+    val settledBlocks = remember(settledRaw) {
+        if (settledRaw.isEmpty()) emptyList() else MarkdownParser.parseBlocks(settledRaw)
+    }
+    val tailBlocks = remember(tailRaw) {
+        if (tailRaw.isEmpty()) emptyList() else MarkdownParser.parseBlocks(tailRaw)
+    }
     val sourceByIndex = remember(sources) { sources.associateBy { it.index } }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        blocks.forEachIndexed { idx, block ->
-            androidx.compose.runtime.key(idx) {
-                when (block) {
-                    is MarkdownBlock.Heading -> HeadingBlock(block, sourceByIndex, onCitationClick)
-                    is MarkdownBlock.Paragraph -> ParagraphBlock(block.text, sourceByIndex, onCitationClick)
-                    is MarkdownBlock.CodeBlock -> CodeBlockCard(block)
-                    is MarkdownBlock.BulletItem -> BulletItemBlock(block, sourceByIndex, onCitationClick)
-                    is MarkdownBlock.NumberedItem -> NumberedItemBlock(block, sourceByIndex, onCitationClick)
-                    is MarkdownBlock.BlockQuote -> BlockQuoteCard(block, sourceByIndex, onCitationClick)
-                    is MarkdownBlock.Table -> MarkdownTableBlock(block, sourceByIndex, onCitationClick)
-                    MarkdownBlock.HorizontalRule -> HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 6.dp),
-                        thickness = 0.8.dp,
-                        color = ObsidianBorder,
-                    )
-                }
+        settledBlocks.forEachIndexed { idx, block ->
+            androidx.compose.runtime.key("s_$idx") {
+                RenderMarkdownBlock(block, sourceByIndex, onCitationClick)
+            }
+        }
+        tailBlocks.forEachIndexed { idx, block ->
+            androidx.compose.runtime.key("t_${settledBlocks.size + idx}") {
+                RenderMarkdownBlock(block, sourceByIndex, onCitationClick)
             }
         }
     }
+}
+
+@Composable
+private fun RenderMarkdownBlock(
+    block: MarkdownBlock,
+    sourceByIndex: Map<Int, TurnSource>,
+    onCitationClick: ((Int) -> Unit)?,
+) {
+    when (block) {
+        is MarkdownBlock.Heading -> HeadingBlock(block, sourceByIndex, onCitationClick)
+        is MarkdownBlock.Paragraph -> ParagraphBlock(block.text, sourceByIndex, onCitationClick)
+        is MarkdownBlock.CodeBlock -> CodeBlockCard(block)
+        is MarkdownBlock.BulletItem -> BulletItemBlock(block, sourceByIndex, onCitationClick)
+        is MarkdownBlock.NumberedItem -> NumberedItemBlock(block, sourceByIndex, onCitationClick)
+        is MarkdownBlock.BlockQuote -> BlockQuoteCard(block, sourceByIndex, onCitationClick)
+        is MarkdownBlock.Table -> MarkdownTableBlock(block, sourceByIndex, onCitationClick)
+        MarkdownBlock.HorizontalRule -> HorizontalDivider(
+            modifier = Modifier.padding(vertical = 6.dp),
+            thickness = 0.8.dp,
+            color = ObsidianBorder,
+        )
+    }
+}
+
+/**
+ * Splits markdown at the last safe top-level double-newline boundary outside any open code fence
+ * so settled blocks never re-parse or recompose while the active tail (e.g. a long code block) streams.
+ */
+private fun splitSettledPrefixForStreaming(raw: String): Pair<String, String> {
+    if (raw.length < 240) return "" to raw
+    var inFence = false
+    var lastSafeBoundary = -1
+    var i = 0
+    val len = raw.length
+    while (i < len) {
+        val lineEnd = raw.indexOf('\n', i).let { if (it < 0) len else it }
+        val trimmedStart = skipLeadingSpaces(raw, i, lineEnd)
+        if (trimmedStart + 2 < lineEnd &&
+            raw[trimmedStart] == '`' &&
+            raw[trimmedStart + 1] == '`' &&
+            raw[trimmedStart + 2] == '`'
+        ) {
+            inFence = !inFence
+            if (!inFence && lineEnd < len) {
+                lastSafeBoundary = lineEnd + 1
+            }
+        } else if (!inFence && trimmedStart == lineEnd && i > 0) {
+            // Blank line outside fence = safe settled block boundary
+            lastSafeBoundary = if (lineEnd < len) lineEnd + 1 else lineEnd
+        }
+        i = if (lineEnd < len) lineEnd + 1 else len
+    }
+    return if (lastSafeBoundary in 1 until len) {
+        raw.substring(0, lastSafeBoundary) to raw.substring(lastSafeBoundary)
+    } else {
+        "" to raw
+    }
+}
+
+private fun skipLeadingSpaces(s: String, start: Int, end: Int): Int {
+    var idx = start
+    while (idx < end && (s[idx] == ' ' || s[idx] == '\t' || s[idx] == '\r')) idx++
+    return idx
 }
 
 @Composable
@@ -370,6 +433,7 @@ private fun CodeBlockCard(block: MarkdownBlock.CodeBlock) {
                     text = block.code,
                     style = MonospaceStyle.copy(textDirection = TextDirection.Ltr),
                     color = TextPrimary,
+                    softWrap = false,
                 )
             }
         }

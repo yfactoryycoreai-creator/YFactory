@@ -526,11 +526,24 @@ const CodeBlock = memo(function CodeBlock({
   saveMiniAppLabel?: string;
 }) {
   const [copied, setCopied] = useState(false);
-  const codeLines = code.split("\n");
+  const [collapsed, setCollapsed] = useState(false);
+  const lineCount = useMemo(() => {
+    if (!code) return 0;
+    let count = 1;
+    for (let i = 0; i < code.length; i += 1) {
+      if (code.charCodeAt(i) === 10) count += 1;
+    }
+    return count;
+  }, [code]);
+  const codeLines = useMemo(
+    () => (isStreamingOpen || collapsed ? null : code.split("\n")),
+    [code, isStreamingOpen, collapsed],
+  );
   const canSaveMiniApp =
     Boolean(onSaveMiniApp) &&
     !isStreamingOpen &&
     isSaveableMiniAppHtml(language, code);
+  const canCollapse = !isStreamingOpen && lineCount >= 18;
 
   const handleCopy = async () => {
     try {
@@ -546,10 +559,24 @@ const CodeBlock = memo(function CodeBlock({
     <div
       className={`chat-md-codeblock ${isStreamingOpen ? "is-streaming-code" : ""}`}
       dir="ltr"
+      style={{ direction: "ltr", unicodeBidi: "isolate" }}
     >
       <div className="chat-md-code-header" style={{ flexWrap: "wrap", gap: 6 }}>
-        <span className="chat-md-code-lang">{language || "code"}</span>
+        <span className="chat-md-code-lang">
+          {language || "code"}
+          {lineCount > 0 ? ` · ${lineCount}L` : ""}
+        </span>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          {canCollapse && (
+            <button
+              type="button"
+              className="chat-md-code-copy"
+              onClick={() => setCollapsed((v) => !v)}
+              aria-expanded={!collapsed}
+            >
+              <span>{collapsed ? "Expand" : "Collapse"}</span>
+            </button>
+          )}
           {canSaveMiniApp && (
             <button
               type="button"
@@ -557,8 +584,8 @@ const CodeBlock = memo(function CodeBlock({
               onClick={() => onSaveMiniApp?.(code)}
               data-testid="button-save-codeblock-miniapp"
               style={{
-                borderColor: "rgba(234, 179, 46, 0.45)",
-                color: "#eab32e",
+                borderColor: "rgba(229, 169, 59, 0.45)",
+                color: "#E5A93B",
               }}
             >
               <AppWindow size={14} aria-hidden="true" />
@@ -580,27 +607,50 @@ const CodeBlock = memo(function CodeBlock({
           </button>
         </div>
       </div>
-      <div className="chat-md-code-body">
-        <pre>
-          <code>
-            {codeLines.map((line, lineIndex) => (
-              <span
-                className={`chat-md-code-line ${
-                  isStreamingOpen && lineIndex === codeLines.length - 1
-                    ? "yf-stream-word"
-                    : ""
-                }`}
-                key={lineIndex}
-              >
-                <span className="chat-md-line-num" aria-hidden="true">
-                  {lineIndex + 1}
-                </span>
-                <span className="chat-md-line-text">{line || " "}</span>
-              </span>
-            ))}
-          </code>
-        </pre>
-      </div>
+      {!collapsed && (
+        <div
+          className="chat-md-code-body"
+          dir="ltr"
+          style={{ direction: "ltr", unicodeBidi: "isolate" }}
+        >
+          {isStreamingOpen || !codeLines ? (
+            <pre
+              dir="ltr"
+              style={{
+                direction: "ltr",
+                unicodeBidi: "isolate",
+                margin: 0,
+                padding: "12px 14px",
+                whiteSpace: "pre",
+                overflowX: "auto",
+              }}
+            >
+              <code dir="ltr" style={{ direction: "ltr", unicodeBidi: "isolate" }}>
+                {code}
+              </code>
+            </pre>
+          ) : (
+            <pre dir="ltr" style={{ direction: "ltr", unicodeBidi: "isolate" }}>
+              <code dir="ltr" style={{ direction: "ltr", unicodeBidi: "isolate" }}>
+                {codeLines.map((line, lineIndex) => (
+                  <span className="chat-md-code-line" dir="ltr" key={lineIndex}>
+                    <span className="chat-md-line-num" aria-hidden="true">
+                      {lineIndex + 1}
+                    </span>
+                    <span
+                      className="chat-md-line-text"
+                      dir="ltr"
+                      style={{ unicodeBidi: "isolate" }}
+                    >
+                      {line || " "}
+                    </span>
+                  </span>
+                ))}
+              </code>
+            </pre>
+          )}
+        </div>
+      )}
     </div>
   );
 });

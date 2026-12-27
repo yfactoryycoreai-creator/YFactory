@@ -19,6 +19,7 @@ import androidx.room.PrimaryKey
         Index(value = ["conversationId", "createdAt"]),
     ],
 )
+@androidx.compose.runtime.Immutable
 data class MessageEntity(
     @PrimaryKey val id: String,
     val conversationId: String,
@@ -33,4 +34,5 @@ data class MessageEntity(
     val searchMode: String? = null,
     val activitySummaryJson: String? = null,
     val attachmentsJson: String? = null,
+    val timelineStepsJson: String? = null,
 )

@@ -259,45 +259,61 @@ fun ThinkingStatusRow(
 }
 
 /**
- * Exact React `.yf-kimi-step-trigger`:
- * Sleek transparent inline row directly under the `YFactory` header — fixed 28.dp trigger height
- * with [OrbitPairLoader] / [BrokenRingLoader] while running or crisp subtle icon when completed,
- * tappable to open `Résumé d'activité`. Zero bulky boxed card and zero layout jump.
+ * Driftgrav-grade Claude-style inline `Summary` trigger row (`Summary` / `ملخص` / `Résumé`).
+ * Strict Truth Rule: hidden completely if there are 0 real thinking/tool steps.
  */
 @Composable
-fun ActivitySummaryCard(
-    summary: ActivitySummary,
+fun TimelineSummaryTriggerRow(
+    steps: List<app.yfactory.nativeapp.data.remote.TimelineStep>,
     isRunning: Boolean,
-    onOpenSheet: (() -> Unit)? = null,
+    languageCode: String = "fr",
+    onOpenSheet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
-    var expanded by remember { mutableStateOf(false) }
-    val activeRunningStep = remember(summary.steps, isRunning) {
-        if (isRunning) summary.steps.lastOrNull { it.status == "running" } else null
+    if (steps.isEmpty()) return
+
+    val activeRunningStep = remember(steps, isRunning) {
+        if (isRunning) steps.lastOrNull { it.status == "running" } ?: steps.lastOrNull() else null
     }
-    val activeStepLabel = remember(activeRunningStep, summary.headline, isRunning) {
+    val summaryTitle = when (languageCode.lowercase()) {
+        "ar" -> "ملخص"
+        "en" -> "Summary"
+        else -> "Résumé"
+    }
+    val displayLabel = remember(activeRunningStep, steps, isRunning, summaryTitle) {
         if (isRunning) {
-            activeRunningStep?.label?.takeIf { it.isNotBlank() }
-                ?: summary.headline.ifBlank { strings.activitySummaryTitle }
+            activeRunningStep?.title?.takeIf { it.isNotBlank() } ?: summaryTitle
         } else {
-            summary.headline.ifBlank { strings.activitySummaryTitle }
+            val latestTool = steps.lastOrNull { !it.isThinking }
+            val latestStep = latestTool ?: steps.lastOrNull()
+            latestStep?.title?.takeIf { it.isNotBlank() } ?: summaryTitle
         }
     }
-    val useOrbit = activeRunningStep?.type == "thinking"
+    val useOrbit = activeRunningStep?.isThinking == true
+    val shimmerAlpha = if (isRunning) {
+        val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "summary_shimmer")
+        t.animateFloat(
+            initialValue = 0.58f,
+            targetValue = 1.0f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "summary_shimmer_alpha",
+        ).value
+    } else 1f
 
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = 4.dp),
+            .padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             modifier = Modifier
-                .height(28.dp)
+                .height(30.dp)
                 .clip(RoundedCornerShape(9.dp))
-                .clickable {
-                    if (onOpenSheet != null) onOpenSheet() else expanded = !expanded
-                }
+                .clickable(onClick = onOpenSheet)
                 .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -308,9 +324,9 @@ fun ActivitySummaryCard(
             ) {
                 if (isRunning) {
                     if (useOrbit) {
-                        OrbitPairLoader(size = 16.dp, color = GoldPrimary)
+                        OrbitPairLoader(size = 15.dp, color = GoldPrimary)
                     } else {
-                        BrokenRingLoader(size = 16.dp, color = GoldPrimary)
+                        BrokenRingLoader(size = 15.dp, color = GoldPrimary)
                     }
                 } else {
                     Icon(
@@ -322,100 +338,84 @@ fun ActivitySummaryCard(
                 }
             }
             Text(
-                text = activeStepLabel,
+                text = displayLabel,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 ),
-                color = if (isRunning) TextPrimary else TextSecondary,
+                color = (if (isRunning) TextPrimary else TextSecondary).copy(alpha = shimmerAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
             Icon(
-                imageVector = if (onOpenSheet == null && expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
-                contentDescription = strings.activitySummaryTitle,
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = summaryTitle,
                 tint = TextTertiary,
                 modifier = Modifier.size(15.dp),
             )
         }
-
-        AnimatedVisibility(
-            visible = onOpenSheet == null && expanded && summary.steps.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                summary.steps.forEach { step ->
-                    ActivityStepRowItem(step)
-                }
-            }
-        }
     }
 }
 
+/**
+ * Backwards-compatible wrapper that renders [TimelineSummaryTriggerRow] only when real steps exist.
+ */
 @Composable
-private fun ActivityStepRowItem(step: app.yfactory.nativeapp.data.ysearch.ActivityStep) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val icon = when (step.type) {
-                "planning", "agent_tool" -> Icons.Rounded.AutoAwesome
-                "web_search" -> Icons.Rounded.Search
-                "page_read" -> Icons.Rounded.Description
-                "audit" -> Icons.Rounded.Verified
-                else -> Icons.Rounded.CheckCircle
-            }
-            if (step.status == "running") {
-                BrokenRingLoader(size = 13.dp, color = GoldPrimary)
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (step.status == "error") app.yfactory.nativeapp.theme.StatusRed else GoldPrimary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            Text(
-                text = step.label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (!step.detail.isNullOrBlank()) {
-            Text(
-                text = step.detail,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = TextSecondary,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 22.dp),
+fun ActivitySummaryCard(
+    summary: ActivitySummary,
+    isRunning: Boolean,
+    onOpenSheet: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val mapped = remember(summary) {
+        summary.steps.map { s ->
+            app.yfactory.nativeapp.data.remote.TimelineStep(
+                id = s.id,
+                kind = when (s.type) {
+                    "thinking", "planning" -> "thinking"
+                    "web_search" -> "search"
+                    "page_read" -> "file"
+                    else -> app.yfactory.nativeapp.data.remote.TimelineAccumulator.normalizeCategory(s.type, s.label)
+                },
+                title = s.label,
+                status = s.status,
+                outputSummary = s.detail,
             )
         }
     }
+    if (mapped.isEmpty()) return
+    TimelineSummaryTriggerRow(
+        steps = mapped,
+        isRunning = isRunning,
+        onOpenSheet = { onOpenSheet?.invoke() },
+        modifier = modifier,
+    )
 }
 
+/**
+ * Driftgrav-grade Claude-style dark Summary Bottom Sheet (`Summary` / `ملخص` / `Résumé`):
+ * - Drag handle, localized title, close `X` button.
+ * - Vertical timeline connected by a thin subtle line:
+ *   - Thinking steps: subtle grey dot + one concise deduplicated sentence.
+ *   - Tool/Search/Creation steps: category icon + bold title + chevron; tapping expands structured input & output.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ActivitySummaryBottomSheet(
-    summary: ActivitySummary,
+fun TimelineSummaryBottomSheet(
+    steps: List<app.yfactory.nativeapp.data.remote.TimelineStep>,
     sources: List<TurnSource>,
+    languageCode: String = "fr",
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val strings = app.yfactory.nativeapp.theme.LocalUiStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetTitle = when (languageCode.lowercase()) {
+        "ar" -> "ملخص"
+        "en" -> "Summary"
+        else -> "Résumé"
+    }
+    var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -430,70 +430,85 @@ fun ActivitySummaryBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 18.dp),
+                .padding(bottom = 20.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(Icons.Rounded.AutoAwesome, null, tint = GoldPrimary, modifier = Modifier.size(18.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = strings.activitySummaryTitle,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = TextPrimary,
+                Text(
+                    text = sheetTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianCard)
+                        .border(0.6.dp, ObsidianBorder, CircleShape)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = app.yfactory.nativeapp.ui.components.YFIcons.Close,
+                        contentDescription = "Fermer",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(16.dp),
                     )
-                    if (summary.headline.isNotBlank()) {
-                        Text(
-                            text = summary.headline,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GoldPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
+
             Spacer(modifier = Modifier.height(8.dp))
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 480.dp)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .heightIn(max = 500.dp)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                if (summary.steps.isNotEmpty()) {
-                    items(summary.steps, key = { it.id }) { step ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(app.yfactory.nativeapp.theme.YFShapes.CardCompact)
-                                .background(ObsidianCard)
-                                .border(0.5.dp, ObsidianBorder, app.yfactory.nativeapp.theme.YFShapes.CardCompact)
-                                .padding(13.dp),
-                        ) {
-                            ActivityStepRowItem(step)
-                        }
-                    }
+                items(
+                    count = steps.size,
+                    key = { idx -> "${steps[idx].id}_$idx" },
+                ) { idx ->
+                    val step = steps[idx]
+                    val isLast = idx == steps.lastIndex
+                    val isExpanded = step.id in expandedIds
+                    TimelineVerticalRow(
+                        step = step,
+                        isLast = isLast,
+                        isExpanded = isExpanded,
+                        languageCode = languageCode,
+                        onToggleExpand = {
+                            if (step.isExpandable) {
+                                expandedIds = if (isExpanded) expandedIds - step.id else expandedIds + step.id
+                            }
+                        },
+                    )
                 }
+
                 if (sources.isNotEmpty()) {
-                    item(key = "activity_sources_hdr") {
+                    item(key = "timeline_sources_hdr") {
                         Text(
-                            text = "Sources (${sources.size})",
+                            text = when (languageCode.lowercase()) {
+                                "ar" -> "المصادر (${sources.size})"
+                                else -> "Sources (${sources.size})"
+                            },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = GoldPrimary,
-                            modifier = Modifier.padding(top = 6.dp),
+                            modifier = Modifier.padding(top = 14.dp, bottom = 8.dp),
                         )
                     }
                     items(sources, key = { "act_src_${it.id}" }) { src ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(bottom = 8.dp)
                                 .clip(app.yfactory.nativeapp.theme.YFShapes.CardCompact)
                                 .background(ObsidianCard)
                                 .border(0.5.dp, ObsidianBorder, app.yfactory.nativeapp.theme.YFShapes.CardCompact)
@@ -503,7 +518,7 @@ fun ActivitySummaryBottomSheet(
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)))
                                     }
                                 }
-                                .padding(13.dp),
+                                .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -518,6 +533,211 @@ fun ActivitySummaryBottomSheet(
             }
         }
     }
+}
+
+@Composable
+private fun TimelineVerticalRow(
+    step: app.yfactory.nativeapp.data.remote.TimelineStep,
+    isLast: Boolean,
+    isExpanded: Boolean,
+    languageCode: String,
+    onToggleExpand: () -> Unit,
+) {
+    val isAr = languageCode.equals("ar", ignoreCase = true)
+    val isEn = languageCode.equals("en", ignoreCase = true)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (step.isExpandable) {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleExpand)
+                } else Modifier,
+            )
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Left timeline rail: dot/icon + thin vertical connecting line
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(20.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    step.status == "running" -> {
+                        if (step.isThinking) {
+                            OrbitPairLoader(size = 14.dp, color = GoldPrimary)
+                        } else {
+                            BrokenRingLoader(size = 14.dp, color = GoldPrimary)
+                        }
+                    }
+                    step.isThinking -> {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(TextTertiary.copy(alpha = 0.72f)),
+                        )
+                    }
+                    else -> {
+                        val icon = when (step.kind) {
+                            "search" -> Icons.Rounded.Search
+                            "file" -> Icons.Rounded.Description
+                            "video" -> app.yfactory.nativeapp.ui.components.YFIcons.Clapperboard
+                            "book" -> app.yfactory.nativeapp.ui.components.YFIcons.BookOpen
+                            "notes" -> app.yfactory.nativeapp.ui.components.YFIcons.Mic
+                            "image" -> app.yfactory.nativeapp.ui.components.YFIcons.ImageIcon
+                            else -> Icons.Rounded.AutoAwesome
+                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (step.status == "error") app.yfactory.nativeapp.theme.StatusRed else TextSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+            if (!isLast) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(if (isExpanded) 52.dp else 22.dp)
+                        .background(ObsidianBorder.copy(alpha = 0.85f)),
+                )
+            }
+        }
+
+        // Right step content
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = if (isLast) 4.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = step.title,
+                    style = if (step.isThinking) {
+                        MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Normal,
+                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                        )
+                    } else {
+                        MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                        )
+                    },
+                    color = when {
+                        step.status == "error" -> app.yfactory.nativeapp.theme.StatusRed
+                        step.isThinking -> TextSecondary
+                        else -> TextPrimary
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                if (step.isExpandable) {
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = TextTertiary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isExpanded && step.isExpandable,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ObsidianCard)
+                        .border(0.6.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!step.inputSummary.isNullOrBlank()) {
+                        Text(
+                            text = if (isAr) "المدخلات" else if (isEn) "Input" else "Entrée",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextTertiary,
+                        )
+                        Text(
+                            text = step.inputSummary,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                lineHeight = 16.sp,
+                            ),
+                            color = TextSecondary,
+                        )
+                    }
+                    if (!step.outputSummary.isNullOrBlank()) {
+                        Text(
+                            text = if (isAr) "النتيجة" else if (isEn) "Output" else "Résultat",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (step.status == "error") app.yfactory.nativeapp.theme.StatusRed else GoldPrimary,
+                        )
+                        Text(
+                            text = step.outputSummary,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                            ),
+                            color = TextPrimary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActivitySummaryBottomSheet(
+    summary: ActivitySummary,
+    sources: List<TurnSource>,
+    onDismiss: () -> Unit,
+) {
+    val mapped = remember(summary) {
+        summary.steps.map { s ->
+            app.yfactory.nativeapp.data.remote.TimelineStep(
+                id = s.id,
+                kind = when (s.type) {
+                    "thinking", "planning" -> "thinking"
+                    "web_search" -> "search"
+                    "page_read" -> "file"
+                    else -> app.yfactory.nativeapp.data.remote.TimelineAccumulator.normalizeCategory(s.type, s.label)
+                },
+                title = s.label,
+                status = s.status,
+                outputSummary = s.detail,
+            )
+        }
+    }
+    TimelineSummaryBottomSheet(
+        steps = mapped,
+        sources = sources,
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable

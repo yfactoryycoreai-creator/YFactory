@@ -149,8 +149,8 @@ private data class SourcesSheetState(
     val highlightedIndex: Int? = null,
 )
 
-private data class ActivitySheetState(
-    val summary: ActivitySummary,
+private data class TimelineSheetState(
+    val steps: List<app.yfactory.nativeapp.data.remote.TimelineStep>,
     val sources: List<TurnSource>,
 )
 
@@ -162,6 +162,7 @@ fun ChatScreen(
     settings: AppSettings,
     hasAnySavedKey: Boolean,
     conversationTitle: String,
+    activeConversationId: String? = null,
     activeProject: ProjectEntity?,
     stories: List<StoryEntity> = emptyList(),
     linkedStory: StoryEntity? = null,
@@ -181,6 +182,10 @@ fun ChatScreen(
     onToggleAgentYApps: (Boolean) -> Unit = {},
     onToggleAgentYNotes: (Boolean) -> Unit = {},
     onToggleAgentConnectors: (Boolean) -> Unit = {},
+    onToggleComposerImageMode: (Boolean) -> Unit = {},
+    onToggleComposerStoriesMode: (Boolean) -> Unit = {},
+    onToggleComposerConnectorsMode: (Boolean) -> Unit = {},
+    onSaveScrollPosition: (Int, Int) -> Unit = { _, _ -> },
     onSelectLinkedStory: (StoryEntity?) -> Unit = {},
     onSaveDraft: (String) -> Unit = {},
     onSendMessage: (String, Boolean) -> Unit,
@@ -207,7 +212,7 @@ fun ChatScreen(
     val strings = LocalUiStrings.current
     val activeStream = streamingState
     var sourcesSheet by remember { mutableStateOf<SourcesSheetState?>(null) }
-    var activitySheet by remember { mutableStateOf<ActivitySheetState?>(null) }
+    var timelineSheet by remember { mutableStateOf<TimelineSheetState?>(null) }
     var showPlusSheet by remember { mutableStateOf(false) }
     var showStoryPickerSheet by remember { mutableStateOf(false) }
 
@@ -238,12 +243,10 @@ fun ChatScreen(
         onSaveDraft(unsent)
     }
 
-    // Individual React-style mode toggles in the composer mode bar
-    var imageMode by rememberSaveable { mutableStateOf(false) }
-    var storiesMode by rememberSaveable { mutableStateOf(false) }
-    var connectorsMode by rememberSaveable { mutableStateOf(false) }
-    var videoEditMode by rememberSaveable { mutableStateOf(false) }
-    var codeVideoMode by rememberSaveable { mutableStateOf(false) }
+    // Durable persisted composer toggles (no Montage vidéo / Vidéo par code on main page — YMotion is the single destination)
+    val imageMode = settings.composerImageMode
+    val storiesMode = settings.composerStoriesMode
+    val connectorsMode = settings.composerConnectorsMode
 
     var speakingMsgId by remember { mutableStateOf<String?>(null) }
 
@@ -450,8 +453,22 @@ fun ChatScreen(
         }
     }
 
-    // Smart non-fighting auto-scroll: tracks pixel distance from bottom and NEVER fights manual user scrolling
+    // Driftgrav / Antigravity Smart Auto-Scroll:
+    // 1. Open existing conversations directly at the latest message (bottom).
+    // 2. Follow streaming smoothly when pinned; IMMEDIATELY pause if user drags upward.
+    // 3. Show crisp circular floating `↓` button when scrolled up.
     var userPinnedToBottom by remember { mutableStateOf(true) }
+    var lastJumpedConvId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activeConversationId, messages.size) {
+        if (messages.isNotEmpty() && activeConversationId != null && lastJumpedConvId != activeConversationId) {
+            lastJumpedConvId = activeConversationId
+            userPinnedToBottom = true
+            val targetIdx = messages.size // bottom anchor item
+            listState.scrollToItem(targetIdx)
+        }
+    }
+
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow {
             val info = listState.layoutInfo
@@ -461,19 +478,22 @@ fun ChatScreen(
                 true
             } else {
                 lastVisible.index >= total - 2 &&
-                    (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 140
+                    (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 120
             }
-            listState.isScrollInProgress to nearBottom
-        }.collect { (inProgress, nearBottom) ->
-            if (inProgress) {
-                userPinnedToBottom = nearBottom
+            Triple(listState.isScrollInProgress, nearBottom, listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset)
+        }.collect { (inProgress, nearBottom, pos) ->
+            if (inProgress && !nearBottom) {
+                userPinnedToBottom = false
             } else if (nearBottom) {
                 userPinnedToBottom = true
+            }
+            if (!inProgress && messages.isNotEmpty()) {
+                onSaveScrollPosition(pos.first, pos.second)
             }
         }
     }
 
-    LaunchedEffect(messages.size, activeStream?.content?.length, activeStream?.activitySummary?.headline) {
+    LaunchedEffect(messages.size, activeStream?.content?.length, activeStream?.timelineSteps?.size) {
         if (messages.isNotEmpty() && userPinnedToBottom && !listState.isScrollInProgress) {
             val targetIndex = listState.layoutInfo.totalItemsCount - 1
             if (targetIndex >= 0) {
@@ -527,7 +547,7 @@ fun ChatScreen(
                         start = 14.dp,
                         end = 14.dp,
                         top = 12.dp,
-                        bottom = 16.dp,
+                        bottom = 22.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -552,12 +572,29 @@ fun ChatScreen(
                                 modifier = Modifier.animateItem(),
                             )
                         } else {
-                            val activitySummary = remember(isCurrentlyStreamingThis, activeStream?.activitySummary, msg.activitySummaryJson) {
-                                if (isCurrentlyStreamingThis && activeStream?.activitySummary != null) {
-                                    activeStream.activitySummary
-                                } else if (!msg.activitySummaryJson.isNullOrBlank()) {
-                                    runCatching { chatJson.decodeFromString<ActivitySummary>(msg.activitySummaryJson) }.getOrNull()
-                                } else null
+                            val timelineSteps = remember(isCurrentlyStreamingThis, activeStream?.timelineSteps, msg.timelineStepsJson, msg.activitySummaryJson) {
+                                val live = if (isCurrentlyStreamingThis) activeStream?.timelineSteps.orEmpty() else emptyList()
+                                if (live.isNotEmpty()) {
+                                    live
+                                } else {
+                                    val decoded = app.yfactory.nativeapp.data.remote.TimelineAccumulator.decodeSteps(msg.timelineStepsJson)
+                                    if (decoded.isNotEmpty()) {
+                                        decoded
+                                    } else if (!msg.activitySummaryJson.isNullOrBlank()) {
+                                        val legacy = runCatching { chatJson.decodeFromString<ActivitySummary>(msg.activitySummaryJson) }.getOrNull()
+                                        legacy?.steps.orEmpty().map { st ->
+                                            app.yfactory.nativeapp.data.remote.TimelineStep(
+                                                id = st.id,
+                                                kind = app.yfactory.nativeapp.data.remote.TimelineAccumulator.normalizeCategory(st.type, st.label),
+                                                title = st.label,
+                                                status = st.status,
+                                                outputSummary = st.detail,
+                                            )
+                                        }
+                                    } else {
+                                        emptyList()
+                                    }
+                                }
                             }
                             val sources = remember(isCurrentlyStreamingThis, activeStream?.liveSources, msg.sourcesJson) {
                                 if (isCurrentlyStreamingThis && activeStream?.liveSources?.isNotEmpty() == true) {
@@ -589,19 +626,23 @@ fun ChatScreen(
                                 isSearchingThis = isCurrentlyStreamingThis && activeStream?.isSearching == true,
                                 isCodeVideoTurn = isCodeVideoTurn,
                                 isSpeaking = speakingMsgId == msg.id,
-                                activitySummary = activitySummary,
+                                timelineSteps = timelineSteps,
                                 sources = sources,
                                 generatedAttachments = generatedAttachments,
                                 followUps = followUps,
                                 onToggleSpeak = { toggleSpeak(msg.id, displayContent) },
-                                onOpenActivitySheet = {
-                                    activitySummary?.let { activitySheet = ActivitySheetState(it, sources) }
+                                onOpenTimelineSheet = {
+                                    if (timelineSteps.isNotEmpty()) {
+                                        timelineSheet = TimelineSheetState(timelineSteps, sources)
+                                    }
                                 },
                                 onOpenSources = { highlight ->
                                     if (sources.isNotEmpty()) {
                                         sourcesSheet = SourcesSheetState(sources, highlight)
                                     }
                                 },
+                                onOpenYApps = onOpenYApps,
+                                onOpenYMotion = onOpenYMotion,
                                 onSelectFollowUp = { q -> onSendMessage(q, false) },
                                 onRegenerate = { onRegenerateMessage(msg) },
                                 onPreviewAttachment = { att -> previewingAttachment = att },
@@ -615,14 +656,48 @@ fun ChatScreen(
                                 },
                                 onRequestDelete = { pendingDeleteMsg = msg },
                                 onShowFeedbackBanner = onShowBanner,
-                                // Avoid placement animation jitter while the streaming item grows every 32ms
+                                // Avoid placement animation jitter while streaming
                                 modifier = if (isCurrentlyStreamingThis) Modifier else Modifier.animateItem(),
                             )
                         }
                     }
-                    // Bottom anchor item so scrolling follows the tail of tall streaming replies smoothly without snapping to top
+                    // Bottom anchor item so scrolling follows the tail of tall streaming replies smoothly
                     item(key = "chat_bottom_anchor", contentType = "anchor") {
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                // Crisp circular floating `↓` Jump-to-Bottom button (Driftgrav / Antigravity style)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !userPinnedToBottom,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .pressScale(0.92f)
+                            .clip(CircleShape)
+                            .background(ObsidianRaised)
+                            .border(1.dp, ObsidianBorder, CircleShape)
+                            .clickable {
+                                userPinnedToBottom = true
+                                scope.launch {
+                                    val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    listState.animateScrollToItem(target)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = YFIcons.ChevronDown,
+                            contentDescription = "Aller en bas",
+                            tint = GoldPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
@@ -679,8 +754,6 @@ fun ChatScreen(
             imageMode = imageMode,
             storiesMode = storiesMode,
             connectorsMode = connectorsMode,
-            videoEditMode = videoEditMode,
-            codeVideoMode = codeVideoMode,
             linkedStory = linkedStory,
             connectedConnectorsCount = connectedConnectorsCount,
             pendingAttachments = pendingAttachments,
@@ -690,14 +763,13 @@ fun ChatScreen(
             voiceRmsLevel = voiceRmsLevel,
             onSearchModeChange = onSearchModeChange,
             onToggleAgentEnabled = onToggleAgentEnabled,
-            onToggleImageMode = { imageMode = !imageMode },
+            onToggleImageMode = { onToggleComposerImageMode(!imageMode) },
             onToggleStoriesMode = {
-                storiesMode = !storiesMode
-                onToggleAgentStories(storiesMode || settings.agentEnabled)
+                val next = !storiesMode
+                onToggleComposerStoriesMode(next)
+                onToggleAgentStories(next || settings.agentEnabled)
             },
-            onToggleConnectorsMode = { connectorsMode = !connectorsMode },
-            onToggleVideoEditMode = { videoEditMode = !videoEditMode },
-            onToggleCodeVideoMode = { codeVideoMode = !codeVideoMode },
+            onToggleConnectorsMode = { onToggleComposerConnectorsMode(!connectorsMode) },
             onOpenStoryPicker = { showStoryPickerSheet = true },
             onClearLinkedStory = { onSelectLinkedStory(null) },
             onOpenPlusMenu = { showPlusSheet = true },
@@ -711,9 +783,7 @@ fun ChatScreen(
                 val shouldForceImage = imageMode && !settings.agentEnabled && raw.isNotBlank()
                 val promptWithMode = when {
                     raw.isBlank() -> raw
-                    codeVideoMode -> "${CodeVideoEngine.MODE_PREFIX} $raw"
                     !settings.agentEnabled && storiesMode && !imageMode -> "[Mode Mes histoires] $raw"
-                    !settings.agentEnabled && videoEditMode -> "[Mode Montage vidéo] $raw"
                     !settings.agentEnabled && connectorsMode -> "[Mode Connecteurs MCP] $raw"
                     else -> raw
                 }
@@ -797,7 +867,7 @@ fun ChatScreen(
             languageCode = settings.languageCode,
             onSelect = { story ->
                 onSelectLinkedStory(story)
-                storiesMode = true
+                onToggleComposerStoriesMode(true)
                 showStoryPickerSheet = false
             },
             onClear = {
@@ -816,11 +886,12 @@ fun ChatScreen(
         )
     }
 
-    activitySheet?.let { sheet ->
-        ActivitySummaryBottomSheet(
-            summary = sheet.summary,
+    timelineSheet?.let { sheet ->
+        TimelineSummaryBottomSheet(
+            steps = sheet.steps,
             sources = sheet.sources,
-            onDismiss = { activitySheet = null },
+            languageCode = settings.languageCode,
+            onDismiss = { timelineSheet = null },
         )
     }
 
@@ -957,29 +1028,24 @@ private fun EmptyWelcomeState(
         )
         Spacer(modifier = Modifier.height(22.dp))
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                QuickToolLaunchCard(
-                    label = "YApps",
-                    icon = YFIcons.LayoutGrid,
-                    onClick = onOpenYApps,
-                )
-                QuickToolLaunchCard(
-                    label = "YNotes",
-                    icon = YFIcons.Mic,
-                    onClick = onOpenYNotes,
-                )
-            }
+            QuickToolLaunchCard(
+                label = "YApps",
+                icon = YFIcons.LayoutGrid,
+                onClick = onOpenYApps,
+            )
             QuickToolLaunchCard(
                 label = "YMotion",
                 icon = YFIcons.Clapperboard,
                 onClick = onOpenYMotion,
+            )
+            QuickToolLaunchCard(
+                label = "YNotes",
+                icon = YFIcons.Mic,
+                onClick = onOpenYNotes,
             )
         }
     }
@@ -1150,13 +1216,15 @@ private fun AssistantMessageBlock(
     isSearchingThis: Boolean,
     isCodeVideoTurn: Boolean = false,
     isSpeaking: Boolean,
-    activitySummary: ActivitySummary?,
+    timelineSteps: List<app.yfactory.nativeapp.data.remote.TimelineStep> = emptyList(),
     sources: List<TurnSource>,
     generatedAttachments: List<ChatAttachment> = emptyList(),
     followUps: List<String>,
     onToggleSpeak: () -> Unit,
-    onOpenActivitySheet: () -> Unit = {},
+    onOpenTimelineSheet: () -> Unit = {},
     onOpenSources: (Int?) -> Unit,
+    onOpenYApps: () -> Unit = {},
+    onOpenYMotion: () -> Unit = {},
     onSelectFollowUp: (String) -> Unit,
     onRegenerate: () -> Unit,
     onPreviewAttachment: (ChatAttachment) -> Unit = {},
@@ -1248,17 +1316,19 @@ private fun AssistantMessageBlock(
                 }
             }
 
-            // React-aligned fixed-height Working / Thinking Indicator (zero layout jump)
+            // Driftgrav-grade Claude-style Summary Timeline trigger row (Strict Truth: hidden completely when 0 steps)
             val thinkingLabel = when (languageCode.lowercase()) {
                 "ar" -> "جارٍ التفكير…"
                 "en" -> "Thinking…"
                 else -> "Réflexion…"
             }
-            if (activitySummary != null) {
-                ActivitySummaryCard(
-                    summary = activitySummary,
+            if (timelineSteps.isNotEmpty()) {
+                TimelineSummaryTriggerRow(
+                    steps = timelineSteps,
                     isRunning = isSearchingThis || (isStreamingThis && displayContent.isEmpty()),
-                    onOpenSheet = onOpenActivitySheet,
+                    languageCode = languageCode,
+                    onOpenSheet = onOpenTimelineSheet,
+                    modifier = Modifier.padding(bottom = 6.dp),
                 )
             } else if (isStreamingThis && displayContent.isEmpty()) {
                 ThinkingStatusRow(
@@ -1266,6 +1336,75 @@ private fun AssistantMessageBlock(
                     useBrokenRing = isCodeVideoTurn,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
+            }
+
+            // 1-tap Agent Action Cards (Open in YApps / Open in YMotion)
+            val agentActionCards = remember(generatedAttachments) {
+                generatedAttachments.filter { it.kind == "agent_card_yapp" || it.kind == "agent_card_ymotion" }
+            }
+            if (agentActionCards.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                ) {
+                    agentActionCards.forEach { card ->
+                        val isYApp = card.kind == "agent_card_yapp"
+                        val ctaLabel = when (languageCode.lowercase()) {
+                            "ar" -> if (isYApp) "فتح في YApps" else "فتح في YMotion"
+                            "en" -> if (isYApp) "Open in YApps" else "Open in YMotion"
+                            else -> if (isYApp) "Ouvrir dans YApps" else "Ouvrir dans YMotion"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ObsidianCard)
+                                .border(0.75.dp, GoldPrimary.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                .clickable { if (isYApp) onOpenYApps() else onOpenYMotion() }
+                                .padding(horizontal = 13.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(GoldPrimary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isYApp) YFIcons.LayoutGrid else YFIcons.Clapperboard,
+                                    contentDescription = null,
+                                    tint = GoldPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = card.name,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = ctaLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GoldPrimary,
+                                    maxLines = 1,
+                                )
+                            }
+                            Icon(
+                                imageVector = YFIcons.ChevronRight,
+                                contentDescription = ctaLabel,
+                                tint = GoldPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             val inlineImages = remember(generatedAttachments) {
@@ -1346,12 +1485,13 @@ private fun AssistantMessageBlock(
                 }
             }
 
+            // Only scan for code-video scenes on explicit code_video turns — never stall normal code streaming
             val codeVideoScene = remember(displayContent, isStreamingThis, isCodeVideoTurn) {
-                if (displayContent.isNotEmpty() && !message.isError) {
+                if (isCodeVideoTurn && displayContent.isNotEmpty() && !message.isError) {
                     CodeVideoEngine.extractScene(
                         markdown = displayContent,
                         isStreaming = isStreamingThis,
-                        forceDetectHtml = isCodeVideoTurn,
+                        forceDetectHtml = true,
                     )
                 } else null
             }
@@ -1613,10 +1753,10 @@ private fun CompactActionIcon(
 }
 
 /**
- * Exact React Agent IA Composer:
+ * Clean Agent IA Composer:
  * - Optional golden active pill strip above mode bar: `Accès complet à l'agent ×` & linked story pill
  * - Smooth horizontally scrollable mode bar:
- *   `[Off | Web | Deep]` | `Agent IA` | `Image` | `Mes histoires` | `Connecteurs` | `Montage vidéo` | `Vidéo par code` | `Lier une histoire`
+ *   `[Off | Web | Deep]` | `Agent IA` | `Image` | `Mes histoires` | `Connecteurs` | `Lier une histoire`
  * - Tactile rounded composer bar with subtle warm-gold highlight when Agent IA is active
  * - Dynamic placeholders + `Connecté à vos histoires` footer indicator when Agent IA or Stories is active
  */
@@ -1628,8 +1768,6 @@ private fun IsolatedComposer(
     imageMode: Boolean,
     storiesMode: Boolean,
     connectorsMode: Boolean,
-    videoEditMode: Boolean,
-    codeVideoMode: Boolean,
     linkedStory: StoryEntity?,
     connectedConnectorsCount: Int,
     pendingAttachments: List<ChatAttachment>,
@@ -1642,8 +1780,6 @@ private fun IsolatedComposer(
     onToggleImageMode: () -> Unit,
     onToggleStoriesMode: () -> Unit,
     onToggleConnectorsMode: () -> Unit,
-    onToggleVideoEditMode: () -> Unit,
-    onToggleCodeVideoMode: () -> Unit,
     onOpenStoryPicker: () -> Unit,
     onClearLinkedStory: () -> Unit,
     onOpenPlusMenu: () -> Unit,
@@ -1676,14 +1812,6 @@ private fun IsolatedComposer(
             if (isAr) "صِف القصة، عدد الصور والشخصيات..."
             else if (isEn) "Describe story, image count & characters..."
             else "Décrivez histoire, nb images et personnages..."
-        videoEditMode ->
-            if (isAr) "صِف مونتاج الفيديو المطلوب..."
-            else if (isEn) "Describe the video edit..."
-            else "Décrivez le montage vidéo souhaité..."
-        codeVideoMode ->
-            if (isAr) "صِف الفيديو البرمجي المطلوب..."
-            else if (isEn) "Describe the coded video animation..."
-            else "Décrivez la vidéo par code..."
         connectorsMode ->
             if (isAr) "اطلب إجراءً عبر الموصلات..."
             else if (isEn) "Run a task with your connectors..."
@@ -1801,8 +1929,8 @@ private fun IsolatedComposer(
             )
         }
 
-        // Exact React Smooth Horizontally Scrollable Mode Bar:
-        // [Off | Web | Deep] | Agent IA | Image | Mes histoires | Connecteurs | Montage vidéo | Vidéo par code | Lier une histoire
+        // Clean Horizontally Scrollable Mode Bar (Montage vidéo & Vidéo par code moved exclusively to YMotion):
+        // [Off | Web | Deep] | Agent IA | Image | Mes histoires | Connecteurs | Lier une histoire
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1897,22 +2025,6 @@ private fun IsolatedComposer(
                 inherited = !connectorsMode && agentEnabled,
                 enabled = !isStreaming,
                 onClick = onToggleConnectorsMode,
-            )
-            ComposerModePill(
-                label = if (isAr) "مونتاج الفيديو" else if (isEn) "Video Edit" else "Montage vidéo",
-                icon = YFIcons.Scissors,
-                active = videoEditMode,
-                inherited = !videoEditMode && agentEnabled,
-                enabled = !isStreaming,
-                onClick = onToggleVideoEditMode,
-            )
-            ComposerModePill(
-                label = if (isAr) "فيديو بالكود" else if (isEn) "Code Video" else "Vidéo par code",
-                icon = YFIcons.FileCode2,
-                active = codeVideoMode,
-                inherited = !codeVideoMode && agentEnabled,
-                enabled = !isStreaming,
-                onClick = onToggleCodeVideoMode,
             )
             ComposerModePill(
                 label = if (isAr) "ربط قصة" else if (isEn) "Link a story" else "Lier une histoire",

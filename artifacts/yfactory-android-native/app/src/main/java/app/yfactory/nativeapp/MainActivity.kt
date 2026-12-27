@@ -73,6 +73,7 @@ class MainActivity : FragmentActivity() {
         )
         super.onCreate(savedInstanceState)
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        enableHighRefreshRateMode()
 
         // Hold the system SplashScreen until persisted DataStore auth state finishes hydrating
         // so the login screen never flashes before the real auth state is known.
@@ -234,5 +235,29 @@ class MainActivity : FragmentActivity() {
             .setAllowedAuthenticators(authenticators)
             .build()
         prompt.authenticate(info)
+    }
+
+    /**
+     * Enables high-refresh-rate rendering (90Hz / 120Hz) on Android displays that expose
+     * multiple refresh modes at the current physical resolution, giving 120fps scrolling and streaming.
+     */
+    private fun enableHighRefreshRateMode() {
+        runCatching {
+            val activeDisplay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = bestMode.modeId
+                window.attributes = lp
+            }
+        }
     }
 }

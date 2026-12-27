@@ -298,7 +298,13 @@ export class SmoothStreamPacer {
     }
 
     const now = Number.isFinite(timestamp) ? timestamp : this.scheduler.now();
-    const pendingOffsets = computeUnitEndOffsets(this.rawBuffer, this.displayedIndex);
+    // Cap per-tick lookahead window (1024 chars) so huge streaming code blocks stay O(1) per frame (120fps)
+    const remainingChars = this.rawBuffer.length - this.displayedIndex;
+    const windowEnd = Math.min(this.rawBuffer.length, this.displayedIndex + 1024);
+    const pendingOffsets = computeUnitEndOffsets(
+      this.rawBuffer.slice(0, windowEnd),
+      this.displayedIndex,
+    );
     const backlogUnits = pendingOffsets.length;
 
     if (backlogUnits === 0) {
@@ -309,30 +315,31 @@ export class SmoothStreamPacer {
       return;
     }
 
-    // Adaptive interval and word batch size:
-    // Calm rhythmic flow when backlog is small; accelerates smoothly when
-    // backlog grows (including full single-chunk non-streaming responses).
+    // Adaptive 120fps-friendly interval (16ms cadence) & smooth backlog scaling:
     let minIntervalMs: number;
     let unitsToRelease: number;
 
     if (this.streamComplete) {
       minIntervalMs = 16;
-      unitsToRelease = Math.max(2, Math.min(20, Math.ceil(backlogUnits / 8)));
+      unitsToRelease = Math.max(3, Math.min(28, Math.ceil(backlogUnits / 5)));
+    } else if (remainingChars > 900) {
+      minIntervalMs = 16;
+      unitsToRelease = Math.min(backlogUnits, Math.max(12, Math.ceil(backlogUnits / 4)));
     } else if (backlogUnits <= 4) {
-      minIntervalMs = 30;
+      minIntervalMs = 24;
       unitsToRelease = 1;
     } else if (backlogUnits <= 14) {
-      minIntervalMs = 24;
+      minIntervalMs = 18;
       unitsToRelease = 2;
     } else if (backlogUnits <= 35) {
-      minIntervalMs = 18;
-      unitsToRelease = 4;
+      minIntervalMs = 16;
+      unitsToRelease = 5;
     } else if (backlogUnits <= 80) {
       minIntervalMs = 16;
-      unitsToRelease = 6;
+      unitsToRelease = 8;
     } else {
       minIntervalMs = 16;
-      unitsToRelease = Math.min(18, Math.ceil(backlogUnits / 12));
+      unitsToRelease = Math.min(22, Math.ceil(backlogUnits / 8));
     }
 
     if (this.lastEmitTs > 0 && now - this.lastEmitTs < minIntervalMs) {

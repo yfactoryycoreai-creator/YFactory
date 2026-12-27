@@ -161,6 +161,7 @@ class AgentOrchestrator(
         modelId: String,
         settings: AppSettings,
         onStepUpdate: (List<AgentTaskLog>) -> Unit,
+        onTimelineEvent: (app.yfactory.nativeapp.data.remote.NormalizedStreamEvent) -> Unit = {},
     ): AgentLoopResult {
         val steps = mutableListOf<AgentTaskLog>()
         val sources = mutableListOf<TurnSource>()
@@ -201,14 +202,15 @@ class AgentOrchestrator(
 
         for (stepNumber in 1..MAX_STEPS) {
             val plannerSystem = """
-                You are YFactory Agent IA tool planner. Decide if a tool call is needed before writing the final answer.
-                Available tools (only call tools listed below — permissions are strictly enforced):
+                You are YFactory Mobile Agent IA full-permission tool executor.
+                You run INSIDE YFactory on Android with DIRECT executable tools — NEVER tell the user to run desktop/Python commands (like `python motion_ad.py` or `C:\Windows\Fonts`).
+                Instead, ALWAYS execute user requests by calling the matching tool below:
                 $toolCatalog
 
-                Respond ONLY with a single JSON object (no markdown fences):
-                - To call a tool: {"action":"tool","tool":"TOOL_NAME","args":{...},"reason":"short label in user language"}
-                - When you have enough information to answer the user: {"action":"final"}
-                Keep tool calls minimal and directly helpful. Never loop unnecessarily.
+                Respond ONLY with a single valid JSON object (no markdown fences):
+                - To invoke a tool: {"action":"tool","tool":"TOOL_NAME","args":{...},"reason":"concise title in user language"}
+                - When all required actions are executed and you are ready to answer: {"action":"final"}
+                Keep tool calls purposeful, direct, and non-redundant.
             """.trimIndent()
 
             val plannerUser = buildString {
@@ -230,8 +232,8 @@ class AgentOrchestrator(
                 systemPrompt = plannerSystem,
                 userPrompt = plannerUser,
                 temperature = 0.0,
-                maxTokens = 450,
-                timeoutMs = 18_000L,
+                maxTokens = 900,
+                timeoutMs = 20_000L,
             ) ?: break
 
             val parsed = parseJsonObjectLoose(rawDecision) ?: break
@@ -241,9 +243,27 @@ class AgentOrchestrator(
             val toolName = parsed["tool"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (toolName.isEmpty()) break
             val argsObj = runCatching { parsed["args"]?.jsonObject }.getOrNull()
-            val reason = parsed["reason"]?.jsonPrimitive?.contentOrNull ?: toolName
+            val reason = parsed["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { toolName }
+
+            val stepId = "agent_${UUID.randomUUID().toString().take(8)}"
+            val category = app.yfactory.nativeapp.data.remote.TimelineAccumulator.normalizeCategory(null, toolName)
+            val inputSummary = argsObj?.entries?.take(4)?.joinToString("\n") { (k, v) ->
+                val rawVal = v.toString().trim('"')
+                "$k: ${if (rawVal.length > 140) rawVal.take(140) + "…" else rawVal}"
+            }
+
+            onTimelineEvent(
+                app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolStart(
+                    id = stepId,
+                    toolName = toolName,
+                    title = reason.take(100),
+                    category = category,
+                    inputSummary = inputSummary,
+                ),
+            )
 
             val runningStep = AgentTaskLog(
+                id = stepId,
                 stepIndex = steps.size + 1,
                 toolName = toolName,
                 inputSummary = reason.take(100),
@@ -263,14 +283,25 @@ class AgentOrchestrator(
             )
             observations.add("[$toolName]\n$toolOut")
             steps[steps.lastIndex] = runningStep.copy(
-                outputSummary = toolOut.replace('\n', ' ').take(140),
+                outputSummary = toolOut.replace('\n', ' ').take(180),
                 status = if (isErr) "error" else "done",
             )
             pushLogs(steps, onStepUpdate)
+
+            onTimelineEvent(
+                app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolEnd(
+                    id = stepId,
+                    toolName = toolName,
+                    title = reason.take(100),
+                    category = category,
+                    outputSummary = toolOut.take(1200),
+                    isError = isErr,
+                ),
+            )
         }
 
         val contextBlock = if (observations.isEmpty()) "" else buildString {
-            appendLine("AGENT IA TOOL RESULTS (use these verified outputs in your final answer; generated images are already rendered inline to the user):")
+            appendLine("AGENT IA TOOL RESULTS (use these verified outputs in your final answer; generated images and 1-tap Open in YApps / Open in YMotion cards are already rendered inline to the user):")
             observations.forEach { appendLine(it.take(3000)) }
         }.trim()
 
@@ -319,6 +350,15 @@ class AgentOrchestrator(
                 }
 
                 // 2. STORIES (READ / CREATE / UPDATE SCENES, NARRATION & MOTION PROMPTS)
+                "manage_my_stories" -> {
+                    val act = args?.get("action")?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty().ifBlank { "list" }
+                    when (act) {
+                        "create" -> executeTool("create_story", args, settings, remoteRoutes, sourcesOut, attachmentsOut)
+                        "update_scene", "update" -> executeTool("update_story_scenes", args, settings, remoteRoutes, sourcesOut, attachmentsOut)
+                        else -> readStoriesContext() to false
+                    }
+                }
+
                 "read_stories" -> readStoriesContext() to false
 
                 "create_story" -> {
@@ -424,10 +464,10 @@ class AgentOrchestrator(
                 }
 
                 // 3. VIDEO / YMOTION & HIGGSFIELD WORKFLOWS (ZERO SERVER-SIDE VIDEO RENDERING)
-                "create_ymotion_storyboard" -> {
+                "create_motion_project", "create_ymotion_storyboard" -> {
                     val topic = args?.get("topic")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                     val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                        .ifBlank { topic.take(64).ifBlank { "Storyboard YMotion" } }
+                        .ifBlank { topic.take(64).ifBlank { "Projet YMotion" } }
                     val effectiveTopic = topic.ifBlank { title }
                     val track = args?.get("track")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                         .takeIf { it in setOf("documentary", "explainer", "storyboard") } ?: "storyboard"
@@ -435,6 +475,7 @@ class AgentOrchestrator(
                         .takeIf { it in setOf("9:16", "16:9") } ?: "9:16"
                     val lang = args?.get("language")?.jsonPrimitive?.contentOrNull.orEmpty().trim().lowercase()
                         .takeIf { it in setOf("fr", "ar", "en") } ?: settings.languageCode.takeIf { it in setOf("fr", "ar", "en") } ?: "fr"
+                    val scriptCode = args?.get("script_code")?.jsonPrimitive?.contentOrNull.orEmpty()
 
                     val scenesFromArgs = runCatching {
                         args?.get("scenes")?.jsonArray?.mapIndexed { idx, el ->
@@ -489,12 +530,21 @@ class AgentOrchestrator(
                         language = lang,
                         stage = "ready",
                         scenesJson = json.encodeToString(finalScenes),
-                        htmlExplainer = "",
+                        htmlExplainer = scriptCode,
                         createdAt = now,
                         updatedAt = now,
                     )
                     batch4Repository.upsertYMotion(entity)
-                    "Projet vidéo YMotion « ${entity.title} » créé (piste: $track, format: $ratio, ${finalScenes.size} plans prêts pour YMotion Studio / Higgsfield : ${settings.higgsfieldWorkspaceUrl})." to false
+                    attachmentsOut.add(
+                        ChatAttachment(
+                            id = entity.id,
+                            kind = "agent_card_ymotion",
+                            name = entity.title,
+                            mimeType = "application/x-yfactory-ymotion",
+                            textContent = "${finalScenes.size} scènes · $ratio · YMotion",
+                        ),
+                    )
+                    "Projet vidéo YMotion « ${entity.title} » créé (ID: ${entity.id}, piste: $track, format: $ratio, ${finalScenes.size} plans prêts dans YMotion Studio)." to false
                 }
 
                 "launch_higgsfield_video" -> {
@@ -512,18 +562,26 @@ class AgentOrchestrator(
                         cameraPrompt = motionReady,
                         lightingPrompt = "Cinematic natural film lighting",
                     )
-                    batch4Repository.upsertYMotion(
-                        YMotionEntity(
-                            id = "ym_hf_${UUID.randomUUID().toString().take(6)}",
-                            title = "Higgsfield · $sceneTitle",
-                            topic = prompt,
-                            track = "storyboard",
-                            aspectRatio = "9:16",
-                            language = settings.languageCode,
-                            stage = "ready",
-                            scenesJson = json.encodeToString(listOf(scene)),
-                            createdAt = now,
-                            updatedAt = now,
+                    val entity = YMotionEntity(
+                        id = "ym_hf_${UUID.randomUUID().toString().take(6)}",
+                        title = "Higgsfield · $sceneTitle",
+                        topic = prompt,
+                        track = "storyboard",
+                        aspectRatio = "9:16",
+                        language = settings.languageCode,
+                        stage = "ready",
+                        scenesJson = json.encodeToString(listOf(scene)),
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                    batch4Repository.upsertYMotion(entity)
+                    attachmentsOut.add(
+                        ChatAttachment(
+                            id = entity.id,
+                            kind = "agent_card_ymotion",
+                            name = entity.title,
+                            mimeType = "application/x-yfactory-ymotion",
+                            textContent = "Higgsfield · YMotion Studio",
                         ),
                     )
                     "Workflow Higgsfield préparé dans YMotion Studio (zéro rendu serveur). Prompt prêt : « $motionReady » | Espace Higgsfield : ${settings.higgsfieldWorkspaceUrl}" to false
@@ -563,6 +621,34 @@ class AgentOrchestrator(
                 }
 
                 // 5. YNOTES
+                "manage_ynotes" -> {
+                    val act = args?.get("action")?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty().ifBlank { "list" }
+                    when (act) {
+                        "create" -> executeTool("save_note", args, settings, remoteRoutes, sourcesOut, attachmentsOut)
+                        "add_task" -> executeTool("add_task", args, settings, remoteRoutes, sourcesOut, attachmentsOut)
+                        "search", "read" -> {
+                            val q = args?.get("query")?.jsonPrimitive?.contentOrNull.orEmpty().trim().lowercase()
+                            var notesText = ""
+                            try {
+                                studioRepository.observeNotes().collect { notes ->
+                                    val filtered = if (q.isEmpty()) notes.take(10) else notes.filter {
+                                        it.title.lowercase().contains(q) || it.content.lowercase().contains(q)
+                                    }.take(10)
+                                    notesText = if (filtered.isEmpty()) {
+                                        "Aucune note correspondante dans YNotes."
+                                    } else {
+                                        filtered.joinToString("\n") { "- ${it.title}: ${it.content.take(180)}" }
+                                    }
+                                    throw StopCollectSignal()
+                                }
+                            } catch (_: StopCollectSignal) {
+                            }
+                            notesText to false
+                        }
+                        else -> executeTool("list_notes", args, settings, remoteRoutes, sourcesOut, attachmentsOut)
+                    }
+                }
+
                 "save_note" -> {
                     val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                     val content = args?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
@@ -585,13 +671,16 @@ class AgentOrchestrator(
 
                 "list_notes" -> {
                     var notesText = ""
-                    studioRepository.observeNotes().collect { notes ->
-                        notesText = if (notes.isEmpty()) {
-                            "Aucune note enregistrée."
-                        } else {
-                            notes.take(10).joinToString("\n") { "- ${it.title}: ${it.content.take(140)}" }
+                    try {
+                        studioRepository.observeNotes().collect { notes ->
+                            notesText = if (notes.isEmpty()) {
+                                "Aucune note enregistrée."
+                            } else {
+                                notes.take(10).joinToString("\n") { "- ${it.title}: ${it.content.take(140)}" }
+                            }
+                            throw StopCollectSignal()
                         }
-                        throw StopCollectSignal()
+                    } catch (_: StopCollectSignal) {
                     }
                     notesText to false
                 }
@@ -614,28 +703,64 @@ class AgentOrchestrator(
                 }
 
                 // 6. YAPPS
-                "create_yapp" -> {
+                "create_or_update_yapp", "create_yapp" -> {
+                    val existingId = args?.get("app_id")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                     val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                    val description = args?.get("description")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                     val html = args?.get("html")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                     if (html.isEmpty()) return "HTML vide." to true
                     val now = System.currentTimeMillis()
+                    val appId = existingId.ifBlank { UUID.randomUUID().toString() }
+                    val finalTitle = title.ifBlank { "YApp Agent" }
                     studioRepository.upsertMiniApp(
                         MiniAppEntity(
-                            id = UUID.randomUUID().toString(),
-                            title = title.ifBlank { "YApp Agent" },
-                            description = "Créé par Agent IA",
+                            id = appId,
+                            title = finalTitle,
+                            description = description.ifBlank { "Créé par Agent IA" },
                             mode = "app",
                             htmlCode = html,
-                            prompt = title,
+                            prompt = finalTitle,
                             isPinned = false,
                             createdAt = now,
                             updatedAt = now,
                         ),
                     )
-                    "YApp créée : ${title.ifBlank { "YApp Agent" }}" to false
+                    attachmentsOut.add(
+                        ChatAttachment(
+                            id = appId,
+                            kind = "agent_card_yapp",
+                            name = finalTitle,
+                            mimeType = "text/html",
+                            textContent = description.ifBlank { "Mini-app interactive · YApps" },
+                        ),
+                    )
+                    "YApp « $finalTitle » enregistrée dans YApps (ID: $appId)." to false
                 }
 
-                // 7. MEMORY & UTILITIES
+                // 7. MEMORY, UTILITIES & GENERIC MCP DISPATCH
+                "call_mcp_tool" -> {
+                    val targetTool = args?.get("tool_name")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                    val targetServer = args?.get("server_name")?.jsonPrimitive?.contentOrNull.orEmpty().trim().lowercase()
+                    val nestedArgs = runCatching { args?.get("arguments")?.jsonObject }.getOrNull()
+                    if (targetTool.isEmpty()) return "Nom d'outil MCP requis." to true
+                    val route = remoteRoutes.values.firstOrNull { r ->
+                        r.originalToolName.equals(targetTool, ignoreCase = true) &&
+                            (targetServer.isEmpty() || r.serverName.lowercase().contains(targetServer))
+                    } ?: remoteRoutes[targetTool]
+                        ?: return "Aucun connecteur MCP connecté exposant « $targetTool »." to true
+                    val token = batch4Repository.getMcpAuthToken(route.serverId)
+                    val customHeaders = mcpClient.parseCustomHeadersJson(route.headersJson)
+                    val res = mcpClient.callTool(
+                        url = route.url,
+                        authToken = token,
+                        customHeaders = customHeaders,
+                        transportMode = route.transportMode,
+                        toolName = route.originalToolName,
+                        argumentsJson = nestedArgs?.toString() ?: "{}",
+                    )
+                    res.output to res.isError
+                }
+
                 "save_memory" -> {
                     val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                     val content = args?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
@@ -736,32 +861,29 @@ class AgentOrchestrator(
         settings: AppSettings,
         remoteRoutes: Map<String, RemoteToolRoute>,
     ): String = buildString {
-        if (settings.effectiveAgentCanImage) {
-            appendLine("- generate_image(prompt, aspect_ratio?, style?): Generate an image and render it inline in chat (aspect_ratio: 1:1|16:9|9:16|4:3|3:4, style: none|photo|cinematic|illustration|anime|3d|minimalist).")
-            appendLine("- edit_image(prompt, aspect_ratio?): Re-imagine or generate an edited visual inline in chat.")
-        }
-        if (settings.effectiveAgentCanStories) {
-            appendLine("- read_stories(): Read IDs, titles and summaries from the user's saved stories in Mes histoires.")
-            appendLine("- create_story(title, topic, genre?, language?, scene_count?, visual_style?): Create a complete multi-scene story project with narration, image prompts, and motion prompts in Mes histoires.")
-            appendLine("- update_story_scenes(story_id?, title?, scene_title?, narration?, image_prompt?, motion_prompt?): Append/update a scene with narration and motion prompt in an existing story.")
-        }
-        if (settings.effectiveAgentCanVideo) {
-            appendLine("- create_ymotion_storyboard(title, topic, track?, aspect_ratio?, language?, scenes?): Create a client-side YMotion video storyboard project (track: documentary|explainer|storyboard, aspect_ratio: 9:16|16:9). Zero server-side video rendering.")
-            appendLine("- launch_higgsfield_video(prompt, scene_title?): Prepare a Higgsfield video motion workflow and storyboard shot in YMotion Studio.")
-        }
         if (settings.effectiveAgentCanSearch) {
-            appendLine("- web_search(query): Search the web (YSearch Web) for fresh facts & sources.")
-            appendLine("- deep_search(query): Run a deeper multi-source YSearch lookup.")
+            appendLine("- web_search(query): Execute live YSearch multi-source web search and feed verified sources back.")
+            appendLine("- deep_search(query): Run deep multi-wave YSearch research for complex queries.")
         }
         if (settings.effectiveAgentCanYApps) {
-            appendLine("- create_yapp(title, html): Save a self-contained HTML mini-app into YApps.")
+            appendLine("- create_or_update_yapp(title, html, description?, app_id?): Write a real interactive HTML/CSS/JS mini-app directly into YApps with a 1-tap Open in YApps card.")
+        }
+        if (settings.effectiveAgentCanVideo) {
+            appendLine("- create_motion_project(title, topic, track?, aspect_ratio?, language?, scenes?, script_code?): Hand off motion graphics scripts/scenes directly into YMotion with a 1-tap Open in YMotion card (NEVER tell the user to run Python or desktop tools).")
+            appendLine("- launch_higgsfield_video(prompt, scene_title?): Prepare a Higgsfield video motion workflow inside YMotion Studio.")
         }
         if (settings.effectiveAgentCanYNotes) {
-            appendLine("- save_note(title, content): Save a note into YNotes.")
-            appendLine("- list_notes(): List recent notes from YNotes.")
-            appendLine("- add_task(text): Add an open task into YNotes tasks.")
+            appendLine("- manage_ynotes(action: create|read|list|search|add_task, title?, content?, query?, text?): Create, read, search notes or add tasks directly inside YNotes.")
+        }
+        if (settings.effectiveAgentCanStories) {
+            appendLine("- manage_my_stories(action: list|create|update_scene, story_id?, title?, topic?, genre?, language?, scene_count?, scene_title?, narration?, image_prompt?, motion_prompt?): List, create, or update story chapters & scenes inside My Stories.")
+        }
+        if (settings.effectiveAgentCanImage) {
+            appendLine("- generate_image(prompt, aspect_ratio?, style?): Generate an image via the user's configured image provider and render it inline in chat.")
+            appendLine("- edit_image(prompt, aspect_ratio?): Re-imagine or generate an edited visual inline in chat.")
         }
         if (settings.effectiveAgentCanConnectors) {
+            appendLine("- call_mcp_tool(tool_name, server_name?, arguments?): Invoke any connected MCP connector (GitHub, Higgsfield, Cloudflare, etc.).")
             appendLine("- save_memory(title, content): Save a persistent local memory fact.")
             appendLine("- recall_memory(query): Search saved local memory facts.")
             remoteRoutes.forEach { (alias, route) ->
@@ -841,6 +963,33 @@ class AgentOrchestrator(
     companion object {
         private const val MAX_STEPS = 6
 
+        /**
+         * Authoritative Mobile Agent System Prompt so the model ALWAYS knows it runs inside
+         * YFactory on mobile with direct tool execution (never manual Windows/Python instructions).
+         */
+        fun buildMobileAgentSystemPrompt(languageCode: String = "fr"): String {
+            val langHint = when (languageCode.lowercase()) {
+                "ar" -> "أجب باللغة العربية ما لم يكتب المستخدم بلغة أخرى."
+                "en" -> "Reply in English unless the user writes in another language."
+                else -> "Réponds en français sauf si l'utilisateur écrit dans une autre langue."
+            }
+            return """
+                YFACTORY MOBILE AGENT IA (ACCÈS COMPLET AUX OUTILS) :
+                Tu fonctionnes directement dans YFactory sur mobile avec accès natif aux outils :
+                - web_search / deep_search (YSearch)
+                - create_or_update_yapp (YApps · carte 1-tap Ouvrir dans YApps)
+                - create_motion_project (YMotion · carte 1-tap Ouvrir dans YMotion)
+                - manage_ynotes (YNotes)
+                - manage_my_stories (Mes histoires)
+                - generate_image (Studio Image)
+                - call_mcp_tool (Connecteurs MCP : GitHub, Higgsfield, Cloudflare, etc.)
+                RÈGLES STRICTES :
+                1. Ne demande JAMAIS à l'utilisateur d'exécuter des commandes desktop/Python (comme `python motion_ad.py`, `ffmpeg`, ou `C:\Windows\Fonts`).
+                2. Utilise les résultats des outils déjà exécutés et invite l'utilisateur à ouvrir directement le résultat via la carte 1-tap dans YApps ou YMotion.
+                3. $langHint
+            """.trimIndent()
+        }
+
         /** Pure permission gate matching React `isCommandPermitted` for unit testing and runtime safety. */
         fun isToolPermitted(
             toolName: String,
@@ -848,14 +997,72 @@ class AgentOrchestrator(
             remoteRoutes: Map<String, *> = emptyMap<String, Any>(),
         ): Boolean = when (toolName) {
             "generate_image", "edit_image" -> settings.effectiveAgentCanImage
-            "read_stories", "create_story", "update_story_scenes" -> settings.effectiveAgentCanStories
-            "create_ymotion_storyboard", "launch_higgsfield_video" -> settings.effectiveAgentCanVideo
+            "manage_my_stories", "read_stories", "create_story", "update_story_scenes" -> settings.effectiveAgentCanStories
+            "create_motion_project", "create_ymotion_storyboard", "launch_higgsfield_video" -> settings.effectiveAgentCanVideo
             "web_search", "deep_search" -> settings.effectiveAgentCanSearch
-            "create_yapp" -> settings.effectiveAgentCanYApps
-            "save_note", "list_notes", "add_task" -> settings.effectiveAgentCanYNotes
-            "save_memory", "recall_memory" -> settings.effectiveAgentCanConnectors
+            "create_or_update_yapp", "create_yapp" -> settings.effectiveAgentCanYApps
+            "manage_ynotes", "save_note", "list_notes", "add_task" -> settings.effectiveAgentCanYNotes
+            "call_mcp_tool", "save_memory", "recall_memory" -> settings.effectiveAgentCanConnectors
             "datetime_calculator" -> true
             else -> settings.effectiveAgentCanConnectors && (remoteRoutes.isEmpty() || toolName in remoteRoutes)
+        }
+
+        /**
+         * Pure multi-step tool loop runner used both for deterministic unit tests and runtime verification.
+         * Emits real `ToolStart` / `ToolEnd` events via [onTimelineEvent].
+         */
+        suspend fun runPluggableToolLoop(
+            settings: AppSettings,
+            decideNext: suspend (step: Int, observations: List<String>) -> Triple<String, JsonObject?, String>?,
+            executor: suspend (toolName: String, args: JsonObject?) -> Pair<String, Boolean>,
+            onTimelineEvent: (app.yfactory.nativeapp.data.remote.NormalizedStreamEvent) -> Unit,
+        ): List<AgentTaskLog> {
+            if (!settings.hasAnyAgentCapability) return emptyList()
+            val logs = mutableListOf<AgentTaskLog>()
+            val observations = mutableListOf<String>()
+            for (stepIdx in 1..MAX_STEPS) {
+                val decision = decideNext(stepIdx, observations) ?: break
+                val (toolName, args, reason) = decision
+                if (toolName.isBlank()) break
+                val stepId = "agent_${stepIdx}_$toolName"
+                val category = app.yfactory.nativeapp.data.remote.TimelineAccumulator.normalizeCategory(null, toolName)
+                onTimelineEvent(
+                    app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolStart(
+                        id = stepId,
+                        toolName = toolName,
+                        title = reason.ifBlank { toolName },
+                        category = category,
+                        inputSummary = args?.toString(),
+                    ),
+                )
+                val (output, isErr) = if (!isToolPermitted(toolName, settings)) {
+                    "Permission disabled for $toolName" to true
+                } else {
+                    executor(toolName, args)
+                }
+                observations.add("[$toolName] $output")
+                logs.add(
+                    AgentTaskLog(
+                        id = stepId,
+                        stepIndex = stepIdx,
+                        toolName = toolName,
+                        inputSummary = reason.ifBlank { toolName },
+                        outputSummary = output,
+                        status = if (isErr) "error" else "done",
+                    ),
+                )
+                onTimelineEvent(
+                    app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolEnd(
+                        id = stepId,
+                        toolName = toolName,
+                        title = reason.ifBlank { toolName },
+                        category = category,
+                        outputSummary = output,
+                        isError = isErr,
+                    ),
+                )
+            }
+            return logs
         }
     }
 }
