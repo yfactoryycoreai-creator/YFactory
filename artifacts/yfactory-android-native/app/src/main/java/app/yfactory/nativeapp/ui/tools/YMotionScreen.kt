@@ -1,23 +1,22 @@
 package app.yfactory.nativeapp.ui.tools
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.net.Uri
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
+import android.view.View
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.MediaController
 import android.widget.VideoView
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,27 +24,26 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -53,7 +51,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,10 +60,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.webkit.WebViewAssetLoader
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.yfactory.nativeapp.data.local.AppSettings
 import app.yfactory.nativeapp.data.local.Batch4Repository
 import app.yfactory.nativeapp.data.local.StoryEntity
@@ -77,6 +76,8 @@ import app.yfactory.nativeapp.data.remote.AiProviderRouter
 import app.yfactory.nativeapp.data.remote.TimelineAccumulator
 import app.yfactory.nativeapp.data.remote.TimelineStep
 import app.yfactory.nativeapp.data.ymotion.FreeMediaClient
+import app.yfactory.nativeapp.data.ymotion.YMotionAiGenerator
+import app.yfactory.nativeapp.data.ymotion.YMotionTool
 import app.yfactory.nativeapp.data.ymotion.YMotionVideoStorage
 import app.yfactory.nativeapp.theme.GoldContainer
 import app.yfactory.nativeapp.theme.GoldPrimary
@@ -86,26 +87,24 @@ import app.yfactory.nativeapp.theme.ObsidianCard
 import app.yfactory.nativeapp.theme.ObsidianRaised
 import app.yfactory.nativeapp.theme.ObsidianSurface
 import app.yfactory.nativeapp.theme.OnGold
-import app.yfactory.nativeapp.theme.StatusGreen
 import app.yfactory.nativeapp.theme.StatusRed
 import app.yfactory.nativeapp.theme.TextPrimary
 import app.yfactory.nativeapp.theme.TextSecondary
 import app.yfactory.nativeapp.theme.TextTertiary
 import app.yfactory.nativeapp.ui.chat.TimelineSummaryBottomSheet
 import app.yfactory.nativeapp.ui.chat.TimelineSummaryTriggerRow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private val studioJson = Json { ignoreUnknownKeys = true }
+private val ASPECT_RATIOS = listOf("9:16", "16:9", "1:1")
 
-@Serializable
+@kotlinx.serialization.Serializable
 data class YMotionSceneItem(
     val index: Int = 1,
     val title: String = "",
@@ -118,47 +117,7 @@ data class YMotionSceneItem(
     val mediaAttribution: String? = null,
 )
 
-@Serializable
-data class StudioScenePayload(
-    val id: String = UUID.randomUUID().toString(),
-    val caption: String = "",
-    val title: String = "",
-    val narration: String = "",
-    val durationSec: Int = 10,
-    val engine: String = "animejs",
-    val accentColor: String = "#d9941e",
-    val audioCue: String = "whoosh",
-)
-
-@Serializable
-private data class StageProjectPayload(
-    val title: String,
-    val aspectRatio: String,
-    val engine: String,
-    val bpm: Int,
-    val scenes: List<StudioScenePayload>,
-)
-
-private val ANDROID_ENGINES = listOf(
-    "animejs" to "Anime.js",
-    "three3d" to "Three.js 3D",
-    "three_anime" to "Three.js Anime",
-    "canvas2d" to "Canvas 2D + GSAP",
-    "lottie" to "Lottie JSON",
-    "freecode" to "Free-Code",
-)
-
-private val ANDROID_AUDIO_PRESETS = listOf(
-    "modern_tech_ad" to "Modern Tech Ad (122 BPM)",
-    "cinematic_thriller" to "Cinematic Thriller (92 BPM)",
-    "anime_action" to "Anime Action (148 BPM)",
-    "emotional_story" to "Emotional Story (76 BPM)",
-    "minimal_corporate" to "Minimal Corporate (112 BPM)",
-    "ambient_scifi" to "Ambient Sci-Fi (84 BPM)",
-)
-
-private val ANDROID_DURATIONS = listOf(15, 30, 60, 120, 300, 600)
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun YMotionScreen(
     batch4Repository: Batch4Repository,
@@ -170,69 +129,214 @@ fun YMotionScreen(
     onBack: () -> Unit,
     stories: List<StoryEntity> = emptyList(),
 ) {
-    val _keepRefs = listOf(vaultManager, providerRouter, freeMediaClient, onOpenConnectors)
+    // Keep signature compatibility with MainShell
+    @Suppress("UNUSED_VARIABLE")
+    val unusedCompat = listOf(freeMediaClient, onOpenConnectors, stories)
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lang = settings.languageCode.lowercase()
     fun tr(ar: String, fr: String, en: String) = when (lang) {
         "ar" -> ar
-        "en" -> en
-        else -> fr
+        "fr" -> fr
+        else -> en
     }
 
-    val projects by batch4Repository.observeYMotions().collectAsState(initial = emptyList())
-    val videos by batch4Repository.observeYMotionVideos().collectAsState(initial = emptyList())
+    val savedVideos by batch4Repository.observeYMotionVideos().collectAsState(initial = emptyList())
+    val legacyProjects by batch4Repository.observeYMotions().collectAsState(initial = emptyList())
+
+    // Merge saved videos with any legacy YMotionEntity records so users can view/delete both new and legacy items
+    val libraryVideos = remember(savedVideos, legacyProjects) {
+        val existingProjectIds = savedVideos.mapNotNull { it.projectId }.toSet()
+        val legacyExtras = legacyProjects
+            .filter { it.id !in existingProjectIds }
+            .map { prj ->
+                YMotionVideoEntity(
+                    id = "legacy_${prj.id}",
+                    kind = "project",
+                    title = prj.title.ifBlank { prj.topic.ifBlank { "YMotion Video" } },
+                    projectId = prj.id,
+                    filePath = null,
+                    durationSec = 15,
+                    aspectRatio = prj.aspectRatio.ifBlank { "16:9" },
+                    engine = prj.engine.ifBlank { "canvas2d" },
+                    mimeType = if (prj.htmlExplainer.isNotBlank()) "text/html" else "application/json",
+                    sizeBytes = prj.htmlExplainer.length.toLong(),
+                    createdAt = prj.createdAt,
+                    updatedAt = prj.updatedAt,
+                )
+            }
+        (savedVideos + legacyExtras).sortedByDescending { it.updatedAt }
+    }
 
     var activeTab by remember { mutableStateOf("studio") } // "studio" | "library"
-    var libraryFilter by remember { mutableStateOf("all") } // "all" | "exported" | "project" | "imported"
-    var activeProjectId by remember { mutableStateOf<String?>(null) }
 
-    // Quick-create state
-    var topicInput by remember { mutableStateOf("") }
+    // Creation controls
+    var promptInput by remember { mutableStateOf("") }
+    var selectedTools by remember { mutableStateOf(setOf(YMotionTool.AUTO)) }
     var aspectRatio by remember { mutableStateOf("16:9") }
-    var selectedEngine by remember { mutableStateOf("animejs") }
-    var selectedAudioPreset by remember { mutableStateOf("modern_tech_ad") }
-    var targetDurationSec by remember { mutableIntStateOf(60) }
-    var isPlaying by remember { mutableStateOf(true) }
 
-    // Dialog / sheet states
-    var statusBanner by remember { mutableStateOf<String?>(null) }
-    var showStoryImportDialog by remember { mutableStateOf(false) }
+    // Real AI generation state + Summary timeline
+    var isGenerating by remember { mutableStateOf(false) }
+    var generationJob by remember { mutableStateOf<Job?>(null) }
+    var timelineSteps by remember { mutableStateOf<List<TimelineStep>>(emptyList()) }
     var showSummarySheet by remember { mutableStateOf(false) }
-    var playingVideoEntity by remember { mutableStateOf<YMotionVideoEntity?>(null) }
-    var renamingVideoEntity by remember { mutableStateOf<YMotionVideoEntity?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var deletingVideoEntity by remember { mutableStateOf<YMotionVideoEntity?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val activeProject = remember(projects, activeProjectId) {
-        projects.firstOrNull { it.id == activeProjectId } ?: projects.firstOrNull()
+    // Active live preview state
+    var activeVideo by remember { mutableStateOf<YMotionVideoEntity?>(null) }
+    var activeHtml by remember { mutableStateOf<String?>(null) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var showFullScreen by remember { mutableStateOf(false) }
+    var stageWebView by remember { mutableStateOf<WebView?>(null) }
+    var fullScreenWebView by remember { mutableStateOf<WebView?>(null) }
+
+    // Legacy binary MP4/WebM player dialog & delete confirmation dialog
+    var playingBinaryVideo by remember { mutableStateOf<YMotionVideoEntity?>(null) }
+    var deletingVideo by remember { mutableStateOf<YMotionVideoEntity?>(null) }
+
+    val activeProviderPair = remember(settings, vaultManager.configuredProviders.collectAsState().value) {
+        YMotionAiGenerator.resolveProviderAndModel(settings, vaultManager)
     }
 
-    // Gallery video importer -> permanently saved in context.filesDir/ymotion_videos/
-    val importVideoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val savedFile = YMotionVideoStorage.importVideoFromUri(context, uri, "mp4")
-            if (savedFile != null) {
-                val now = System.currentTimeMillis()
-                batch4Repository.upsertYMotionVideo(
-                    YMotionVideoEntity(
-                        id = "imp_${UUID.randomUUID().toString().take(10)}",
-                        kind = "imported",
-                        title = savedFile.nameWithoutExtension,
-                        filePath = savedFile.absolutePath,
-                        durationSec = 15,
-                        aspectRatio = aspectRatio,
-                        engine = "canvas2d",
-                        mimeType = "video/mp4",
-                        sizeBytes = savedFile.length(),
-                        createdAt = now,
-                        updatedAt = now,
-                    ),
+    fun evaluateOnWebViews(js: String) {
+        stageWebView?.evaluateJavascript(js, null)
+        fullScreenWebView?.evaluateJavascript(js, null)
+    }
+
+    fun togglePlayPause() {
+        val next = !isPlaying
+        isPlaying = next
+        val fn = if (next) "play" else "pause"
+        evaluateOnWebViews("window.__YMOTION_API__ && window.__YMOTION_API__.$fn();")
+    }
+
+    fun restartAnimation() {
+        isPlaying = true
+        evaluateOnWebViews("window.__YMOTION_API__ && window.__YMOTION_API__.restart();")
+    }
+
+    fun openSavedVideo(item: YMotionVideoEntity) {
+        errorMessage = null
+        // 1. Check HTML file on disk
+        val htmlFromDisk = if (item.mimeType.contains("html", ignoreCase = true) ||
+            item.filePath?.endsWith(".html", ignoreCase = true) == true
+        ) {
+            YMotionVideoStorage.readHtmlFile(item.filePath)
+        } else {
+            null
+        }
+        // 2. Fallback to YMotionEntity.htmlExplainer in DB
+        val htmlFromProject = item.projectId?.let { pid ->
+            legacyProjects.firstOrNull { it.id == pid }?.htmlExplainer?.takeIf { it.isNotBlank() }
+        }
+        val resolvedHtml = htmlFromDisk ?: htmlFromProject
+
+        if (!resolvedHtml.isNullOrBlank()) {
+            activeVideo = item
+            activeHtml = resolvedHtml
+            aspectRatio = item.aspectRatio.ifBlank { "16:9" }
+            isPlaying = true
+            val prj = item.projectId?.let { pid -> legacyProjects.firstOrNull { it.id == pid } }
+            timelineSteps = prj?.timelineStepsJson?.let { TimelineAccumulator.decodeSteps(it) } ?: emptyList()
+            activeTab = "studio"
+            return
+        }
+
+        // 3. Legacy binary MP4/WebM video file
+        val path = item.filePath
+        if (!path.isNullOrBlank() && File(path).exists()) {
+            playingBinaryVideo = item
+            return
+        }
+
+        errorMessage = tr(
+            "هذا العنصر القديم لا يحتوي على ملف قابل للتشغيل. يمكنك حذفه أو توليد فيديو جديد.",
+            "Cet ancien élément ne contient pas de fichier lisible. Vous pouvez le supprimer ou en générer un nouveau.",
+            "This legacy item has no playable file. You can delete it or generate a new animation.",
+        )
+    }
+
+    fun startGeneration() {
+        val cleanPrompt = promptInput.trim()
+        if (cleanPrompt.isEmpty() || isGenerating) return
+
+        generationJob?.cancel()
+        errorMessage = null
+        timelineSteps = emptyList()
+        isGenerating = true
+
+        val (provider, modelId) = YMotionAiGenerator.resolveProviderAndModel(settings, vaultManager)
+
+        generationJob = scope.launch {
+            try {
+                val result = YMotionAiGenerator.generateMotionHtml(
+                    prompt = cleanPrompt,
+                    aspectRatio = aspectRatio,
+                    tools = selectedTools,
+                    settings = settings,
+                    provider = provider,
+                    modelId = modelId,
+                    transport = YMotionAiGenerator.routerTransport(providerRouter),
+                    onTimelineUpdate = { updated -> timelineSteps = updated },
                 )
-                statusBanner = tr("تم حفظ الفيديو بشكل دائم في مكتبة الفيديوهات", "Vidéo importée durablement dans Mes Vidéos", "Video saved permanently to My Videos")
+
+                val savedFile = YMotionVideoStorage.saveHtmlMotion(context, result.html)
+                val now = System.currentTimeMillis()
+                val projectId = "ym_${UUID.randomUUID().toString().take(10)}"
+                val videoId = "vid_${UUID.randomUUID().toString().take(10)}"
+                val toolsSummary = selectedTools.joinToString(",") { it.id }
+
+                val projectEntity = YMotionEntity(
+                    id = projectId,
+                    title = cleanPrompt.take(80),
+                    topic = cleanPrompt,
+                    track = "ai_motion",
+                    aspectRatio = aspectRatio,
+                    language = lang,
+                    stage = "ready",
+                    scenesJson = "[]",
+                    htmlExplainer = result.html,
+                    engine = toolsSummary,
+                    audioPresetId = if (YMotionTool.AUDIO_SFX in selectedTools) "audio_sfx" else "auto",
+                    timelineStepsJson = TimelineAccumulator.encodeSteps(result.steps),
+                    createdAt = now,
+                    updatedAt = now,
+                )
+
+                val videoEntity = YMotionVideoEntity(
+                    id = videoId,
+                    kind = "exported",
+                    title = cleanPrompt.take(80),
+                    projectId = projectId,
+                    filePath = savedFile.absolutePath,
+                    durationSec = 15,
+                    aspectRatio = aspectRatio,
+                    engine = toolsSummary,
+                    mimeType = "text/html",
+                    sizeBytes = savedFile.length(),
+                    createdAt = now,
+                    updatedAt = now,
+                )
+
+                batch4Repository.upsertYMotion(projectEntity)
+                batch4Repository.upsertYMotionVideo(videoEntity)
+
+                activeVideo = videoEntity
+                activeHtml = result.html
+                isPlaying = true
+                timelineSteps = result.steps
+            } catch (_: CancellationException) {
+                errorMessage = tr("تم إلغاء التوليد.", "Génération annulée.", "Generation cancelled.")
+            } catch (err: Throwable) {
+                errorMessage = err.message ?: tr(
+                    "تعذّر توليد الحركة عبر مزوّد الذكاء الاصطناعي.",
+                    "Échec de la génération avec le fournisseur IA.",
+                    "AI motion generation failed.",
+                )
+            } finally {
+                isGenerating = false
+                generationJob = null
             }
         }
     }
@@ -255,20 +359,22 @@ fun YMotionScreen(
             app.yfactory.nativeapp.ui.components.RoundedBackButton(onClick = onBack)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "YMotion Studio",
+                    text = "YMotion",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = tr("موشن متعدد المحركات · صوت 48kHz", "Multi-moteur · Audio 48kHz", "Multi-Engine · 48kHz Audio"),
+                    text = "${activeProviderPair.first.displayName} · ${activeProviderPair.second.ifBlank { "AI" }}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            // Segmented Studio / My Videos tabs
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -279,7 +385,7 @@ fun YMotionScreen(
             ) {
                 listOf(
                     "studio" to tr("الاستوديو", "Studio", "Studio"),
-                    "library" to "${tr("مكتبة الفيديوهات", "Mes Vidéos", "My Videos")} (${videos.size})",
+                    "library" to "${tr("فيديوهاتي", "Mes Vidéos", "My Videos")} (${libraryVideos.size})",
                 ).forEach { (id, label) ->
                     val selected = activeTab == id
                     Box(
@@ -287,7 +393,7 @@ fun YMotionScreen(
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (selected) GoldPrimary else ObsidianRaised)
                             .clickable { activeTab = id }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                     ) {
                         Text(
                             text = label,
@@ -300,211 +406,110 @@ fun YMotionScreen(
             }
         }
 
-        if (!statusBanner.isNullOrBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(GoldContainer)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = statusBanner.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = GoldPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "×",
-                    color = GoldPrimary,
-                    modifier = Modifier
-                        .clickable { statusBanner = null }
-                        .padding(horizontal = 6.dp),
-                )
-            }
-        }
-
         if (activeTab == "library") {
-            val filteredVideos = remember(videos, libraryFilter) {
-                if (libraryFilter == "all") videos else videos.filter { it.kind == libraryFilter }
-            }
-
-            Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                Row(
+            // MY VIDEOS LIBRARY TAB
+            if (libraryVideos.isEmpty()) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .fillMaxSize()
+                        .padding(20.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    listOf(
-                        "all" to tr("الكل", "Tout", "All"),
-                        "exported" to tr("مصدّرة", "Exportées", "Exported Videos"),
-                        "project" to tr("المشاريع", "Projets", "Projects"),
-                        "imported" to tr("مستوردة", "Importées", "Imported"),
-                    ).forEach { (fid, label) ->
-                        val active = libraryFilter == fid
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(100.dp))
-                                .background(if (active) GoldContainer else ObsidianCard)
-                                .border(0.8.dp, if (active) GoldPrimary else ObsidianBorder, RoundedCornerShape(100.dp))
-                                .clickable { libraryFilter = fid }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (active) GoldPrimary else TextSecondary,
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(100.dp))
-                            .background(ObsidianRaised)
-                            .border(0.8.dp, ObsidianBorder, RoundedCornerShape(100.dp))
-                            .clickable { importVideoLauncher.launch("video/*") }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
-                        Text(tr("استيراد", "Importer", "Import"), style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                if (filteredVideos.isEmpty()) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(ObsidianCard)
                             .border(0.8.dp, ObsidianBorder, RoundedCornerShape(16.dp))
                             .padding(24.dp),
-                        contentAlignment = Alignment.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Icon(Icons.Rounded.Movie, null, tint = GoldPrimary, modifier = Modifier.size(30.dp))
+                        Text(
+                            text = tr("لا توجد فيديوهات محفوظة بعد", "Aucune vidéo enregistrée", "No saved videos yet"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary,
+                        )
                         Text(
                             text = tr(
-                                "كل فيديو تصدّره أو تستورده أو مشروع تنشئه يبقى محفوظاً هنا بشكل دائم في ملفات التطبيق.",
-                                "Chaque vidéo exportée, importée ou projet reste sauvegardé durablement ici.",
-                                "Every exported, imported, or draft video stays saved permanently here.",
+                                "كل فيديو تقوم بتوليده يُحفظ هنا بشكل دائم في ملفات التطبيق.",
+                                "Chaque vidéo générée reste sauvegardée durablement ici.",
+                                "Every motion video you generate is saved permanently here.",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
+                            textAlign = TextAlign.Center,
                         )
                     }
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                    ) {
-                        items(filteredVideos, key = { it.id }) { item ->
-                            val dateStr = remember(item.updatedAt) {
-                                SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(item.updatedAt))
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(ObsidianCard)
-                                    .border(0.8.dp, ObsidianBorder, RoundedCornerShape(14.dp))
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(libraryVideos, key = { it.id }) { item ->
+                        val dateStr = remember(item.updatedAt) {
+                            SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(item.updatedAt))
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ObsidianCard)
+                                .border(0.8.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                                .clickable { openSavedVideo(item) }
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(ObsidianRaised),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(Icons.Rounded.Movie, null, tint = GoldPrimary, modifier = Modifier.size(22.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${item.aspectRatio} · ${item.durationSec}s · ${item.engine} · $dateStr",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextTertiary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(ObsidianRaised),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    if (!item.filePath.isNullOrBlank() && File(item.filePath).exists()) {
-                                        SmallActionPill(
-                                            icon = Icons.Rounded.PlayArrow,
-                                            label = tr("تشغيل", "Lire", "Play"),
-                                            highlight = true,
-                                            onClick = { playingVideoEntity = item },
-                                        )
-                                        SmallActionPill(
-                                            icon = Icons.Rounded.Download,
-                                            label = tr("حفظ للمعرض", "Galerie", "Gallery"),
-                                            onClick = {
-                                                val savedUri = YMotionVideoStorage.saveToGallery(
-                                                    context = context,
-                                                    sourceFile = File(item.filePath),
-                                                    displayTitle = item.title,
-                                                    mimeType = item.mimeType,
-                                                )
-                                                statusBanner = if (savedUri != null) {
-                                                    tr("تم الحفظ في Movies/YFactory", "Enregistré dans Movies/YFactory", "Saved to Movies/YFactory")
-                                                } else {
-                                                    tr("تعذر الحفظ في المعرض", "Erreur sauvegarde galerie", "Could not save to gallery")
-                                                }
-                                            },
-                                        )
-                                        SmallActionPill(
-                                            icon = Icons.Rounded.Share,
-                                            label = tr("مشاركة", "Partager", "Share"),
-                                            onClick = {
-                                                val intent = YMotionVideoStorage.buildShareIntent(context, File(item.filePath), item.mimeType, item.title)
-                                                context.startActivity(android.content.Intent.createChooser(intent, item.title))
-                                            },
-                                        )
-                                    }
-                                    if (!item.projectId.isNullOrBlank()) {
-                                        SmallActionPill(
-                                            icon = Icons.Rounded.Edit,
-                                            label = tr("تعديل", "Studio", "Edit"),
-                                            onClick = {
-                                                activeProjectId = item.projectId
-                                                activeTab = "studio"
-                                            },
-                                        )
-                                    }
-                                    SmallActionPill(
-                                        icon = Icons.Rounded.Edit,
-                                        label = tr("تسمية", "Renommer", "Rename"),
-                                        onClick = {
-                                            renamingVideoEntity = item
-                                            renameText = item.title
-                                        },
+                                    Icon(Icons.Rounded.Movie, null, tint = GoldPrimary, modifier = Modifier.size(22.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    SmallActionPill(
-                                        icon = Icons.Rounded.DeleteOutline,
-                                        label = tr("حذف", "Supprimer", "Delete"),
-                                        danger = true,
-                                        onClick = { deletingVideoEntity = item },
+                                    Text(
+                                        text = "${item.aspectRatio} · $dateStr",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            ) {
+                                ActionPill(
+                                    icon = Icons.Rounded.PlayArrow,
+                                    label = tr("تشغيل", "Lire", "Play"),
+                                    highlight = true,
+                                    onClick = { openSavedVideo(item) },
+                                )
+                                ActionPill(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    label = tr("حذف", "Supprimer", "Delete"),
+                                    danger = true,
+                                    onClick = { deletingVideo = item },
+                                )
                             }
                         }
                     }
@@ -517,272 +522,316 @@ fun YMotionScreen(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Quick Creator + 1-Tap Import from My Stories
+                // TOP: Live Preview Stage (or clean native empty state — NEVER a dead black box)
                 item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(ObsidianCard)
-                            .border(0.8.dp, ObsidianBorder, RoundedCornerShape(14.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = topicInput,
-                            onValueChange = { topicInput = it },
-                            placeholder = {
-                                Text(
-                                    tr("فكرة الفيديو (حتى 10 دقائق)…", "Sujet vidéo (jusqu'à 10 min)…", "Video topic (up to 10 min)…"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        // Duration 15s -> 600s + Aspect Ratio
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ANDROID_DURATIONS.forEach { sec ->
-                                val active = targetDurationSec == sec
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) GoldContainer else ObsidianRaised)
-                                        .border(0.6.dp, if (active) GoldPrimary else ObsidianBorder, RoundedCornerShape(8.dp))
-                                        .clickable { targetDurationSec = sec }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = if (sec >= 60) "${sec / 60}m" else "${sec}s",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) GoldPrimary else TextSecondary,
-                                    )
-                                }
-                            }
-                            listOf("9:16", "16:9", "1:1").forEach { ratio ->
-                                val active = aspectRatio == ratio
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) GoldContainer else ObsidianRaised)
-                                        .border(0.6.dp, if (active) GoldPrimary else ObsidianBorder, RoundedCornerShape(8.dp))
-                                        .clickable { aspectRatio = ratio }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = ratio,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) GoldPrimary else TextSecondary,
-                                    )
-                                }
-                            }
+                    val html = activeHtml
+                    val current = activeVideo
+                    if (!html.isNullOrBlank() && current != null) {
+                        val stageRatio = when (current.aspectRatio) {
+                            "9:16" -> 9f / 16f
+                            "1:1" -> 1f
+                            else -> 16f / 9f
                         }
-
-                        // Multi-Engine selector
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(ObsidianCard)
+                                .border(0.8.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            ANDROID_ENGINES.forEach { (id, label) ->
-                                val active = selectedEngine == id
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) GoldContainer else ObsidianRaised)
-                                        .border(0.6.dp, if (active) GoldPrimary else ObsidianBorder, RoundedCornerShape(8.dp))
-                                        .clickable { selectedEngine = id }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) GoldPrimary else TextSecondary,
-                                    )
-                                }
-                            }
-                        }
-
-                        // Audio-by-Code preset selector
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ANDROID_AUDIO_PRESETS.forEach { (id, label) ->
-                                val active = selectedAudioPreset == id
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) GoldContainer else ObsidianRaised)
-                                        .border(0.6.dp, if (active) GoldPrimary else ObsidianBorder, RoundedCornerShape(8.dp))
-                                        .clickable { selectedAudioPreset = id }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) GoldPrimary else TextSecondary,
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SmallActionPill(
-                                icon = Icons.Rounded.Add,
-                                label = tr("إنشاء مخطط المشاهد", "Créer Blueprint", "Build Blueprint"),
-                                highlight = true,
-                                onClick = {
-                                    scope.launch {
-                                        val cleanTopic = topicInput.trim().ifBlank { "YMotion Studio Reel" }
-                                        val sceneCount = (targetDurationSec / 12).coerceIn(2, 50)
-                                        val perScene = (targetDurationSec / sceneCount).coerceIn(5, 15)
-                                        val scenes = List(sceneCount) { idx ->
-                                            StudioScenePayload(
-                                                caption = "$cleanTopic · #${idx + 1}",
-                                                narration = "${selectedEngine.uppercase()} · ${selectedAudioPreset}",
-                                                durationSec = perScene,
-                                                engine = selectedEngine,
-                                                accentColor = if (selectedEngine == "three_anime") "#f43f5e" else "#d9941e",
-                                                audioCue = if (idx == 0) "hit" else "whoosh",
-                                            )
-                                        }
-                                        val now = System.currentTimeMillis()
-                                        val steps = listOf(
-                                            TimelineStep(
-                                                id = "ym_bp_$now",
-                                                kind = "tool",
-                                                title = "Blueprint · $sceneCount scenes (${targetDurationSec}s)",
-                                                status = "done",
-                                                outputSummary = "$selectedEngine · $selectedAudioPreset",
-                                            ),
-                                        )
-                                        val prjId = "ym_${UUID.randomUUID().toString().take(10)}"
-                                        val entity = YMotionEntity(
-                                            id = prjId,
-                                            title = cleanTopic,
-                                            topic = cleanTopic,
-                                            track = "explainer",
-                                            aspectRatio = aspectRatio,
-                                            language = lang,
-                                            stage = "ready",
-                                            scenesJson = studioJson.encodeToString(scenes),
-                                            engine = selectedEngine,
-                                            audioPresetId = selectedAudioPreset,
-                                            timelineStepsJson = TimelineAccumulator.encodeSteps(steps),
-                                            createdAt = now,
-                                            updatedAt = now,
-                                        )
-                                        batch4Repository.upsertYMotion(entity)
-                                        batch4Repository.upsertYMotionVideo(
-                                            YMotionVideoEntity(
-                                                id = "proj_$prjId",
-                                                kind = "project",
-                                                title = cleanTopic,
-                                                projectId = prjId,
-                                                durationSec = targetDurationSec,
-                                                aspectRatio = aspectRatio,
-                                                engine = selectedEngine,
-                                                mimeType = "application/json",
-                                                sizeBytes = entity.scenesJson.length.toLong(),
-                                                createdAt = now,
-                                                updatedAt = now,
-                                            ),
-                                        )
-                                        activeProjectId = prjId
-                                        topicInput = ""
-                                        statusBanner = tr("تم بناء المشروع وحفظه في مكتبة الفيديوهات", "Projet créé et sauvegardé dans Mes Vidéos", "Project built & saved in My Videos")
-                                    }
-                                },
+                            Text(
+                                text = current.title,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            SmallActionPill(
-                                icon = Icons.Rounded.AutoStories,
-                                label = tr("استيراد من قصصي", "Mes Histoires", "My Stories"),
-                                onClick = { showStoryImportDialog = true },
+
+                            YMotionDirectHtmlWebView(
+                                html = html,
+                                onWebViewReady = { stageWebView = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(stageRatio.coerceIn(0.65f, 1.8f))
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
+
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ActionPill(
+                                    icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    label = if (isPlaying) tr("إيقاف", "Pause", "Pause") else tr("تشغيل", "Lire", "Play"),
+                                    highlight = true,
+                                    onClick = { togglePlayPause() },
+                                )
+                                ActionPill(
+                                    icon = Icons.Rounded.Refresh,
+                                    label = tr("إعادة", "Redémarrer", "Restart"),
+                                    onClick = { restartAnimation() },
+                                )
+                                ActionPill(
+                                    icon = Icons.Rounded.Fullscreen,
+                                    label = tr("ملء الشاشة", "Plein écran", "Full Screen"),
+                                    onClick = { showFullScreen = true },
+                                )
+                                val shareFile = current.filePath?.let { File(it) }?.takeIf { it.exists() }
+                                if (shareFile != null) {
+                                    ActionPill(
+                                        icon = Icons.Rounded.Share,
+                                        label = tr("تصدير", "Exporter", "Export"),
+                                        onClick = {
+                                            val intent = YMotionVideoStorage.buildShareIntent(
+                                                context = context,
+                                                file = shareFile,
+                                                mimeType = "text/html",
+                                                title = current.title,
+                                            )
+                                            context.startActivity(Intent.createChooser(intent, current.title))
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(ObsidianCard)
+                                .border(0.8.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 20.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(ObsidianRaised),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Movie, null, tint = GoldPrimary, modifier = Modifier.size(24.dp))
+                            }
+                            Text(
+                                text = tr(
+                                    "صف مشهد الموشن واضغط «توليد»",
+                                    "Décrivez votre animation et appuyez sur Générer",
+                                    "Describe your motion animation and tap Generate",
+                                ),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextPrimary,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = tr(
+                                    "يولّد YMotion رسوم HTML5 متحركة حقيقية بسرعة 60fps باستخدام مزوّد الذكاء الاصطناعي الخاص بك.",
+                                    "YMotion génère une vraie animation HTML5 à 60fps via votre fournisseur IA.",
+                                    "YMotion calls your configured AI provider to generate a live 60fps HTML5 animation.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
                 }
 
-                // Unified PR #73 Summary Timeline Row for active YMotion project
-                if (activeProject != null) {
-                    val projectSteps = TimelineAccumulator.decodeSteps(activeProject.timelineStepsJson)
-                    if (projectSteps.isNotEmpty()) {
-                        item {
-                            TimelineSummaryTriggerRow(
-                                steps = projectSteps,
-                                isRunning = false,
-                                languageCode = lang,
-                                onOpenSheet = { showSummarySheet = true },
+                // Real Summary Timeline Trigger Row
+                if (isGenerating || timelineSteps.isNotEmpty()) {
+                    item {
+                        TimelineSummaryTriggerRow(
+                            steps = timelineSteps,
+                            isRunning = isGenerating,
+                            languageCode = lang,
+                            onOpenSheet = { showSummarySheet = true },
+                        )
+                    }
+                }
+
+                // Error banner
+                if (!errorMessage.isNullOrBlank()) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(StatusRed.copy(alpha = 0.14f))
+                                .border(0.8.dp, StatusRed.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = StatusRed,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { errorMessage = null },
                             )
                         }
                     }
+                }
 
-                    // Embedded AndroidX WebViewAssetLoader Multi-Engine Stage (NEVER file://, zero black screens)
-                    item {
-                        val parsedScenes = remember(activeProject.scenesJson) {
-                            runCatching { studioJson.decodeFromString<List<StudioScenePayload>>(activeProject.scenesJson) }
-                                .getOrDefault(listOf(StudioScenePayload(caption = activeProject.title, engine = activeProject.engine)))
-                        }
-                        val payloadJson = remember(activeProject, parsedScenes) {
-                            studioJson.encodeToString(
-                                StageProjectPayload(
-                                    title = activeProject.title,
-                                    aspectRatio = activeProject.aspectRatio,
-                                    engine = activeProject.engine,
-                                    bpm = 122,
-                                    scenes = parsedScenes,
-                                ),
+                // MIDDLE: Prompt Box + Multi-Select Tool Pills + Aspect Ratio Pills + Generate Button
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(ObsidianCard)
+                            .border(0.8.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = promptInput,
+                            onValueChange = { promptInput = it },
+                            placeholder = {
+                                Text(
+                                    text = tr(
+                                        "مثال: قتال أنمي ملحمي بين ناروتو وسايتاما مع مؤثرات طاقة وصوت…",
+                                        "Ex. : Combat anime Naruto vs Saitama avec effets et audio…",
+                                        "e.g. Naruto vs Saitama anime fight with aura clashes and SFX…",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextTertiary,
+                                )
+                            },
+                            minLines = 3,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        // Multi-Select Tool Chips
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr("الأدوات (يمكنك دمج أكثر من أداة)", "Outils (multi-sélection)", "Tools (combine any)"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
                             )
-                        }
-                        val stageRatio = when (activeProject.aspectRatio) {
-                            "9:16" -> 9f / 16f
-                            "1:1" -> 1f
-                            else -> 16f / 9f
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                YMotionTool.entries.forEach { tool ->
+                                    val selected = tool in selectedTools
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = 38.dp)
+                                            .clip(RoundedCornerShape(100.dp))
+                                            .background(if (selected) GoldContainer else ObsidianRaised)
+                                            .border(
+                                                0.8.dp,
+                                                if (selected) GoldPrimary else ObsidianBorder,
+                                                RoundedCornerShape(100.dp),
+                                            )
+                                            .clickable {
+                                                selectedTools = YMotionAiGenerator.toggleTool(selectedTools, tool)
+                                            }
+                                            .padding(horizontal = 13.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = tool.labelFor(lang),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = if (selected) GoldPrimary else TextSecondary,
+                                        )
+                                    }
+                                }
+                            }
                         }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(ObsidianCard)
-                                .border(0.8.dp, ObsidianBorder, RoundedCornerShape(14.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        // Aspect Ratio Pills + Primary Generate CTA
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ObsidianRaised)
+                                    .border(0.6.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Text(
-                                    text = activeProject.title,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(onClick = { isPlaying = !isPlaying }) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = GoldPrimary,
-                                    )
+                                ASPECT_RATIOS.forEach { ratio ->
+                                    val active = aspectRatio == ratio
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (active) GoldPrimary else ObsidianRaised)
+                                            .clickable { aspectRatio = ratio }
+                                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = ratio,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (active) OnGold else TextSecondary,
+                                        )
+                                    }
                                 }
                             }
 
-                            YMotionAssetLoaderWebView(
-                                projectPayloadJson = payloadJson,
-                                isPlaying = isPlaying,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(stageRatio.coerceIn(0.65f, 1.8f))
-                                    .clip(RoundedCornerShape(10.dp)),
-                            )
+                            if (isGenerating) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(StatusRed.copy(alpha = 0.16f))
+                                        .border(0.8.dp, StatusRed.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                        .clickable { generationJob?.cancel() }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = StatusRed,
+                                    )
+                                    Text(
+                                        text = tr("إلغاء", "Annuler", "Cancel"),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = StatusRed,
+                                    )
+                                }
+                            } else {
+                                val enabled = promptInput.isNotBlank()
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (enabled) GoldPrimary else ObsidianRaised)
+                                        .clickable(enabled = enabled) { startGeneration() }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (enabled) OnGold else TextTertiary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = tr("توليد", "Générer", "Generate"),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (enabled) OnGold else TextTertiary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -790,117 +839,85 @@ fun YMotionScreen(
         }
     }
 
-    // Unified PR #73 Summary Bottom Sheet
-    if (showSummarySheet && activeProject != null) {
-        val steps = TimelineAccumulator.decodeSteps(activeProject.timelineStepsJson)
+    // Real Summary Timeline Bottom Sheet
+    if (showSummarySheet && timelineSteps.isNotEmpty()) {
         TimelineSummaryBottomSheet(
-            steps = steps,
+            steps = timelineSteps,
             sources = emptyList(),
             languageCode = lang,
             onDismiss = { showSummarySheet = false },
         )
     }
 
-    // 1-Tap Import from My Stories Dialog
-    if (showStoryImportDialog) {
-        AlertDialog(
-            onDismissRequest = { showStoryImportDialog = false },
-            title = { Text(tr("استيراد من قصصي", "Importer depuis Mes Histoires", "Import from My Stories")) },
-            text = {
-                if (stories.isEmpty()) {
-                    Text(tr("لا توجد قصص محفوظة حالياً.", "Aucune histoire enregistrée.", "No saved stories yet."))
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        stories.take(8).forEach { st ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianRaised)
-                                    .clickable {
-                                        showStoryImportDialog = false
-                                        scope.launch {
-                                            val now = System.currentTimeMillis()
-                                            val prjId = "ym_story_${UUID.randomUUID().toString().take(8)}"
-                                            val scenes = List(st.targetSceneCount.coerceIn(2, 40)) { idx ->
-                                                StudioScenePayload(
-                                                    caption = "${st.title} · #${idx + 1}",
-                                                    narration = st.topic,
-                                                    durationSec = 10,
-                                                    engine = selectedEngine,
-                                                    accentColor = "#f59e0b",
-                                                    audioCue = if (idx == 0) "hit" else "whoosh",
-                                                )
-                                            }
-                                            val steps = listOf(
-                                                TimelineStep(
-                                                    id = "ym_imp_$now",
-                                                    kind = "story",
-                                                    title = "Imported « ${st.title} » (${scenes.size} scenes)",
-                                                    status = "done",
-                                                ),
-                                            )
-                                            batch4Repository.upsertYMotion(
-                                                YMotionEntity(
-                                                    id = prjId,
-                                                    title = st.title,
-                                                    topic = st.topic,
-                                                    track = "storyboard",
-                                                    aspectRatio = "16:9",
-                                                    language = st.language,
-                                                    stage = "ready",
-                                                    scenesJson = studioJson.encodeToString(scenes),
-                                                    engine = selectedEngine,
-                                                    audioPresetId = "emotional_story",
-                                                    timelineStepsJson = TimelineAccumulator.encodeSteps(steps),
-                                                    createdAt = now,
-                                                    updatedAt = now,
-                                                ),
-                                            )
-                                            batch4Repository.upsertYMotionVideo(
-                                                YMotionVideoEntity(
-                                                    id = "proj_$prjId",
-                                                    kind = "project",
-                                                    title = st.title,
-                                                    projectId = prjId,
-                                                    durationSec = scenes.size * 10,
-                                                    aspectRatio = "16:9",
-                                                    engine = selectedEngine,
-                                                    mimeType = "application/json",
-                                                    sizeBytes = 0L,
-                                                    createdAt = now,
-                                                    updatedAt = now,
-                                                ),
-                                            )
-                                            activeProjectId = prjId
-                                            statusBanner = tr("تم استيراد القصة بنجاح", "Histoire importée dans YMotion", "Story imported into YMotion")
-                                        }
-                                    }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(st.title, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text("${st.targetSceneCount} sc.", color = GoldPrimary, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
+    // Full-Screen Live Motion Preview Dialog
+    val fsHtml = activeHtml
+    val fsVideo = activeVideo
+    if (showFullScreen && !fsHtml.isNullOrBlank() && fsVideo != null) {
+        Dialog(
+            onDismissRequest = {
+                showFullScreen = false
+                fullScreenWebView = null
             },
-            confirmButton = {
-                TextButton(onClick = { showStoryImportDialog = false }) {
-                    Text(tr("إغلاق", "Fermer", "Close"))
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBg),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ObsidianSurface)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = fsVideo.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ActionPill(
+                        icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        label = if (isPlaying) tr("إيقاف", "Pause", "Pause") else tr("تشغيل", "Lire", "Play"),
+                        highlight = true,
+                        onClick = { togglePlayPause() },
+                    )
+                    ActionPill(
+                        icon = Icons.Rounded.Refresh,
+                        label = tr("إعادة", "Restart", "Restart"),
+                        onClick = { restartAnimation() },
+                    )
+                    ActionPill(
+                        icon = Icons.Rounded.FullscreenExit,
+                        label = tr("إغلاق", "Fermer", "Close"),
+                        onClick = {
+                            showFullScreen = false
+                            fullScreenWebView = null
+                        },
+                    )
                 }
-            },
-        )
+                YMotionDirectHtmlWebView(
+                    html = fsHtml,
+                    onWebViewReady = { fullScreenWebView = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+            }
+        }
     }
 
-    // In-App Video Player Dialog
-    playingVideoEntity?.let { vid ->
-        val filePath = vid.filePath
-        if (!filePath.isNullOrBlank() && File(filePath).exists()) {
+    // Legacy Binary Video Player Dialog (for imported/legacy MP4/WebM files)
+    playingBinaryVideo?.let { vid ->
+        val path = vid.filePath
+        if (!path.isNullOrBlank() && File(path).exists()) {
             AlertDialog(
-                onDismissRequest = { playingVideoEntity = null },
+                onDismissRequest = { playingBinaryVideo = null },
                 title = { Text(vid.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 text = {
                     AndroidView(
@@ -909,15 +926,17 @@ fun YMotionScreen(
                                 val controller = MediaController(ctx)
                                 controller.setAnchorView(this)
                                 setMediaController(controller)
-                                setVideoURI(Uri.fromFile(File(filePath)))
+                                setVideoURI(Uri.fromFile(File(path)))
                                 start()
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(240.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(240.dp),
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = { playingVideoEntity = null }) {
+                    TextButton(onClick = { playingBinaryVideo = null }) {
                         Text(tr("إغلاق", "Fermer", "Close"))
                     }
                 },
@@ -925,55 +944,32 @@ fun YMotionScreen(
         }
     }
 
-    // Rename Dialog
-    renamingVideoEntity?.let { item ->
-        AlertDialog(
-            onDismissRequest = { renamingVideoEntity = null },
-            title = { Text(tr("إعادة تسمية", "Renommer", "Rename")) },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val target = item.id
-                        val nextTitle = renameText.trim()
-                        renamingVideoEntity = null
-                        if (nextTitle.isNotEmpty()) {
-                            scope.launch { batch4Repository.renameYMotionVideo(target, nextTitle) }
-                        }
-                    },
-                ) {
-                    Text(tr("حفظ", "Enregistrer", "Save"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingVideoEntity = null }) {
-                    Text(tr("إلغاء", "Annuler", "Cancel"))
-                }
-            },
-        )
-    }
-
-    // Explicit Delete Confirmation Dialog (NEVER auto-deleted)
-    deletingVideoEntity?.let { item ->
+    // Permanent Delete Confirmation Dialog (works on BOTH new and legacy videos)
+    deletingVideo?.let { target ->
         app.yfactory.nativeapp.ui.components.YFactoryConfirmDeleteDialog(
-            title = tr("حذف «${item.title}»؟", "Supprimer « ${item.title} » ?", "Delete \"${item.title}\"?"),
-            message = tr("سيتم حذف هذا العنصر نهائياً من مكتبة الفيديوهات.", "Cet élément sera supprimé définitivement de Mes Vidéos.", "This item will be permanently deleted from My Videos."),
-            onDismiss = { deletingVideoEntity = null },
+            title = tr("حذف «${target.title}»؟", "Supprimer « ${target.title} » ?", "Delete \"${target.title}\"?"),
+            message = tr(
+                "سيتم حذف هذا الفيديو نهائياً من قاعدة البيانات وملفات التطبيق.",
+                "Cette vidéo sera supprimée définitivement de la base de données et du stockage.",
+                "This video will be permanently deleted from the database and device storage.",
+            ),
+            onDismiss = { deletingVideo = null },
             onConfirm = {
-                val target = item
-                deletingVideoEntity = null
+                val item = target
+                deletingVideo = null
                 scope.launch {
-                    YMotionVideoStorage.deletePermanentFile(target.filePath)
-                    batch4Repository.deleteYMotionVideo(target.id)
-                    if (target.kind == "project" && !target.projectId.isNullOrBlank()) {
-                        batch4Repository.deleteYMotion(target.projectId)
+                    YMotionVideoStorage.deletePermanentFile(item.filePath)
+                    batch4Repository.deleteYMotionVideo(item.id)
+                    if (!item.projectId.isNullOrBlank()) {
+                        batch4Repository.deleteYMotion(item.projectId)
+                    }
+                    if (item.id.startsWith("legacy_")) {
+                        batch4Repository.deleteYMotion(item.id.removePrefix("legacy_"))
+                    }
+                    if (activeVideo?.id == item.id) {
+                        activeVideo = null
+                        activeHtml = null
+                        stageWebView = null
                     }
                 }
             },
@@ -982,7 +978,7 @@ fun YMotionScreen(
 }
 
 @Composable
-private fun SmallActionPill(
+private fun ActionPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     highlight: Boolean = false,
@@ -991,6 +987,7 @@ private fun SmallActionPill(
 ) {
     Row(
         modifier = Modifier
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
                 when {
@@ -1009,7 +1006,7 @@ private fun SmallActionPill(
                 RoundedCornerShape(10.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -1021,7 +1018,7 @@ private fun SmallActionPill(
                 danger -> StatusRed
                 else -> GoldPrimary
             },
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(16.dp),
         )
         Text(
             text = label,
@@ -1036,57 +1033,39 @@ private fun SmallActionPill(
 }
 
 /**
- * Embedded YMotion Studio stage served via AndroidX [WebViewAssetLoader]
- * (`https://appassets.androidplatform.net/assets/ymotion/index.html`) — NEVER `file://`, zero black screens.
+ * Renders generated motion HTML directly inside Android WebView via `loadDataWithBaseURL`
+ * with hardware acceleration and full JS/DOM/media support (eliminates broken asset-bundle black screens).
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun YMotionAssetLoaderWebView(
-    projectPayloadJson: String,
-    isPlaying: Boolean,
+private fun YMotionDirectHtmlWebView(
+    html: String,
+    onWebViewReady: (WebView) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val assetLoader = remember(context) {
-        WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
-            .build()
-    }
-    val escapedJson = remember(projectPayloadJson) {
-        studioJson.encodeToString(projectPayloadJson)
-    }
-
     AndroidView(
         modifier = modifier.background(ObsidianBg),
         factory = { ctx ->
             WebView(ctx).apply {
                 setBackgroundColor(android.graphics.Color.parseColor("#090A0F"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest,
-                    ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        view?.evaluateJavascript(
-                            "window.loadYMotionProject && window.loadYMotionProject($escapedJson); window.setYMotionPlaying && window.setYMotionPlaying($isPlaying);",
-                            null,
-                        )
-                    }
-                }
-                loadUrl("https://appassets.androidplatform.net/assets/ymotion/index.html")
+                webViewClient = WebViewClient()
+                tag = html.hashCode()
+                loadDataWithBaseURL("https://ymotion.local/", html, "text/html", "UTF-8", null)
+                onWebViewReady(this)
             }
         },
         update = { webView ->
-            webView.evaluateJavascript(
-                "window.loadYMotionProject && window.loadYMotionProject($escapedJson); window.setYMotionPlaying && window.setYMotionPlaying($isPlaying);",
-                null,
-            )
+            onWebViewReady(webView)
+            val hash = html.hashCode()
+            if (webView.tag != hash) {
+                webView.tag = hash
+                webView.loadDataWithBaseURL("https://ymotion.local/", html, "text/html", "UTF-8", null)
+            }
         },
     )
 }

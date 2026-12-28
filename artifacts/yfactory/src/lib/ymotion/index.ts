@@ -6,3 +6,4 @@ export * from "./audioEngine";
 export * from "./blueprintEngine";
 export * from "./multiEngineRenderer";
 export * from "./chunkedExporter";
+export * from "./motionAiGenerator";

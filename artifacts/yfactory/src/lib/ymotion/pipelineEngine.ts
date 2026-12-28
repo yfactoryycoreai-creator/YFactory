@@ -192,105 +192,6 @@ function normalizeMotionStyle(
   return cycle[index % cycle.length]!;
 }
 
-function buildFallbackScript(project: YMotionProject): {
-  title: string;
-  storyBible: YMotionStoryBible;
-  scenes: YMotionScene[];
-} {
-  const isAr = project.language === "ar";
-  const topic = project.topic.trim();
-  const isExplainer = project.pipeline === "explainer";
-  const summarySnippet = project.researchSummary
-    .split("\n")
-    .map((l) => l.replace(/^- /, "").trim())
-    .filter(Boolean);
-
-  const beats = isAr
-    ? [
-        {
-          narration: `في هذا المقطع نستكشف موضوع "${topic}" ولماذا يهم اليوم.`,
-          caption: topic.slice(0, 64),
-          query: `${topic} overview`,
-        },
-        {
-          narration:
-            summarySnippet[0] ??
-            `بدأت قصة ${topic} من تحوّل واضح جذب أنظار الباحثين وصنّاع القرار.`,
-          caption: "البداية والسياق",
-          query: `${topic} history archive`,
-        },
-        {
-          narration:
-            summarySnippet[1] ??
-            `العنصر الأهم هنا هو كيف تطورت الفكرة عبر الزمن وما الذي يميزها عن غيرها.`,
-          caption: "النقطة المحورية",
-          query: `${topic} detail close up`,
-        },
-        {
-          narration:
-            summarySnippet[2] ??
-            `الأثر العملي يظهر في النتائج اليومية والفرص المستقبلية المرتبطة بهذا المجال.`,
-          caption: "الأثر والنتائج",
-          query: `${topic} impact modern`,
-        },
-        {
-          narration: `خلاصة القول: فهم ${topic} يمنحك رؤية أعمق لما سيأتي قريبًا.`,
-          caption: "الخلاصة",
-          query: `${topic} future horizon`,
-        },
-      ]
-    : [
-        {
-          narration: `In this piece, we unpack "${topic}" and why it matters right now.`,
-          caption: topic.slice(0, 64),
-          query: `${topic} overview`,
-        },
-        {
-          narration:
-            summarySnippet[0] ??
-            `The story of ${topic} began with a pivotal shift that reshaped how people saw the field.`,
-          caption: "Origins & Context",
-          query: `${topic} history archive`,
-        },
-        {
-          narration:
-            summarySnippet[1] ??
-            `At its core are a few defining mechanisms that explain what really changed.`,
-          caption: "The Turning Point",
-          query: `${topic} close up`,
-        },
-        {
-          narration:
-            summarySnippet[2] ??
-            `Today, the real-world impact shows up across research, culture, and daily tools.`,
-          caption: "Real-World Impact",
-          query: `${topic} modern scene`,
-        },
-        {
-          narration: `Understanding ${topic} gives us a clearer lens on what happens next.`,
-          caption: "Key Takeaway",
-          query: `${topic} future horizon`,
-        },
-      ];
-
-  return {
-    title: project.title || topic.slice(0, 80),
-    storyBible: project.storyBible,
-    scenes: beats.map((beat, index) => ({
-      id: createYMotionId("scn"),
-      index,
-      durationSec: 6,
-      narration: beat.narration,
-      caption: beat.caption,
-      visualQuery: beat.query,
-      visualPrompt: `${project.storyBible.styleNotes} Scene: ${beat.query}.`,
-      motionStyle: normalizeMotionStyle(undefined, index, project.pipeline),
-      accentColor: DEFAULT_ACCENTS[index % DEFAULT_ACCENTS.length]!,
-      mediaType: isExplainer ? "kinetic" : project.pipeline === "cinematic" ? "external_job" : "image",
-      status: "pending",
-    })),
-  };
-}
 
 function parseWriterJson(
   rawReply: string,
@@ -562,25 +463,20 @@ export async function runWriterStage(
   }
 
   if (!draft) {
-    draft = buildFallbackScript(project);
-    working = appendLog(
-      working,
-      "writer",
+    throw new Error(
       isAr
-        ? "تم إنشاء مسودة سيناريو أساسية قابلة للتعديل (أضف مفتاح مزوّد AI في الإعدادات للكتابة التوليدية المتقدمة)."
-        : "Generated an editable starter script (configure an AI key for richer LLM scripting).",
-      "$0.00",
-    );
-  } else {
-    working = appendLog(
-      working,
-      "writer",
-      isAr
-        ? `تم إعداد ${draft.scenes.length} مشاهد. بانتظار موافقتك قبل جلب أي وسائط.`
-        : `Drafted ${draft.scenes.length} scenes. Paused at Script Approval Gate.`,
-      costNote,
+        ? "تعذّر توليد المشاهد من مزوّد الذكاء الاصطناعي. تأكد من إعداد مفتاح API صالح في الإعدادات."
+        : "Failed to generate scenes from your AI provider. Verify your API key in Provider Center.",
     );
   }
+  working = appendLog(
+    working,
+    "writer",
+    isAr
+      ? `تم إعداد ${draft.scenes.length} مشاهد. بانتظار موافقتك قبل جلب أي وسائط.`
+      : `Drafted ${draft.scenes.length} scenes. Paused at Script Approval Gate.`,
+    costNote,
+  );
 
   // Mandatory Script Approval Gate: NEVER auto-proceed into Producer stage.
   const readyForReview: YMotionProject = {

@@ -176,4 +176,106 @@ describe("YMotion Studio Behavioral Suite", () => {
     assert.equal(cancelRun.cancelled, true);
     assert.ok(cancelRun.completedScenes < imported.scenes.length);
   });
+
+  it("Test 5: Real AI YMotion generator calls provider transport with prompt, multi-select tools, and aspect ratio, and extracts runnable HTML", async () => {
+    const {
+      generateYMotionHtmlWithAi,
+      extractRunnableMotionHtml,
+      toggleYMotionTool,
+    } = await import("./motionAiGenerator");
+
+    // Multi-select tool toggling: combine Three.js 3D + Anime FX + Audio SFX simultaneously
+    let tools = toggleYMotionTool(["auto"], "three3d");
+    assert.deepEqual(tools, ["three3d"]);
+    tools = toggleYMotionTool(tools, "anime_fx");
+    tools = toggleYMotionTool(tools, "audio_sfx");
+    assert.deepEqual(tools, ["three3d", "anime_fx", "audio_sfx"]);
+    // Toggling one off keeps the rest
+    tools = toggleYMotionTool(tools, "anime_fx");
+    assert.deepEqual(tools, ["three3d", "audio_sfx"]);
+    // Selecting Auto resets cleanly
+    assert.deepEqual(toggleYMotionTool(tools, "auto"), ["auto"]);
+
+    // Verify real AI transport invocation (no hardcoded dummy templates)
+    let capturedPrompt = "";
+    let capturedSystem = "";
+    let transportCalled = false;
+    const timelineSnapshots: number[] = [];
+
+    const result = await generateYMotionHtmlWithAi({
+      prompt: "Naruto vs Saitama anime fight",
+      aspectRatio: "9:16",
+      tools: ["three3d", "anime_fx", "audio_sfx"],
+      language: "en",
+      resolveTarget: async () => ({
+        providerId: "gemini",
+        model: "gemini-2.5-flash",
+        keys: [{ id: "k1", apiKey: "test-key" }],
+        openRouterKeys: [],
+      }),
+      transport: async (params) => {
+        transportCalled = true;
+        capturedSystem = params.messages[0]?.content ?? "";
+        capturedPrompt = params.messages[1]?.content ?? "";
+        params.onReasoningDelta?.("Choreographing Naruto vs Saitama clash");
+        const htmlReply = [
+          "```html",
+          "<!DOCTYPE html><html><body><canvas id='stage'></canvas><script>",
+          "window.__YMOTION_API__ = { play(){}, pause(){}, restart(){}, seek(t){} };",
+          "</script></body></html>",
+          "```",
+        ].join("\n");
+        params.onDelta?.(htmlReply);
+        return {
+          reply: htmlReply,
+          toolCalls: [],
+          keyIdUsed: "k1",
+          usedFallback: "none",
+        };
+      },
+      onTimelineUpdate: (steps) => {
+        timelineSnapshots.push(steps.length);
+      },
+    });
+
+    assert.equal(transportCalled, true, "Must invoke real AI provider transport");
+    assert.ok(capturedPrompt.includes("Naruto vs Saitama anime fight"));
+    assert.ok(capturedPrompt.includes("9:16"));
+    assert.ok(capturedSystem.includes("Three.js 3D"));
+    assert.ok(capturedSystem.includes("Anime FX"));
+    assert.ok(capturedSystem.includes("Audio SFX"));
+    assert.ok(result.html.includes("<!DOCTYPE html>"));
+    assert.ok(result.html.includes("__YMOTION_API__"));
+    assert.ok(result.html.includes("ymotion:control"), "Must include postMessage control bridge");
+    assert.ok(timelineSnapshots.length >= 2, "Must stream real timeline steps");
+
+    // Non-HTML / empty replies MUST throw (zero fake template fallback)
+    assert.throws(() => extractRunnableMotionHtml(""));
+    assert.throws(() => extractRunnableMotionHtml("Sorry, I cannot do that."));
+  });
+
+  it("Test 6: Deleting a saved motion video permanently removes it from persistent store", async () => {
+    const store = new Map<string, YMotionLibraryItem>();
+    const repo = createPersistentMemoryLibrary(store);
+    const now = Date.now();
+    await repo.save({
+      id: "ym_ai_1",
+      kind: "exported",
+      title: "Naruto vs Saitama anime fight",
+      durationSec: 15,
+      aspectRatio: "9:16",
+      engine: "three3d",
+      selectedTools: ["three3d", "anime_fx"],
+      generatedHtml: "<!DOCTYPE html><html><body><canvas></canvas></body></html>",
+      mimeType: "text/html",
+      sizeBytes: 64,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    assert.equal((await repo.list("all")).length, 1);
+    await repo.remove("ym_ai_1");
+    assert.equal(await repo.get("ym_ai_1"), null);
+    assert.equal((await repo.list("all")).length, 0);
+  });
 });
