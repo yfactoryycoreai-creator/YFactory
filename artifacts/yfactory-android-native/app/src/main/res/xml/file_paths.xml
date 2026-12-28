@@ -5,4 +5,5 @@
     <files-path name="yfactory_images" path="yfactory_images/" />
     <files-path name="yfactory_stories" path="yfactory_stories/" />
     <files-path name="ynotes_audio" path="ynotes_audio/" />
+    <files-path name="ymotion_videos" path="ymotion_videos/" />
 </paths>

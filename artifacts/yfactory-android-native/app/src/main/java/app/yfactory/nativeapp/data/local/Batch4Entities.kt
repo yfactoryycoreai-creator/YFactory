@@ -84,11 +84,35 @@ data class YMotionEntity(
     val title: String,
     val topic: String,
     val track: String = "documentary", // "documentary" | "explainer" | "storyboard"
-    val aspectRatio: String = "9:16", // "9:16" | "16:9"
+    val aspectRatio: String = "9:16", // "9:16" | "16:9" | "1:1"
     val language: String = "fr", // "fr" | "ar" | "en"
     val stage: String = "draft", // "draft" | "ready"
     val scenesJson: String = "[]",
     val htmlExplainer: String = "",
+    val engine: String = "animejs",
+    val audioPresetId: String = "modern_tech_ad",
+    val timelineStepsJson: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Durable metadata for every exported, imported, or project item in YMotion's `My Videos` library.
+ * Underlying video files live permanently in `context.filesDir/ymotion_videos/` (NEVER cacheDir).
+ */
+@Entity(tableName = "ymotion_videos")
+data class YMotionVideoEntity(
+    @PrimaryKey val id: String,
+    val kind: String = "exported", // "exported" | "project" | "imported"
+    val title: String,
+    val projectId: String? = null,
+    val filePath: String? = null,
+    val thumbnailPath: String? = null,
+    val durationSec: Int = 15,
+    val aspectRatio: String = "16:9", // "9:16" | "16:9" | "1:1"
+    val engine: String = "animejs",
+    val mimeType: String = "video/mp4",
+    val sizeBytes: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

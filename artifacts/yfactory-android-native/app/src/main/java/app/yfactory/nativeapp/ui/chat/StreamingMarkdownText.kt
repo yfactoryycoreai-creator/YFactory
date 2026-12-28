@@ -69,38 +69,118 @@ import kotlinx.coroutines.delay
 
 private val CITATION_CLUSTER_REGEX = Regex("(?:\\[\\d{1,2}(?:\\s*,\\s*\\d{1,2})*\\])+")
 
+private object FinalizedMarkdownCache {
+    private val cache = android.util.LruCache<String, List<MarkdownBlock>>(96)
+    fun get(key: String): List<MarkdownBlock>? = cache.get(key)
+    fun put(key: String, value: List<MarkdownBlock>) {
+        if (key.length <= 64_000) {
+            cache.put(key, value)
+        }
+    }
+}
+
 @Composable
 fun StreamingMarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
     sources: List<TurnSource> = emptyList(),
     onCitationClick: ((Int) -> Unit)? = null,
+    isStreaming: Boolean = false,
 ) {
-    // Split settled markdown prefix from the active tail so settled blocks (including finished code blocks)
-    // keep stable immutable instances and Compose skips recomposing them on every streaming frame.
-    val (settledRaw, tailRaw) = remember(markdown) { splitSettledPrefixForStreaming(markdown) }
-    val settledBlocks = remember(settledRaw) {
-        if (settledRaw.isEmpty()) emptyList() else MarkdownParser.parseBlocks(settledRaw)
-    }
-    val tailBlocks = remember(tailRaw) {
-        if (tailRaw.isEmpty()) emptyList() else MarkdownParser.parseBlocks(tailRaw)
-    }
     val sourceByIndex = remember(sources) { sources.associateBy { it.index } }
+
+    if (isStreaming) {
+        // Zero-jank streaming mode: NEVER re-parse full Markdown AST on the Main thread per chunk.
+        // Settled paragraphs are parsed off-main-thread (Dispatchers.Default) only when a paragraph/fence closes;
+        // the active growing tail renders as lightweight plain text with native BiDi direction.
+        val (settledRaw, tailRaw) = remember(markdown) { splitSettledPrefixForStreaming(markdown) }
+        val settledBlocks by androidx.compose.runtime.produceState(
+            initialValue = FinalizedMarkdownCache.get(settledRaw) ?: emptyList(),
+            key1 = settledRaw,
+        ) {
+            if (settledRaw.isEmpty()) {
+                value = emptyList()
+            } else {
+                val cached = FinalizedMarkdownCache.get(settledRaw)
+                if (cached != null) {
+                    value = cached
+                } else {
+                    val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        MarkdownParser.parseBlocks(settledRaw)
+                    }
+                    FinalizedMarkdownCache.put(settledRaw, parsed)
+                    value = parsed
+                }
+            }
+        }
+
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            settledBlocks.forEachIndexed { idx, block ->
+                androidx.compose.runtime.key("s_$idx") {
+                    RenderMarkdownBlock(block, sourceByIndex, onCitationClick)
+                }
+            }
+            if (tailRaw.isNotEmpty()) {
+                StreamingPlainTailBlock(tailRaw)
+            }
+        }
+        return
+    }
+
+    // Finalized message mode: instant LRU cache hit, or parse full Markdown AST off-main-thread on Dispatchers.Default.
+    val cachedFinal = remember(markdown) { FinalizedMarkdownCache.get(markdown) }
+    val parsedBlocks by androidx.compose.runtime.produceState(
+        initialValue = cachedFinal ?: emptyList(),
+        key1 = markdown,
+    ) {
+        if (markdown.isEmpty()) {
+            value = emptyList()
+        } else {
+            val cached = FinalizedMarkdownCache.get(markdown)
+            if (cached != null) {
+                value = cached
+            } else {
+                val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    MarkdownParser.parseBlocks(markdown)
+                }
+                FinalizedMarkdownCache.put(markdown, parsed)
+                value = parsed
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        settledBlocks.forEachIndexed { idx, block ->
-            androidx.compose.runtime.key("s_$idx") {
-                RenderMarkdownBlock(block, sourceByIndex, onCitationClick)
+        if (parsedBlocks.isEmpty() && markdown.isNotEmpty()) {
+            // Instant lightweight fallback during the ~1ms off-main-thread parse so layout never flashes blank
+            StreamingPlainTailBlock(markdown)
+        } else {
+            parsedBlocks.forEachIndexed { idx, block ->
+                androidx.compose.runtime.key("f_$idx") {
+                    RenderMarkdownBlock(block, sourceByIndex, onCitationClick)
+                }
             }
         }
-        tailBlocks.forEachIndexed { idx, block ->
-            androidx.compose.runtime.key("t_${settledBlocks.size + idx}") {
-                RenderMarkdownBlock(block, sourceByIndex, onCitationClick)
-            }
-        }
+    }
+}
+
+@Composable
+private fun StreamingPlainTailBlock(text: String) {
+    RtlAwareBlock(text) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                lineHeight = 23.sp,
+                textDirection = TextDirection.Content,
+            ),
+            color = TextPrimary,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

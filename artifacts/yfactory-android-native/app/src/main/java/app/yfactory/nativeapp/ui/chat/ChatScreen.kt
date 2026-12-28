@@ -18,7 +18,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -26,6 +25,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -157,7 +158,7 @@ private data class TimelineSheetState(
 @Composable
 fun ChatScreen(
     messages: List<MessageEntity>,
-    streamingState: StreamingMessageState?,
+    activeStreamUiStateFlow: StateFlow<ActiveStreamUiState?>,
     isStreaming: Boolean,
     settings: AppSettings,
     hasAnySavedKey: Boolean,
@@ -210,7 +211,7 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val strings = LocalUiStrings.current
-    val activeStream = streamingState
+    val stableMessages = remember(messages) { messages.map { StableChatMessage(it) } }
     var sourcesSheet by remember { mutableStateOf<SourcesSheetState?>(null) }
     var timelineSheet by remember { mutableStateOf<TimelineSheetState?>(null) }
     var showPlusSheet by remember { mutableStateOf(false) }
@@ -464,12 +465,15 @@ fun ChatScreen(
         if (messages.isNotEmpty() && activeConversationId != null && lastJumpedConvId != activeConversationId) {
             lastJumpedConvId = activeConversationId
             userPinnedToBottom = true
-            val targetIdx = messages.size // bottom anchor item
+            val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(messages.size)
             listState.scrollToItem(targetIdx)
         }
     }
 
+    // Detect user scroll / drag immediately: the moment user scrolls up away from bottom, pause auto-scroll.
     LaunchedEffect(listState) {
+        var prevIndex = listState.firstVisibleItemIndex
+        var prevOffset = listState.firstVisibleItemScrollOffset
         androidx.compose.runtime.snapshotFlow {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
@@ -480,11 +484,18 @@ fun ChatScreen(
                 lastVisible.index >= total - 2 &&
                     (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 120
             }
-            Triple(listState.isScrollInProgress, nearBottom, listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset)
+            Triple(
+                listState.isScrollInProgress,
+                nearBottom,
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset,
+            )
         }.collect { (inProgress, nearBottom, pos) ->
-            if (inProgress && !nearBottom) {
+            val scrolledUp = pos.first < prevIndex || (pos.first == prevIndex && pos.second < prevOffset - 8)
+            prevIndex = pos.first
+            prevOffset = pos.second
+            if (inProgress && (scrolledUp || !nearBottom)) {
                 userPinnedToBottom = false
-            } else if (nearBottom) {
+            } else if (!inProgress && nearBottom) {
                 userPinnedToBottom = true
             }
             if (!inProgress && messages.isNotEmpty()) {
@@ -493,12 +504,33 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, activeStream?.content?.length, activeStream?.timelineSteps?.size) {
-        if (messages.isNotEmpty() && userPinnedToBottom && !listState.isScrollInProgress) {
-            val targetIndex = listState.layoutInfo.totalItemsCount - 1
-            if (targetIndex >= 0) {
+    // Isolated streaming auto-scroll: collects activeStreamUiStateFlow inside coroutine (zero ChatScreen recomposition),
+    // snaps cleanly without animateScrollToItem fighting ONLY when pinned and content grew.
+    LaunchedEffect(listState, activeStreamUiStateFlow) {
+        var lastLen = -1
+        var lastSteps = -1
+        activeStreamUiStateFlow.collect { stream ->
+            if (stream == null) {
+                lastLen = -1
+                lastSteps = -1
+                return@collect
+            }
+            val len = stream.content.length
+            val stepCount = stream.timelineSteps.size
+            val grew = len > lastLen || stepCount > lastSteps
+            lastLen = len
+            lastSteps = stepCount
+            if (grew && userPinnedToBottom && !listState.isScrollInProgress) {
+                val targetIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                 listState.scrollToItem(targetIndex)
             }
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && userPinnedToBottom && !listState.isScrollInProgress) {
+            val targetIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.scrollToItem(targetIndex)
         }
     }
 
@@ -531,7 +563,7 @@ fun ChatScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (messages.isEmpty()) {
+            if (stableMessages.isEmpty() && !isStreaming) {
                 EmptyWelcomeState(
                     hasAnySavedKey = hasAnySavedKey,
                     onOpenApiKeys = onOpenApiKeys,
@@ -551,13 +583,13 @@ fun ChatScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    // Historical persisted messages: @Immutable models with stable keys; NEVER recompose during streaming!
                     items(
-                        items = messages,
+                        items = stableMessages,
                         key = { it.id },
                         contentType = { it.role },
-                    ) { msg ->
-                        val isCurrentlyStreamingThis = activeStream != null && activeStream.messageId == msg.id
-                        val displayContent = if (isCurrentlyStreamingThis) activeStream!!.content else msg.content
+                    ) { stableMsg ->
+                        val msg = stableMsg.entity
                         if (msg.role == "user") {
                             val atts = remember(msg.attachmentsJson) {
                                 if (!msg.attachmentsJson.isNullOrBlank()) {
@@ -565,72 +597,61 @@ fun ChatScreen(
                                 } else emptyList()
                             }
                             UserMessageBubble(
-                                content = displayContent,
+                                content = msg.content,
                                 attachments = atts,
                                 onPreviewAttachment = { att -> previewingAttachment = att },
                                 onLongClick = { longPressUserMsg = msg },
-                                modifier = Modifier.animateItem(),
                             )
                         } else {
-                            val timelineSteps = remember(isCurrentlyStreamingThis, activeStream?.timelineSteps, msg.timelineStepsJson, msg.activitySummaryJson) {
-                                val live = if (isCurrentlyStreamingThis) activeStream?.timelineSteps.orEmpty() else emptyList()
-                                if (live.isNotEmpty()) {
-                                    live
-                                } else {
-                                    val decoded = app.yfactory.nativeapp.data.remote.TimelineAccumulator.decodeSteps(msg.timelineStepsJson)
-                                    if (decoded.isNotEmpty()) {
-                                        decoded
-                                    } else if (!msg.activitySummaryJson.isNullOrBlank()) {
-                                        val legacy = runCatching { chatJson.decodeFromString<ActivitySummary>(msg.activitySummaryJson) }.getOrNull()
-                                        legacy?.steps.orEmpty().map { st ->
-                                            app.yfactory.nativeapp.data.remote.TimelineStep(
-                                                id = st.id,
-                                                kind = app.yfactory.nativeapp.data.remote.TimelineAccumulator.normalizeCategory(st.type, st.label),
-                                                title = st.label,
-                                                status = st.status,
-                                                outputSummary = st.detail,
-                                            )
-                                        }
-                                    } else {
-                                        emptyList()
+                            val timelineSteps = remember(msg.timelineStepsJson, msg.activitySummaryJson) {
+                                val decoded = app.yfactory.nativeapp.data.remote.TimelineAccumulator.decodeSteps(msg.timelineStepsJson)
+                                if (decoded.isNotEmpty()) {
+                                    decoded
+                                } else if (!msg.activitySummaryJson.isNullOrBlank()) {
+                                    val legacy = runCatching { chatJson.decodeFromString<ActivitySummary>(msg.activitySummaryJson) }.getOrNull()
+                                    legacy?.steps.orEmpty().map { st ->
+                                        app.yfactory.nativeapp.data.remote.TimelineStep(
+                                            id = st.id,
+                                            kind = app.yfactory.nativeapp.data.remote.TimelineAccumulator.normalizeCategory(st.type, st.label),
+                                            title = st.label,
+                                            status = st.status,
+                                            outputSummary = st.detail,
+                                        )
                                     }
+                                } else {
+                                    emptyList()
                                 }
                             }
-                            val sources = remember(isCurrentlyStreamingThis, activeStream?.liveSources, msg.sourcesJson) {
-                                if (isCurrentlyStreamingThis && activeStream?.liveSources?.isNotEmpty() == true) {
-                                    activeStream.liveSources
-                                } else if (!msg.sourcesJson.isNullOrBlank()) {
+                            val sources = remember(msg.sourcesJson) {
+                                if (!msg.sourcesJson.isNullOrBlank()) {
                                     runCatching { chatJson.decodeFromString<List<TurnSource>>(msg.sourcesJson) }.getOrDefault(emptyList())
                                 } else emptyList()
                             }
-                            val generatedAttachments = remember(isCurrentlyStreamingThis, activeStream?.liveAttachments, msg.attachmentsJson) {
-                                if (isCurrentlyStreamingThis && activeStream?.liveAttachments?.isNotEmpty() == true) {
-                                    activeStream.liveAttachments
-                                } else if (!msg.attachmentsJson.isNullOrBlank()) {
+                            val generatedAttachments = remember(msg.attachmentsJson) {
+                                if (!msg.attachmentsJson.isNullOrBlank()) {
                                     runCatching { chatJson.decodeFromString<List<ChatAttachment>>(msg.attachmentsJson) }.getOrDefault(emptyList())
                                 } else emptyList()
                             }
-                            val followUps = remember(isCurrentlyStreamingThis, msg.followUpsJson) {
-                                if (isCurrentlyStreamingThis || msg.followUpsJson.isNullOrBlank()) emptyList()
+                            val followUps = remember(msg.followUpsJson) {
+                                if (msg.followUpsJson.isNullOrBlank()) emptyList()
                                 else runCatching { chatJson.decodeFromString<List<String>>(msg.followUpsJson) }.getOrDefault(emptyList())
                             }
-                            val isCodeVideoTurn = (isCurrentlyStreamingThis && activeStream?.isCodeVideo == true) ||
-                                msg.searchMode == "code_video"
+                            val isCodeVideoTurn = msg.searchMode == "code_video"
 
                             AssistantMessageBlock(
                                 message = msg,
-                                displayContent = displayContent,
+                                displayContent = msg.content,
                                 conversationTitle = conversationTitle,
                                 languageCode = settings.languageCode,
-                                isStreamingThis = isCurrentlyStreamingThis && isStreaming,
-                                isSearchingThis = isCurrentlyStreamingThis && activeStream?.isSearching == true,
+                                isStreamingThis = false,
+                                isSearchingThis = false,
                                 isCodeVideoTurn = isCodeVideoTurn,
                                 isSpeaking = speakingMsgId == msg.id,
                                 timelineSteps = timelineSteps,
                                 sources = sources,
                                 generatedAttachments = generatedAttachments,
                                 followUps = followUps,
-                                onToggleSpeak = { toggleSpeak(msg.id, displayContent) },
+                                onToggleSpeak = { toggleSpeak(msg.id, msg.content) },
                                 onOpenTimelineSheet = {
                                     if (timelineSteps.isNotEmpty()) {
                                         timelineSheet = TimelineSheetState(timelineSteps, sources)
@@ -647,20 +668,43 @@ fun ChatScreen(
                                 onRegenerate = { onRegenerateMessage(msg) },
                                 onPreviewAttachment = { att -> previewingAttachment = att },
                                 onSelectText = {
-                                    selectableTextModal = "Sélectionner le texte" to displayContent
+                                    selectableTextModal = "Sélectionner le texte" to msg.content
                                 },
                                 onLongClick = {
-                                    if (!isCurrentlyStreamingThis && displayContent.isNotBlank()) {
-                                        longPressAssistantMsg = msg to displayContent
+                                    if (msg.content.isNotBlank()) {
+                                        longPressAssistantMsg = msg to msg.content
                                     }
                                 },
                                 onRequestDelete = { pendingDeleteMsg = msg },
                                 onShowFeedbackBanner = onShowBanner,
-                                // Avoid placement animation jitter while streaming
-                                modifier = if (isCurrentlyStreamingThis) Modifier else Modifier.animateItem(),
                             )
                         }
                     }
+
+                    // ONE isolated trailing item that ALONE collects activeStreamUiStateFlow (zero history recomposition!)
+                    item(key = "active_stream", contentType = "active_stream") {
+                        ActiveStreamingMessageItem(
+                            activeStreamUiStateFlow = activeStreamUiStateFlow,
+                            activeConversationId = activeConversationId,
+                            conversationTitle = conversationTitle,
+                            languageCode = settings.languageCode,
+                            onOpenTimelineSheet = { steps, srcs ->
+                                if (steps.isNotEmpty()) {
+                                    timelineSheet = TimelineSheetState(steps, srcs)
+                                }
+                            },
+                            onOpenSources = { srcs, highlight ->
+                                if (srcs.isNotEmpty()) {
+                                    sourcesSheet = SourcesSheetState(srcs, highlight)
+                                }
+                            },
+                            onOpenYApps = onOpenYApps,
+                            onOpenYMotion = onOpenYMotion,
+                            onPreviewAttachment = { att -> previewingAttachment = att },
+                            onShowFeedbackBanner = onShowBanner,
+                        )
+                    }
+
                     // Bottom anchor item so scrolling follows the tail of tall streaming replies smoothly
                     item(key = "chat_bottom_anchor", contentType = "anchor") {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -687,7 +731,7 @@ fun ChatScreen(
                                 userPinnedToBottom = true
                                 scope.launch {
                                     val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                    listState.animateScrollToItem(target)
+                                    listState.scrollToItem(target)
                                 }
                             },
                         contentAlignment = Alignment.Center,
@@ -1137,8 +1181,7 @@ private fun UserMessageBubble(
                             onClick = { if (canCollapse) expanded = !expanded },
                             onLongClick = onLongClick,
                         )
-                        .padding(horizontal = 15.dp, vertical = 11.dp)
-                        .animateContentSize(),
+                        .padding(horizontal = 15.dp, vertical = 11.dp),
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -1205,6 +1248,65 @@ private fun UserMessageBubble(
     }
 }
 
+@Composable
+private fun ActiveStreamingMessageItem(
+    activeStreamUiStateFlow: StateFlow<ActiveStreamUiState?>,
+    activeConversationId: String?,
+    conversationTitle: String,
+    languageCode: String,
+    onOpenTimelineSheet: (List<app.yfactory.nativeapp.data.remote.TimelineStep>, List<TurnSource>) -> Unit,
+    onOpenSources: (List<TurnSource>, Int?) -> Unit,
+    onOpenYApps: () -> Unit,
+    onOpenYMotion: () -> Unit,
+    onPreviewAttachment: (ChatAttachment) -> Unit,
+    onShowFeedbackBanner: (String) -> Unit,
+) {
+    val activeStream by activeStreamUiStateFlow.collectAsStateWithLifecycle()
+    val stream = activeStream ?: return
+    if (activeConversationId != null && stream.conversationId != activeConversationId) return
+
+    val syntheticEntity = remember(stream.messageId, stream.conversationId, stream.providerId, stream.modelId, stream.searchMode, stream.createdAt) {
+        MessageEntity(
+            id = stream.messageId,
+            conversationId = stream.conversationId,
+            role = "assistant",
+            content = "",
+            providerId = stream.providerId,
+            modelId = stream.modelId,
+            isError = false,
+            createdAt = stream.createdAt,
+            searchMode = stream.searchMode,
+        )
+    }
+
+    AssistantMessageBlock(
+        message = syntheticEntity,
+        displayContent = stream.content,
+        conversationTitle = conversationTitle,
+        languageCode = languageCode,
+        isStreamingThis = true,
+        isSearchingThis = stream.isSearching,
+        isCodeVideoTurn = stream.isCodeVideo,
+        isSpeaking = false,
+        timelineSteps = stream.timelineSteps,
+        sources = stream.liveSources,
+        generatedAttachments = stream.liveAttachments,
+        followUps = emptyList(),
+        onToggleSpeak = {},
+        onOpenTimelineSheet = { onOpenTimelineSheet(stream.timelineSteps, stream.liveSources) },
+        onOpenSources = { highlight -> onOpenSources(stream.liveSources, highlight) },
+        onOpenYApps = onOpenYApps,
+        onOpenYMotion = onOpenYMotion,
+        onSelectFollowUp = {},
+        onRegenerate = {},
+        onPreviewAttachment = onPreviewAttachment,
+        onSelectText = {},
+        onLongClick = {},
+        onRequestDelete = {},
+        onShowFeedbackBanner = onShowFeedbackBanner,
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AssistantMessageBlock(
@@ -1240,13 +1342,6 @@ private fun AssistantMessageBlock(
     var bookmarked by remember(message.id) { mutableStateOf(false) }
     var feedback by remember(message.id) { mutableStateOf<String?>(null) } // "like" | "dislike"
     var moreMenuOpen by remember { mutableStateOf(false) }
-    var entered by remember(message.id) { mutableStateOf(false) }
-    LaunchedEffect(message.id) { entered = true }
-    val entranceProgress by animateFloatAsState(
-        targetValue = if (entered) 1f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "msg_enter_progress",
-    )
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -1255,12 +1350,7 @@ private fun AssistantMessageBlock(
         }
     }
 
-    Box(
-        modifier = modifier.graphicsLayer {
-            alpha = entranceProgress
-            translationY = (1f - entranceProgress) * 16f
-        },
-    ) {
+    Box(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1521,6 +1611,7 @@ private fun AssistantMessageBlock(
                             markdown = codeVideoScene.proseBefore,
                             sources = sources,
                             onCitationClick = { idx -> onOpenSources(idx) },
+                            isStreaming = isStreamingThis,
                         )
                     }
                     CodeVideoPlayerCard(
@@ -1532,6 +1623,7 @@ private fun AssistantMessageBlock(
                             markdown = codeVideoScene.proseAfter,
                             sources = sources,
                             onCitationClick = { idx -> onOpenSources(idx) },
+                            isStreaming = isStreamingThis,
                         )
                     }
                 }
@@ -1540,6 +1632,7 @@ private fun AssistantMessageBlock(
                     markdown = displayContent,
                     sources = sources,
                     onCitationClick = { idx -> onOpenSources(idx) },
+                    isStreaming = isStreamingThis,
                 )
             }
 

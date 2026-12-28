@@ -76,6 +76,42 @@ class ChatRepository(private val dao: ChatDao) {
         return message
     }
 
+    suspend fun insertFinalizedMessage(
+        id: String,
+        conversationId: String,
+        role: String,
+        content: String,
+        providerId: String? = null,
+        modelId: String? = null,
+        isError: Boolean = false,
+        timestamp: Long = System.currentTimeMillis(),
+        searchMode: String? = null,
+        sourcesJson: String? = null,
+        followUpsJson: String? = null,
+        activitySummaryJson: String? = null,
+        attachmentsJson: String? = null,
+        timelineStepsJson: String? = null,
+    ): MessageEntity {
+        val message = MessageEntity(
+            id = id,
+            conversationId = conversationId,
+            role = role,
+            content = content,
+            providerId = providerId,
+            modelId = modelId,
+            isError = isError,
+            createdAt = timestamp,
+            sourcesJson = sourcesJson,
+            followUpsJson = followUpsJson,
+            searchMode = searchMode,
+            activitySummaryJson = activitySummaryJson,
+            attachmentsJson = attachmentsJson,
+            timelineStepsJson = timelineStepsJson,
+        )
+        dao.upsertMessage(message)
+        return message
+    }
+
     suspend fun updateMessageContent(id: String, content: String, isError: Boolean = false) {
         dao.updateMessageContent(id, content, isError)
     }

@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +92,7 @@ fun OrbitPairLoader(
     modifier: Modifier = Modifier,
 ) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "yf_orbit_pair")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -102,16 +103,17 @@ fun OrbitPairLoader(
         ),
         label = "orbit_phase",
     )
+    val trackColor = remember(color) { color.copy(alpha = 0.20f) }
     androidx.compose.foundation.Canvas(modifier = modifier.size(size)) {
+        val phase = phaseState.value
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
         val orbitRadius = this.size.minDimension * 0.32f
         val trackStroke = (this.size.minDimension * 0.045f).coerceAtLeast(1.dp.toPx())
         val baseDotRadius = (this.size.minDimension * 0.115f).coerceAtLeast(1.4.dp.toPx())
 
-        // Subtle orbital track (20% alpha)
         drawCircle(
-            color = color.copy(alpha = 0.20f),
+            color = trackColor,
             radius = orbitRadius,
             center = androidx.compose.ui.geometry.Offset(cx, cy),
             style = androidx.compose.ui.graphics.drawscope.Stroke(width = trackStroke),
@@ -120,7 +122,6 @@ fun OrbitPairLoader(
         val radA = (phase * 2.0 * kotlin.math.PI) - (kotlin.math.PI / 2.0)
         val radB = (-phase * 2.0 * kotlin.math.PI) - (kotlin.math.PI / 2.0)
 
-        // Ease-in-out size & opacity pulse matching CSS `um-pair-size` (star-b shifted by 0.5 cycle)
         val pulseA = (0.5 + 0.5 * kotlin.math.cos(phase * 2.0 * kotlin.math.PI)).toFloat()
         val pulseB = (0.5 + 0.5 * kotlin.math.cos((phase + 0.5) * 2.0 * kotlin.math.PI)).toFloat()
 
@@ -130,7 +131,8 @@ fun OrbitPairLoader(
         val alphaB = 0.45f + 0.55f * pulseB
 
         drawCircle(
-            color = color.copy(alpha = alphaA),
+            color = color,
+            alpha = alphaA,
             radius = baseDotRadius * scaleA,
             center = androidx.compose.ui.geometry.Offset(
                 x = cx + (orbitRadius * kotlin.math.cos(radA)).toFloat(),
@@ -138,7 +140,8 @@ fun OrbitPairLoader(
             ),
         )
         drawCircle(
-            color = color.copy(alpha = alphaB),
+            color = color,
+            alpha = alphaB,
             radius = baseDotRadius * scaleB,
             center = androidx.compose.ui.geometry.Offset(
                 x = cx + (orbitRadius * kotlin.math.cos(radB)).toFloat(),
@@ -149,8 +152,8 @@ fun OrbitPairLoader(
 }
 
 /**
- * Exact Compose port of React's `BrokenRingLoader` (`activity-loaders.css`):
- * Dashed rotating ring with gentle breathing opacity/scale for search, tools, and scene building.
+ * GPU-only BrokenRingLoader: static arc Canvas driven exclusively by graphicsLayer transforms
+ * (rotationZ / scaleX / scaleY / alpha) for 120Hz smoothness with zero recomposition or CPU redraws.
  */
 @Composable
 fun BrokenRingLoader(
@@ -159,7 +162,7 @@ fun BrokenRingLoader(
     modifier: Modifier = Modifier,
 ) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "yf_broken_ring")
-    val angle by transition.animateFloat(
+    val angleState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -170,7 +173,7 @@ fun BrokenRingLoader(
         ),
         label = "ring_angle",
     )
-    val breathe by transition.animateFloat(
+    val breatheState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -182,11 +185,20 @@ fun BrokenRingLoader(
         ),
         label = "ring_breathe",
     )
-    androidx.compose.foundation.Canvas(modifier = modifier.size(size)) {
-        val scale = 0.88f + 0.12f * breathe
-        val alpha = 0.55f + 0.40f * breathe
+    androidx.compose.foundation.Canvas(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                val b = breatheState.value
+                val s = 0.88f + 0.12f * b
+                rotationZ = angleState.value
+                scaleX = s
+                scaleY = s
+                alpha = 0.55f + 0.40f * b
+            },
+    ) {
         val strokePx = (this.size.minDimension * 0.085f).coerceAtLeast(1.4.dp.toPx())
-        val radius = (this.size.minDimension * 0.36f) * scale
+        val radius = this.size.minDimension * 0.36f
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
         val topLeft = androidx.compose.ui.geometry.Offset(cx - radius, cy - radius)
@@ -195,11 +207,10 @@ fun BrokenRingLoader(
             width = strokePx,
             cap = androidx.compose.ui.graphics.StrokeCap.Round,
         )
-        // 6 evenly spaced dashed arc segments matching CSS dashed border
         for (i in 0 until 6) {
             drawArc(
-                color = color.copy(alpha = alpha),
-                startAngle = angle + i * 60f,
+                color = color,
+                startAngle = i * 60f,
                 sweepAngle = 36f,
                 useCenter = false,
                 topLeft = topLeft,
@@ -224,7 +235,7 @@ fun ThinWorkingRingSpinner(
 
 /**
  * Stable fixed-height inline Thinking / Working indicator matching React `.yf-kimi-step-trigger`.
- * Fixed 28.dp row height guarantees zero vertical layout jump as states transition.
+ * Fixed 28.dp row height guarantees zero vertical layout jump; pulse uses GPU-only graphicsLayer alpha.
  */
 @Composable
 fun ThinkingStatusRow(
@@ -232,6 +243,16 @@ fun ThinkingStatusRow(
     useBrokenRing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "thinking_row_pulse")
+    val pulseAlphaState = transition.animateFloat(
+        initialValue = 0.58f,
+        targetValue = 1.0f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "thinking_row_alpha",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -254,6 +275,9 @@ fun ThinkingStatusRow(
             color = TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.graphicsLayer {
+                alpha = pulseAlphaState.value
+            },
         )
     }
 }
@@ -261,6 +285,7 @@ fun ThinkingStatusRow(
 /**
  * Driftgrav-grade Claude-style inline `Summary` trigger row (`Summary` / `ملخص` / `Résumé`).
  * Strict Truth Rule: hidden completely if there are 0 real thinking/tool steps.
+ * Uses GPU-only graphicsLayer alpha for the active running shimmer (zero composition invalidations).
  */
 @Composable
 fun TimelineSummaryTriggerRow(
@@ -290,7 +315,7 @@ fun TimelineSummaryTriggerRow(
         }
     }
     val useOrbit = activeRunningStep?.isThinking == true
-    val shimmerAlpha = if (isRunning) {
+    val shimmerAlphaState = if (isRunning) {
         val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "summary_shimmer")
         t.animateFloat(
             initialValue = 0.58f,
@@ -300,8 +325,8 @@ fun TimelineSummaryTriggerRow(
                 repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
             ),
             label = "summary_shimmer_alpha",
-        ).value
-    } else 1f
+        )
+    } else null
 
     Row(
         modifier = modifier
@@ -343,10 +368,14 @@ fun TimelineSummaryTriggerRow(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 ),
-                color = (if (isRunning) TextPrimary else TextSecondary).copy(alpha = shimmerAlpha),
+                color = if (isRunning) TextPrimary else TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .graphicsLayer {
+                        alpha = shimmerAlphaState?.value ?: 1f
+                    },
             )
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
