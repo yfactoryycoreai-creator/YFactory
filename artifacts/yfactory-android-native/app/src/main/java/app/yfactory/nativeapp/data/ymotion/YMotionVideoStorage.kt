@@ -39,6 +39,24 @@ object YMotionVideoStorage {
         return file
     }
 
+    fun saveHtmlMotion(
+        context: Context,
+        html: String,
+        idPrefix: String = "ym",
+    ): File {
+        val file = File(videosDir(context), "${idPrefix}_${UUID.randomUUID().toString().take(12)}.html")
+        file.writeText(html, Charsets.UTF_8)
+        return file
+    }
+
+    fun readHtmlFile(filePath: String?): String? {
+        if (filePath.isNullOrBlank()) return null
+        return runCatching {
+            val f = File(filePath)
+            if (f.exists() && f.isFile) f.readText(Charsets.UTF_8) else null
+        }.getOrNull()
+    }
+
     fun importVideoFromUri(
         context: Context,
         sourceUri: Uri,

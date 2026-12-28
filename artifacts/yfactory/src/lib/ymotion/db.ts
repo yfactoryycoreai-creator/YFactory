@@ -138,6 +138,14 @@ export type YMotionResearchSource = {
   url: string;
 };
 
+export type YMotionToolId =
+  | "auto"
+  | "canvas2d"
+  | "three3d"
+  | "anime_fx"
+  | "kinetic_text"
+  | "audio_sfx";
+
 export type YMotionProject = {
   id: string;
   title: string;
@@ -148,6 +156,10 @@ export type YMotionProject = {
   stage: YMotionStage;
   targetDurationSec?: number;
   defaultEngine?: YMotionEngine;
+  selectedTools?: YMotionToolId[];
+  generatedHtml?: string;
+  providerId?: string;
+  modelName?: string;
   audioConfig?: YMotionAudioConfig;
   researchSummary: string;
   researchSources: YMotionResearchSource[];
@@ -166,10 +178,14 @@ export type YMotionLibraryItem = {
   id: string;
   kind: YMotionLibraryItemKind;
   title: string;
+  prompt?: string;
   projectId?: string;
   durationSec: number;
   aspectRatio: YMotionAspectRatio;
   engine: YMotionEngine;
+  selectedTools?: YMotionToolId[];
+  generatedHtml?: string;
+  timelineSteps?: TimelineStep[];
   mimeType: string;
   sizeBytes: number;
   posterDataUrl?: string;

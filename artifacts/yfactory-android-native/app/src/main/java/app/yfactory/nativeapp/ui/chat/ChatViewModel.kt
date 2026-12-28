@@ -77,20 +77,11 @@ class ChatViewModel(
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
-    private var hydratedLastConversation = false
-
     init {
         viewModelScope.launch {
             preferencesManager.settingsFlow.collect { latest ->
                 _settings.value = latest
                 _loadedSettings.value = latest
-                if (!hydratedLastConversation && latest.lastActiveConversationId.isNotBlank()) {
-                    hydratedLastConversation = true
-                    val existing = repository.getConversationById(latest.lastActiveConversationId)
-                    if (existing != null && _activeConversationId.value == null) {
-                        _activeConversationId.value = existing.id
-                    }
-                }
             }
         }
     }
@@ -105,7 +96,7 @@ class ChatViewModel(
 
     val agentTaskLogs: StateFlow<List<AgentTaskLog>> = agentOrchestrator.taskLogs
 
-    private val _activeConversationId = MutableStateFlow<String?>(null)
+    private val _activeConversationId = MutableStateFlow<String?>(initialColdLaunchConversationId(null))
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
 
     // Active project for new chats started inside a Project folder
@@ -1029,6 +1020,12 @@ class ChatViewModel(
 
     companion object {
         private const val STREAM_UI_BATCH_MS = ActiveStreamSession.DEFAULT_THROTTLE_MS
+
+        /**
+         * Cold launch always opens on a fresh new chat (`null` active conversation)
+         * instead of automatically restoring an older persisted conversation.
+         */
+        fun initialColdLaunchConversationId(@Suppress("UNUSED_PARAMETER") persistedLastConversationId: String?): String? = null
     }
 
     /**
