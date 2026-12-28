@@ -251,6 +251,19 @@ class Batch4Repository(
 
     suspend fun deleteYMotion(id: String) = dao.deleteYMotionById(id)
 
+    fun observeYMotionVideos(): Flow<List<YMotionVideoEntity>> = dao.observeYMotionVideos()
+
+    suspend fun upsertYMotionVideo(item: YMotionVideoEntity) = dao.upsertYMotionVideo(item)
+
+    suspend fun renameYMotionVideo(id: String, newTitle: String) {
+        val cleaned = newTitle.trim().take(120)
+        if (cleaned.isNotEmpty()) {
+            dao.renameYMotionVideo(id, cleaned)
+        }
+    }
+
+    suspend fun deleteYMotionVideo(id: String) = dao.deleteYMotionVideoById(id)
+
     // ==================== YNOTE TASKS ====================
     fun observeYNoteTasks(): Flow<List<YNoteTaskEntity>> = dao.observeYNoteTasks()
 

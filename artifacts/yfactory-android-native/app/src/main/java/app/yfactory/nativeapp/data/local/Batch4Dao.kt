@@ -104,6 +104,22 @@ interface Batch4Dao {
     @Query("DELETE FROM ymotions WHERE id = :id")
     suspend fun deleteYMotionById(id: String)
 
+    // YMotion Persistent My Videos Library
+    @Query("SELECT * FROM ymotion_videos ORDER BY updatedAt DESC")
+    fun observeYMotionVideos(): Flow<List<YMotionVideoEntity>>
+
+    @Query("SELECT * FROM ymotion_videos WHERE id = :id LIMIT 1")
+    suspend fun getYMotionVideoById(id: String): YMotionVideoEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertYMotionVideo(item: YMotionVideoEntity)
+
+    @Query("UPDATE ymotion_videos SET title = :title, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun renameYMotionVideo(id: String, title: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM ymotion_videos WHERE id = :id")
+    suspend fun deleteYMotionVideoById(id: String)
+
     // YNote Tasks
     @Query("SELECT * FROM ynote_tasks ORDER BY isDone ASC, updatedAt DESC")
     fun observeYNoteTasks(): Flow<List<YNoteTaskEntity>>

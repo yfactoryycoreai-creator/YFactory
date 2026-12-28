@@ -21,13 +21,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MemoryEntity::class,
         MemoryCheckpointEntity::class,
         YMotionEntity::class,
+        YMotionVideoEntity::class,
         YNoteTaskEntity::class,
         ProviderKeyEntity::class,
         CustomEndpointEntity::class,
         PingHistoryEntity::class,
         PublishedBookEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class YFactoryDatabase : RoomDatabase() {
@@ -347,6 +348,34 @@ abstract class YFactoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `ymotions` ADD COLUMN `engine` TEXT NOT NULL DEFAULT 'animejs'")
+                db.execSQL("ALTER TABLE `ymotions` ADD COLUMN `audioPresetId` TEXT NOT NULL DEFAULT 'modern_tech_ad'")
+                db.execSQL("ALTER TABLE `ymotions` ADD COLUMN `timelineStepsJson` TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ymotion_videos` (
+                        `id` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `projectId` TEXT,
+                        `filePath` TEXT,
+                        `thumbnailPath` TEXT,
+                        `durationSec` INTEGER NOT NULL,
+                        `aspectRatio` TEXT NOT NULL,
+                        `engine` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): YFactoryDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -361,6 +390,7 @@ abstract class YFactoryDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
+                        MIGRATION_7_8,
                     )
                     .fallbackToDestructiveMigration()
                     .fallbackToDestructiveMigrationOnDowngrade()

@@ -54,21 +54,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
-@androidx.compose.runtime.Immutable
-data class StreamingMessageState(
-    val messageId: String,
-    val conversationId: String,
-    val content: String,
-    val modelId: String,
-    val providerId: String,
-    val searchMode: String? = null,
-    val isSearching: Boolean = false,
-    val isCodeVideo: Boolean = false,
-    val activitySummary: ActivitySummary? = null,
-    val timelineSteps: List<app.yfactory.nativeapp.data.remote.TimelineStep> = emptyList(),
-    val liveSources: List<TurnSource> = emptyList(),
-    val liveAttachments: List<ChatAttachment> = emptyList(),
-)
+// ActiveStreamUiState & StreamingMessageState are defined in ActiveStreamController.kt
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(
@@ -135,8 +121,9 @@ class ChatViewModel(
     private val _pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
     val pendingAttachments: StateFlow<List<ChatAttachment>> = _pendingAttachments.asStateFlow()
 
-    private val _streamingState = MutableStateFlow<StreamingMessageState?>(null)
-    val streamingState: StateFlow<StreamingMessageState?> = _streamingState.asStateFlow()
+    private val _activeStreamUiState = MutableStateFlow<ActiveStreamUiState?>(null)
+    val activeStreamUiState: StateFlow<ActiveStreamUiState?> = _activeStreamUiState.asStateFlow()
+    val streamingState: StateFlow<ActiveStreamUiState?> get() = activeStreamUiState
 
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
@@ -550,9 +537,9 @@ class ChatViewModel(
 
     fun deleteMessage(messageId: String) {
         viewModelScope.launch {
-            if (_streamingState.value?.messageId == messageId) {
+            if (_activeStreamUiState.value?.messageId == messageId) {
                 stopGeneration()
-                _streamingState.value = null
+                _activeStreamUiState.value = null
             }
             repository.deleteMessage(messageId)
         }
@@ -659,26 +646,52 @@ class ChatViewModel(
             effectiveAgent || forceImage -> SearchMode.AGENT.id
             else -> null
         }
-        val assistantMsg = repository.addMessage(
+        val streamMessageId = UUID.randomUUID().toString()
+        _isStreaming.value = true
+        var failedMessage: String? = null
+        var pendingFollowUpsJson: String? = null
+
+        val session = ActiveStreamSession(
+            messageId = streamMessageId,
             conversationId = conversationId,
-            role = "assistant",
-            content = "",
-            providerId = provider.id,
-            modelId = modelId,
-            isError = false,
-            timestamp = timestamp,
+            initialProviderId = provider.id,
+            initialModelId = modelId,
             searchMode = modeId,
+            isCodeVideo = isCodeVideo,
+            createdAt = timestamp,
+            throttleMs = STREAM_UI_BATCH_MS,
+            contentTransform = { raw ->
+                if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
+                    FollowUpParser.stripFollowUpMarkerStreaming(raw)
+                } else {
+                    raw
+                }
+            },
+            onEmitUi = { state -> _activeStreamUiState.value = state },
+            onPersistOnce = { payload ->
+                val sourcesJson = payload.sources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+                val attachmentsJson = payload.attachments.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+                val activityJson = payload.activitySummary?.takeIf { it.steps.isNotEmpty() }?.let { json.encodeToString(it) }
+                val timelineJson = app.yfactory.nativeapp.data.remote.TimelineAccumulator.encodeSteps(payload.timelineSteps)
+                repository.insertFinalizedMessage(
+                    id = payload.messageId,
+                    conversationId = payload.conversationId,
+                    role = "assistant",
+                    content = payload.content,
+                    providerId = payload.providerId,
+                    modelId = payload.modelId,
+                    isError = payload.isError,
+                    timestamp = payload.createdAt,
+                    searchMode = payload.searchMode,
+                    sourcesJson = sourcesJson,
+                    followUpsJson = pendingFollowUpsJson,
+                    activitySummaryJson = activityJson,
+                    attachmentsJson = attachmentsJson,
+                    timelineStepsJson = timelineJson,
+                )
+            },
         )
 
-        _isStreaming.value = true
-        val rawBuffer = StringBuilder()
-        val timelineAcc = app.yfactory.nativeapp.data.remote.TimelineAccumulator()
-        var lastUiEmitMs = 0L
-        var hasUnflushedDelta = false
-        var failedMessage: String? = null
-        var currentActivity: ActivitySummary? = null
-        var currentSources: List<TurnSource> = emptyList()
-        var currentAttachments: List<ChatAttachment> = emptyList()
         val effectiveBasePrompt = buildEffectiveBaseSystemPrompt(conversationId, currentSettings)
         val agentAwareBase = if (effectiveAgent) {
             "$effectiveBasePrompt\n\n${AgentOrchestrator.buildMobileAgentSystemPrompt(currentSettings.languageCode)}"
@@ -691,39 +704,14 @@ class ChatViewModel(
             agentAwareBase
         }
 
-        fun publishStreamingState(
-            visibleContent: String,
-            activeProviderId: String = provider.id,
-            activeModelId: String = modelId,
-            searching: Boolean = false,
-        ) {
-            _streamingState.value = StreamingMessageState(
-                messageId = assistantMsg.id,
-                conversationId = conversationId,
-                content = visibleContent,
-                modelId = activeModelId,
-                providerId = activeProviderId,
-                searchMode = modeId,
-                isSearching = searching,
-                isCodeVideo = isCodeVideo,
-                activitySummary = currentActivity?.takeIf { it.steps.isNotEmpty() },
-                timelineSteps = timelineAcc.snapshot(),
-                liveSources = currentSources,
-                liveAttachments = currentAttachments,
-            )
-        }
-
         // Strict Truth Rule: NEVER inject fake empty "Agent IA : analyse des outils…" steps!
-        publishStreamingState(
-            visibleContent = "",
-            searching = effectiveSearchMode != SearchMode.OFF || effectiveAgent || forceImage,
-        )
+        session.emitInitial(searching = effectiveSearchMode != SearchMode.OFF || effectiveAgent || forceImage)
 
         try {
             // Direct inline Image Generation mode when composer `Image` pill is ON (works with 0 text LLM keys via Pollinations)
             if (forceImage && userPrompt.isNotBlank()) {
                 val imgStepId = "img_${UUID.randomUUID().toString().take(8)}"
-                timelineAcc.ingest(
+                session.onTimelineEvent(
                     app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolStart(
                         id = imgStepId,
                         toolName = "generate_image",
@@ -731,16 +719,16 @@ class ChatViewModel(
                         category = "image",
                         inputSummary = userPrompt.take(300),
                     ),
+                    searching = true,
                 )
-                publishStreamingState(visibleContent = "", searching = true)
                 val imgRes = agentOrchestrator.generateInlineImage(
                     prompt = userPrompt,
                     settings = currentSettings,
                 )
                 imgRes.fold(
                     onSuccess = { att ->
-                        currentAttachments = listOf(att)
-                        timelineAcc.ingest(
+                        session.liveAttachments = listOf(att)
+                        session.onTimelineEvent(
                             app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolEnd(
                                 id = imgStepId,
                                 toolName = "generate_image",
@@ -749,27 +737,21 @@ class ChatViewModel(
                                 outputSummary = "Image enregistrée (${att.textContent ?: "Auto"})",
                                 isError = false,
                             ),
+                            searching = false,
                         )
-                        val finalSteps = timelineAcc.finalizeAll()
                         val summaryText = "Voici l'image générée pour **« ${userPrompt.take(120)} »** (${att.textContent ?: "Auto"})."
-                        repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
-                        repository.updateMessageWithResearch(
-                            id = assistantMsg.id,
-                            content = summaryText,
+                        session.finalizeAndPersistOnce(
+                            finalContent = summaryText,
                             isError = false,
-                            sourcesJson = null,
-                            followUpsJson = null,
-                            searchMode = modeId,
-                            activitySummaryJson = null,
-                            timelineStepsJson = app.yfactory.nativeapp.data.remote.TimelineAccumulator.encodeSteps(finalSteps),
+                            finalAttachments = session.liveAttachments,
                         )
                         repository.touchConversation(conversationId, provider.id, modelId)
-                        _streamingState.value = null
+                        _activeStreamUiState.value = null
                         _isStreaming.value = false
                         return
                     },
                     onFailure = { err ->
-                        timelineAcc.ingest(
+                        session.onTimelineEvent(
                             app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolEnd(
                                 id = imgStepId,
                                 toolName = "generate_image",
@@ -778,19 +760,13 @@ class ChatViewModel(
                                 outputSummary = err.message?.take(200),
                                 isError = true,
                             ),
+                            searching = false,
                         )
-                        val finalSteps = timelineAcc.finalizeAll()
-                        repository.updateMessageWithResearch(
-                            id = assistantMsg.id,
-                            content = err.message ?: "Impossible de générer l'image.",
+                        session.finalizeAndPersistOnce(
+                            finalContent = err.message ?: "Impossible de générer l'image.",
                             isError = true,
-                            sourcesJson = null,
-                            followUpsJson = null,
-                            searchMode = modeId,
-                            activitySummaryJson = null,
-                            timelineStepsJson = app.yfactory.nativeapp.data.remote.TimelineAccumulator.encodeSteps(finalSteps),
                         )
-                        _streamingState.value = null
+                        _activeStreamUiState.value = null
                         _isStreaming.value = false
                         return
                     },
@@ -818,7 +794,7 @@ class ChatViewModel(
                     llmJsonCaller = if (effectiveSearchMode == SearchMode.DEEP) llmCaller else null,
                     enabledSources = currentSettings.ysearchEnabledSources,
                     onActivityUpdate = { summary ->
-                        currentActivity = summary
+                        session.activitySummary = summary
                         summary.steps.forEach { st ->
                             val cat = when (st.type) {
                                 "web_search" -> "search"
@@ -826,41 +802,37 @@ class ChatViewModel(
                                 "planning", "thinking" -> "thinking"
                                 else -> "search"
                             }
-                            if (st.status == "running") {
-                                timelineAcc.ingest(
-                                    app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolStart(
-                                        id = st.id,
-                                        toolName = st.type,
-                                        title = st.label,
-                                        category = cat,
-                                        inputSummary = st.domain ?: st.url,
-                                    ),
+                            val ev = if (st.status == "running") {
+                                app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolStart(
+                                    id = st.id,
+                                    toolName = st.type,
+                                    title = st.label,
+                                    category = cat,
+                                    inputSummary = st.domain ?: st.url,
                                 )
                             } else {
-                                timelineAcc.ingest(
-                                    app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolEnd(
-                                        id = st.id,
-                                        toolName = st.type,
-                                        title = st.label,
-                                        category = cat,
-                                        outputSummary = st.detail ?: st.domain,
-                                        isError = st.status == "error",
-                                    ),
+                                app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolEnd(
+                                    id = st.id,
+                                    toolName = st.type,
+                                    title = st.label,
+                                    category = cat,
+                                    outputSummary = st.detail ?: st.domain,
+                                    isError = st.status == "error",
                                 )
                             }
+                            session.onTimelineEvent(ev, searching = true)
                         }
-                        publishStreamingState(visibleContent = "", searching = true)
                     },
                 )
 
-                currentActivity = response.activitySummary
+                session.activitySummary = response.activitySummary
                 response.activitySummary.steps.forEach { st ->
                     val cat = when (st.type) {
                         "web_search" -> "search"
                         "page_read" -> "file"
                         else -> "search"
                     }
-                    timelineAcc.ingest(
+                    session.onTimelineEvent(
                         app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ToolEnd(
                             id = st.id,
                             toolName = st.type,
@@ -869,9 +841,10 @@ class ChatViewModel(
                             outputSummary = st.detail ?: st.domain,
                             isError = st.status == "error",
                         ),
+                        searching = true,
                     )
                 }
-                currentSources = CitationUtils.buildTurnSources(response, "")
+                session.liveSources = CitationUtils.buildTurnSources(response, "")
                 val synthesisPrompt = YSearchEngine.buildSynthesisSystemPrompt(
                     baseSystemPrompt = agentAwareBase,
                     response = response,
@@ -891,20 +864,20 @@ class ChatViewModel(
                     modelId = modelId,
                     settings = currentSettings,
                     onStepUpdate = { _ ->
-                        publishStreamingState(visibleContent = "", searching = true)
+                        session.isSearching = true
+                        session.flushUi(force = true)
                     },
                     onTimelineEvent = { ev ->
-                        timelineAcc.ingest(ev)
-                        publishStreamingState(visibleContent = "", searching = true)
+                        session.onTimelineEvent(ev, searching = true)
                     },
                 )
                 if (agentResult.generatedAttachments.isNotEmpty()) {
-                    currentAttachments = currentAttachments + agentResult.generatedAttachments
-                    repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
+                    session.liveAttachments = session.liveAttachments + agentResult.generatedAttachments
+                    session.flushUi(force = true)
                 }
                 if (agentResult.sources.isNotEmpty()) {
-                    val existingUrls = currentSources.map { it.url.lowercase() }.toSet()
-                    currentSources = currentSources + agentResult.sources.filter { it.url.lowercase() !in existingUrls }
+                    val existingUrls = session.liveSources.map { it.url.lowercase() }.toSet()
+                    session.liveSources = session.liveSources + agentResult.sources.filter { it.url.lowercase() !in existingUrls }
                 }
                 if (agentResult.contextNotes.isNotBlank()) {
                     val baseForAgent = systemPromptOverride ?: agentAwareBase
@@ -912,7 +885,8 @@ class ChatViewModel(
                 }
             }
 
-            publishStreamingState(visibleContent = "", searching = false)
+            session.isSearching = false
+            session.flushUi(force = true)
 
             // Phase 2: Intelligent task routing + multi-key rotation + up to 3-hop failover SSE streaming
             val routingConfig = currentSettings.routingConfig
@@ -958,48 +932,23 @@ class ChatViewModel(
                         )
                     }
 
-                    fun flushStreamingUi(force: Boolean) {
-                        if (!hasUnflushedDelta && !force) return
-                        val now = System.currentTimeMillis()
-                        if (!force && now - lastUiEmitMs < STREAM_UI_BATCH_MS) return
-                        lastUiEmitMs = now
-                        hasUnflushedDelta = false
-                        val rawSnapshot = rawBuffer.toString()
-                        val visible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
-                            FollowUpParser.stripFollowUpMarkerStreaming(rawSnapshot)
-                        } else {
-                            rawSnapshot
-                        }
-                        publishStreamingState(
-                            visibleContent = visible,
-                            activeProviderId = targetAiProvider.id,
-                            activeModelId = targetModelId,
-                            searching = false,
-                        )
-                    }
-
                     flow.collect { event ->
                         when (event) {
                             is StreamEvent.ThinkingDelta -> {
-                                timelineAcc.ingest(
-                                    app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.ThinkingDelta(event.text),
-                                )
-                                hasUnflushedDelta = true
-                                flushStreamingUi(force = false)
+                                session.onThinkingDelta(event.text)
                             }
 
                             is StreamEvent.Delta -> {
-                                timelineAcc.ingest(
-                                    app.yfactory.nativeapp.data.remote.NormalizedStreamEvent.AnswerDelta(event.text),
+                                // Throttled in-memory StateFlow emission (~50ms / 20Hz); zero Room DB writes
+                                session.onContentDelta(
+                                    text = event.text,
+                                    providerId = targetAiProvider.id,
+                                    modelId = targetModelId,
                                 )
-                                rawBuffer.append(event.text)
-                                hasUnflushedDelta = true
-                                // Frame-synced batching (~24ms) so Compose never recomposes per token
-                                flushStreamingUi(force = false)
                             }
 
                             StreamEvent.Completed -> {
-                                flushStreamingUi(force = true)
+                                session.flushUi(force = true)
                             }
 
                             is StreamEvent.Failed -> {
@@ -1008,7 +957,7 @@ class ChatViewModel(
                         }
                     }
 
-                    if (failedMessage == null || rawBuffer.isNotEmpty()) {
+                    if (failedMessage == null || session.hasContent()) {
                         break@outer
                     }
                     val (recoverable, reason) = ProviderRouter.isRecoverableError(null, failedMessage)
@@ -1026,53 +975,33 @@ class ChatViewModel(
                 }
             }
         } catch (ce: CancellationException) {
-            // Persist partial streamed response inside NonCancellable so Stop/exit never skips DB cleanup or leaves stale streaming UI
+            // Persist partial streamed response ONCE inside NonCancellable so Stop/exit never skips DB cleanup
             withContext(NonCancellable) {
-                val rawPartial = rawBuffer.toString()
+                val rawPartial = session.rawText()
                 val partialVisible = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
                     FollowUpParser.stripFollowUpMarkerStreaming(rawPartial)
                 } else rawPartial
                 val contentToSave = partialVisible.ifBlank { "Génération interrompue." }
-                val sourcesJson = currentSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
-                val finalSteps = timelineAcc.finalizeAll()
-                val timelineJson = app.yfactory.nativeapp.data.remote.TimelineAccumulator.encodeSteps(finalSteps)
-                val activityJson = currentActivity?.takeIf { it.steps.isNotEmpty() }?.let { json.encodeToString(it) }
-                if (currentAttachments.isNotEmpty()) {
-                    repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
-                }
-                repository.updateMessageWithResearch(
-                    id = assistantMsg.id,
-                    content = contentToSave,
+                session.finalizeAndPersistOnce(
+                    finalContent = contentToSave,
                     isError = false,
-                    sourcesJson = sourcesJson,
-                    followUpsJson = null,
-                    searchMode = modeId,
-                    activitySummaryJson = activityJson,
-                    timelineStepsJson = timelineJson,
                 )
-                _streamingState.value = null
+                _activeStreamUiState.value = null
                 _isStreaming.value = false
             }
             throw ce
         }
 
-        val rawFinal = rawBuffer.toString()
+        val rawFinal = session.rawText()
         val (cleanText, followUps) = if (searchMode == SearchMode.WEB || searchMode == SearchMode.DEEP) {
             FollowUpParser.extractFollowUpsAndCleanText(rawFinal)
         } else {
             rawFinal to emptyList()
         }
 
-        val citedIndices = if (currentSources.isNotEmpty()) CitationUtils.extractCitedIndices(cleanText) else emptySet()
-        val finalSources = currentSources.map { src -> src.copy(citedInText = src.index in citedIndices) }
-        val sourcesJson = finalSources.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
-        val followUpsJson = followUps.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
-        val finalSteps = timelineAcc.finalizeAll()
-        val timelineJson = app.yfactory.nativeapp.data.remote.TimelineAccumulator.encodeSteps(finalSteps)
-        val activityJson = currentActivity?.takeIf { it.steps.isNotEmpty() }?.let { json.encodeToString(it) }
-        if (currentAttachments.isNotEmpty()) {
-            repository.updateMessageAttachments(assistantMsg.id, json.encodeToString(currentAttachments))
-        }
+        val citedIndices = if (session.liveSources.isNotEmpty()) CitationUtils.extractCitedIndices(cleanText) else emptySet()
+        val finalSources = session.liveSources.map { src -> src.copy(citedInText = src.index in citedIndices) }
+        pendingFollowUpsJson = followUps.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
 
         if (failedMessage != null) {
             val contentToPersist = if (cleanText.isBlank()) {
@@ -1080,36 +1009,26 @@ class ChatViewModel(
             } else {
                 "$cleanText\n\n---\n⚠️ $failedMessage"
             }
-            repository.updateMessageWithResearch(
-                id = assistantMsg.id,
-                content = contentToPersist,
+            session.finalizeAndPersistOnce(
+                finalContent = contentToPersist,
                 isError = cleanText.isBlank(),
-                sourcesJson = sourcesJson,
-                followUpsJson = followUpsJson,
-                searchMode = modeId,
-                activitySummaryJson = activityJson,
-                timelineStepsJson = timelineJson,
+                finalSources = finalSources,
             )
         } else {
-            repository.updateMessageWithResearch(
-                id = assistantMsg.id,
-                content = cleanText,
+            session.finalizeAndPersistOnce(
+                finalContent = cleanText,
                 isError = false,
-                sourcesJson = sourcesJson,
-                followUpsJson = followUpsJson,
-                searchMode = modeId,
-                activitySummaryJson = activityJson,
-                timelineStepsJson = timelineJson,
+                finalSources = finalSources,
             )
             maybeExtractAutoMemory(userPrompt, cleanText, provider, modelId, currentSettings)
         }
         repository.touchConversation(conversationId, provider.id, modelId)
-        _streamingState.value = null
+        _activeStreamUiState.value = null
         _isStreaming.value = false
     }
 
     companion object {
-        private const val STREAM_UI_BATCH_MS = 24L
+        private const val STREAM_UI_BATCH_MS = ActiveStreamSession.DEFAULT_THROTTLE_MS
     }
 
     /**

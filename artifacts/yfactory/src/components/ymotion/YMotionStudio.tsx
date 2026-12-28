@@ -6,74 +6,84 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
-import { MobileSelect } from "@/components/ui/MobileSelect";
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
+  BookOpen,
+  ChevronRight,
   Clapperboard,
-  Copy,
+  Code2,
   Download,
-  ExternalLink,
   Film,
-  FileCode2,
-  Image as ImageIcon,
-  KeyRound,
+  FolderOpen,
   Layers,
+  Music,
   Pause,
+  Pencil,
   Play,
   Plus,
-  RefreshCw,
-  Search,
-  Send,
+  Share2,
+  Sparkles,
   Trash2,
   Upload,
+  Video,
   Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import {
-  buildSceneExternalPrompt,
-  canExportCanvasVideo,
-  clearYMotionStockKey,
-  createActivityEntry,
+  AUDIO_PRESETS,
+  buildManimPythonScript,
   createBlankScene,
+  createDefaultAudioConfig,
   createDraftProject,
+  createYMotionId,
   deleteYMotionProject,
-  duplicateYMotionProject,
-  exportProjectVideo,
-  exportStandaloneHtmlVideo,
-  getProjectDimensions,
-  getProjectTotalDuration,
-  getSceneAtTime,
-  isSafeCanvasImageSource,
+  ensureAnimeEngineLoaded,
+  ensureGsapEngineLoaded,
+  exportYMotionProjectChunked,
+  getStudioDimensions,
+  importStoryToYMotionProject,
+  indexedDbYMotionLibrary,
   listYMotionProjects,
-  listYMotionStockKeySummaries,
-  preloadProjectImages,
-  renderProjectFrame,
-  runProducerStage,
-  runResearchStage,
-  runWriterStage,
+  parseAndRepairBlueprintBatch,
+  planBatchesForDuration,
+  playSfxPreview,
+  renderMultiEngineFrame,
   saveYMotionProject,
-  saveYMotionStockKey,
-  searchFreeSceneMedia,
+  validateAudioBlueprint,
+  YMOTION_TEMPLATES,
+  type ChunkedExportProgress,
+  type StudioResolution,
   type YMotionAspectRatio,
+  type YMotionAudioPresetId,
+  type YMotionEngine,
+  type YMotionFreeCodeMode,
   type YMotionLanguage,
+  type YMotionLibraryItem,
+  type YMotionLibraryItemKind,
   type YMotionModelHint,
-  type YMotionMotionStyle,
-  type YMotionPipeline,
   type YMotionProject,
-  type YMotionRole,
   type YMotionScene,
-  type YMotionStockByokProvider,
-  type YMotionStockKeySummary,
+  type YMotionSfxKind,
+  type YMotionTemplateId,
 } from "@/lib/ymotion";
-import { BrokenRingLoader, OrbitPairLoader } from "@/components/ui/ActivityLoaders";
+import ActivitySummarySheet from "@/components/chat/ActivitySummarySheet";
+import {
+  deduplicateTimelineSteps,
+  type TimelineStep,
+} from "@/lib/streaming/timelineNormalizer";
+import type { TurnActivityStep } from "@/lib/ysearch/citations";
+import { BrokenRingLoader } from "@/components/ui/ActivityLoaders";
 import { useBackEntry } from "@/hooks/use-back-entry";
 import { BACK_PRIORITY } from "@/lib/platform/backStack";
+import { firebaseAuth } from "@/lib/firebase";
+import {
+  subscribeToStories,
+  subscribeToStoryImages,
+  type StoryImageRecord,
+  type StoryRecord,
+} from "@/lib/stories";
 
 export type YMotionStudioProps = {
   locale: string;
@@ -84,11 +94,20 @@ export type YMotionStudioProps = {
   onSendPromptToChat?: (prompt: string) => void;
 };
 
+type StudioTab = "studio" | "library";
+type InspectorSubTab = "scenes" | "audio" | "code" | "export";
+
 function formatClock(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -103,1764 +122,1740 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4_000);
 }
 
-const ROLE_BADGE_COLORS: Record<YMotionRole, string> = {
-  researcher: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  producer: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  editor: "bg-zinc-500/20 text-zinc-200 border-zinc-400/30",
-};
+function toActivitySteps(steps: ReadonlyArray<TimelineStep>): TurnActivityStep[] {
+  return deduplicateTimelineSteps(steps).map((s) => ({
+    id: s.id,
+    type: s.kind === "thinking" ? "thinking" : s.kind === "search" ? "web_search" : "file_created",
+    label: s.title,
+    detail: s.outputSummary ?? s.inputSummary,
+    status: s.status === "error" ? "error" : s.status === "running" ? "running" : "done",
+  }));
+}
 
-const MAX_UPLOAD_BYTES = 3_500_000;
+const ENGINE_OPTIONS: Array<{ id: YMotionEngine; label: string }> = [
+  { id: "animejs", label: "Anime.js" },
+  { id: "three3d", label: "Three.js 3D" },
+  { id: "three_anime", label: "Three.js Anime" },
+  { id: "canvas2d", label: "Canvas 2D + GSAP" },
+  { id: "lottie", label: "Lottie JSON" },
+  { id: "freecode", label: "Free-Code" },
+];
+
+const SFX_OPTIONS: YMotionSfxKind[] = ["hit", "anime_impact", "whoosh", "chime", "riser"];
+const DURATION_PRESETS = [15, 30, 60, 120, 300, 600];
 
 export default function YMotionStudio({
   locale,
   refreshSignal = 0,
-  activeModelHint,
   onBack,
   onProjectsChanged,
-  onSendPromptToChat,
 }: YMotionStudioProps) {
-  const normLocale = locale.toLowerCase();
-  const isAr = normLocale.startsWith("ar");
-  const isFr = normLocale.startsWith("fr");
-  const dir: "rtl" | "ltr" = isAr ? "rtl" : "ltr";
+  const lowerLocale = (locale || "en").toLowerCase();
+  const lang: YMotionLanguage = lowerLocale.startsWith("ar")
+    ? "ar"
+    : lowerLocale.startsWith("fr")
+      ? "fr"
+      : "en";
+  const dir: "rtl" | "ltr" = lang === "ar" ? "rtl" : "ltr";
   const tr = useCallback(
-    (ar: string, fr: string, en: string) => (isAr ? ar : isFr ? fr : en),
-    [isAr, isFr],
+    (ar: string, fr: string, en: string) => (lang === "ar" ? ar : lang === "fr" ? fr : en),
+    [lang],
   );
 
-  // Project list & active workspace state
+  useBackEntry(true, onBack, { priority: BACK_PRIORITY.subView });
+
+  const [activeTab, setActiveTab] = useState<StudioTab>("studio");
+  const [subTab, setSubTab] = useState<InspectorSubTab>("scenes");
   const [projects, setProjects] = useState<YMotionProject[]>([]);
-  const [loadingList, setLoadingList] = useState(true);
   const [activeProject, setActiveProject] = useState<YMotionProject | null>(null);
+  const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
 
-  // New project form state
-  const [pipeline, setPipeline] = useState<YMotionPipeline>("documentary");
-  const [topic, setTopic] = useState("");
-  const [aspectRatio, setAspectRatio] = useState<YMotionAspectRatio>("9:16");
-  const [scriptLang, setScriptLang] = useState<YMotionLanguage>(isAr ? "ar" : "en");
+  // Quick-create state
+  const [topicInput, setTopicInput] = useState("");
+  const [targetDurationSec, setTargetDurationSec] = useState<number>(60);
+  const [aspectRatio, setAspectRatio] = useState<YMotionAspectRatio>("16:9");
+  const [selectedEngine, setSelectedEngine] = useState<YMotionEngine>("animejs");
+  const [selectedAudioPreset, setSelectedAudioPreset] =
+    useState<YMotionAudioPresetId>("modern_tech_ad");
 
-  // Optional stock BYOK keys drawer
-  const [keysOpen, setKeysOpen] = useState(false);
-  const [stockKeySummaries, setStockKeySummaries] = useState<YMotionStockKeySummary[]>([]);
-  const [pexelsInput, setPexelsInput] = useState("");
-  const [unsplashInput, setUnsplashInput] = useState("");
-  const [savingKey, setSavingKey] = useState<YMotionStockByokProvider | null>(null);
-
-  // Workflow execution & status
-  const [busyStage, setBusyStage] = useState<"scripting" | "producing" | "exporting" | null>(
-    null,
-  );
-  const [producerProgress, setProducerProgress] = useState<{ done: number; total: number } | null>(
-    null,
-  );
-  const [exportProgress, setExportProgress] = useState<{ pct: number; phase: string } | null>(
-    null,
-  );
-  const [statusToast, setStatusToast] = useState<string | null>(null);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [activityOpen, setActivityOpen] = useState(true);
-  const [sourcesOpen, setSourcesOpen] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-
-  // Preview player state
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
-  const [imagesVersion, setImagesVersion] = useState(0);
+  // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playTime, setPlayTime] = useState(0);
-  const [ttsEnabled, setTtsEnabled] = useState(false);
-  const lastSpokenSceneIdRef = useRef<string | null>(null);
-  const playTimeRef = useRef(0);
-  playTimeRef.current = playTime;
+  const [playheadSec, setPlayheadSec] = useState(0);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgVideoMapRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const bgImageMapRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
-  // Visual swapper modal / sheet state
-  const [swapSceneId, setSwapSceneId] = useState<string | null>(null);
-  const [swapQuery, setSwapQuery] = useState("");
-  const [swapSearching, setSwapSearching] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Export state
+  const [exportResolution, setExportResolution] = useState<StudioResolution>("720p");
+  const [exportFps, setExportFps] = useState<30 | 60>(30);
+  const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<ChunkedExportProgress | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
-  useBackEntry(swapSceneId !== null, () => setSwapSceneId(null), {
-    priority: BACK_PRIORITY.sheet + 1,
-    kind: "sheet",
-  });
-  useBackEntry(keysOpen, () => setKeysOpen(false), {
-    priority: BACK_PRIORITY.sheet,
-    kind: "sheet",
-  });
-  useBackEntry(
-    activeProject !== null,
-    () => {
-      abortRef.current?.abort();
-      setIsPlaying(false);
-      if (typeof window !== "undefined") {
-        try {
-          window.speechSynthesis?.cancel();
-        } catch {
-          // ignore
-        }
-      }
-      setActiveProject(null);
-    },
-    {
-      priority: BACK_PRIORITY.subView + 1,
-      kind: "view",
-    },
-  );
+  // Unified PR #73 Summary sheet state
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
+  // Persistent "My Videos" Library state
+  const [libraryItems, setLibraryItems] = useState<YMotionLibraryItem[]>([]);
+  const [libraryFilter, setLibraryFilter] = useState<YMotionLibraryItemKind | "all">("all");
+  const [playingLibraryItem, setPlayingLibraryItem] = useState<YMotionLibraryItem | null>(null);
+  const [playingBlobUrl, setPlayingBlobUrl] = useState<string | null>(null);
+  const [renamingItem, setRenamingItem] = useState<YMotionLibraryItem | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<YMotionLibraryItem | null>(null);
+
+  // My Stories import modal state
+  const [storyPickerOpen, setStoryPickerOpen] = useState(false);
+  const [stories, setStories] = useState<StoryRecord[]>([]);
+  const [importingStoryId, setImportingStoryId] = useState<string | null>(null);
+
+  const [statusToast, setStatusToast] = useState<string | null>(null);
   const showToast = useCallback((msg: string) => {
     setStatusToast(msg);
     window.setTimeout(() => {
-      setStatusToast((cur) => (cur === msg ? null : cur));
+      setStatusToast((curr) => (curr === msg ? null : curr));
     }, 3200);
   }, []);
 
-  const refreshProjects = useCallback(async () => {
-    setLoadingList(true);
-    try {
-      const list = await listYMotionProjects();
-      setProjects(list);
-      onProjectsChanged?.(list.length);
-    } finally {
-      setLoadingList(false);
-    }
+  // Load persisted projects + My Videos library from IndexedDB (NEVER auto-deleted)
+  const reloadStore = useCallback(async () => {
+    const [loadedProjects, loadedLibrary] = await Promise.all([
+      listYMotionProjects(),
+      indexedDbYMotionLibrary.list("all"),
+    ]);
+    setProjects(loadedProjects);
+    setLibraryItems(loadedLibrary);
+    onProjectsChanged?.(loadedProjects.length);
+    setActiveProject((curr) => {
+      if (curr) {
+        return loadedProjects.find((p) => p.id === curr.id) ?? curr;
+      }
+      return loadedProjects[0] ?? null;
+    });
   }, [onProjectsChanged]);
 
-  const refreshStockKeys = useCallback(async () => {
-    try {
-      const list = await listYMotionStockKeySummaries();
-      setStockKeySummaries(list);
-    } catch {
-      // ignore
+  useEffect(() => {
+    void reloadStore();
+  }, [reloadStore, refreshSignal]);
+
+  // Subscribe to My Stories when story picker opens
+  useEffect(() => {
+    if (!storyPickerOpen) return;
+    const uid = firebaseAuth?.currentUser?.uid;
+    if (!uid) {
+      setStories([]);
+      return;
     }
-  }, []);
+    const unsub = subscribeToStories(
+      uid,
+      (list) => setStories(list),
+      () => {},
+      () => {},
+    );
+    return () => unsub();
+  }, [storyPickerOpen]);
 
+  // Manage object URL lifecycle for in-app library player
   useEffect(() => {
-    void refreshProjects();
-  }, [refreshProjects, refreshSignal]);
+    if (!playingLibraryItem?.blob) {
+      setPlayingBlobUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(playingLibraryItem.blob);
+    setPlayingBlobUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [playingLibraryItem]);
 
-  useEffect(() => {
-    if (keysOpen) void refreshStockKeys();
-  }, [keysOpen, refreshStockKeys]);
-
-  // Cancel any in-flight work or speech on unmount
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
+  const persistProject = useCallback(
+    async (next: YMotionProject, syncLibraryCard = true) => {
+      const saved = await saveYMotionProject(next);
+      setActiveProject(saved);
+      setProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+      if (syncLibraryCard) {
+        const totalDur = saved.scenes.reduce((a, s) => a + Math.max(1, s.durationSec), 0);
+        await indexedDbYMotionLibrary.save({
+          id: `proj_${saved.id}`,
+          kind: "project",
+          title: saved.title,
+          projectId: saved.id,
+          durationSec: totalDur,
+          aspectRatio: saved.aspectRatio,
+          engine: saved.defaultEngine ?? "animejs",
+          mimeType: "application/json",
+          sizeBytes: new Blob([JSON.stringify(saved)]).size,
+          createdAt: saved.createdAt,
+          updatedAt: saved.updatedAt,
+        });
+        const updatedLib = await indexedDbYMotionLibrary.list("all");
+        setLibraryItems(updatedLib);
       }
+      return saved;
+    },
+    [],
+  );
+
+  const appendTimelineStep = useCallback(
+    async (project: YMotionProject, step: TimelineStep): Promise<YMotionProject> => {
+      const merged = deduplicateTimelineSteps([...(project.timelineSteps ?? []), step]);
+      return persistProject({ ...project, timelineSteps: merged });
+    },
+    [persistProject],
+  );
+
+  // Generate chunked multi-scene blueprint (15s up to 600s / 10 min)
+  const handleCreateBlueprintProject = useCallback(async () => {
+    const cleanTopic =
+      topicInput.trim() ||
+      tr("فيديو موشن احترافي", "Vidéo Motion Pro", "Pro Motion Graphics Reel");
+    const plan = planBatchesForDuration(targetDurationSec);
+    const now = Date.now();
+
+    const draft = createDraftProject({
+      topic: cleanTopic,
+      title: cleanTopic,
+      pipeline: "explainer",
+      aspectRatio,
+      language: lang,
+      targetDurationSec: plan.totalDurationSec,
+      defaultEngine: selectedEngine,
+      audioPresetId: selectedAudioPreset,
+    });
+
+    const allScenes: YMotionScene[] = [];
+    const steps: TimelineStep[] = [];
+
+    for (const batch of plan.batches) {
+      // Modular batch of 5 scenes with guaranteed schema repair & template diversity
+      const syntheticRaw = JSON.stringify(
+        Array.from({ length: batch.count }, (_, idx) => {
+          const globalIdx = batch.startSceneIndex + idx;
+          const tmpl = YMOTION_TEMPLATES[globalIdx % YMOTION_TEMPLATES.length];
+          return {
+            caption:
+              lang === "ar"
+                ? `${cleanTopic} · ${tmpl.name.ar} (${globalIdx + 1})`
+                : lang === "fr"
+                  ? `${cleanTopic} · ${tmpl.name.fr} (${globalIdx + 1})`
+                  : `${cleanTopic} · ${tmpl.name.en} (${globalIdx + 1})`,
+            narration:
+              lang === "ar"
+                ? `المشهد ${globalIdx + 1} من ${plan.totalScenes}: ${tmpl.description.ar}`
+                : lang === "fr"
+                  ? `Scène ${globalIdx + 1}/${plan.totalScenes} : ${tmpl.description.fr}`
+                  : `Scene ${globalIdx + 1}/${plan.totalScenes}: ${tmpl.description.en}`,
+            durationSec: plan.sceneDurationSec,
+            engine: globalIdx === 0 ? selectedEngine : tmpl.engine,
+            templateId: tmpl.id,
+            accentColor: tmpl.accentColor,
+            audioCue: tmpl.defaultSfx,
+          };
+        }),
+      );
+      const { scenes } = parseAndRepairBlueprintBatch(syntheticRaw, {
+        startSceneIndex: batch.startSceneIndex,
+        expectedCount: batch.count,
+        defaultDurationSec: plan.sceneDurationSec,
+        topic: cleanTopic,
+        language: lang,
+        defaultEngine: selectedEngine,
+      });
+      allScenes.push(...scenes);
+      steps.push({
+        id: createYMotionId("step"),
+        kind: "video",
+        title: tr(
+          `إنشاء دفعة المشاهد ${batch.batchIndex + 1}/${plan.batches.length}`,
+          `Lot de scènes ${batch.batchIndex + 1}/${plan.batches.length}`,
+          `Generated scene batch ${batch.batchIndex + 1}/${plan.batches.length}`,
+        ),
+        status: "done",
+        toolName: "ymotion_blueprint_batch",
+        outputSummary: `${scenes.length} scenes`,
+        timestamp: now,
+      });
+    }
+
+    const audioConf = validateAudioBlueprint(
+      {
+        ...createDefaultAudioConfig(selectedAudioPreset),
+        cues: allScenes.map((s, idx) => ({
+          id: createYMotionId("cue"),
+          timeSec: allScenes.slice(0, idx).reduce((acc, p) => acc + p.durationSec, 0),
+          sfx: s.audioCue ?? "whoosh",
+          gain: 0.8,
+          sceneId: s.id,
+        })),
+      },
+      plan.totalDurationSec,
+    ).repairedConfig;
+
+    steps.push({
+      id: createYMotionId("step"),
+      kind: "video",
+      title: tr(
+        `تهيئة الصوت البرمجي 48kHz (${AUDIO_PRESETS[selectedAudioPreset === "custom_code" ? "modern_tech_ad" : selectedAudioPreset].label.ar})`,
+        `Audio studio 48kHz (${AUDIO_PRESETS[selectedAudioPreset === "custom_code" ? "modern_tech_ad" : selectedAudioPreset].label.fr})`,
+        `Configured 48kHz studio audio (${AUDIO_PRESETS[selectedAudioPreset === "custom_code" ? "modern_tech_ad" : selectedAudioPreset].label.en})`,
+      ),
+      status: "done",
+      toolName: "ymotion_audio_synth",
+      outputSummary: `${audioConf.bpm} BPM · ${audioConf.cues.length} SFX cues`,
+      timestamp: Date.now(),
+    });
+
+    const readyProject: YMotionProject = {
+      ...draft,
+      stage: "ready",
+      scenes: allScenes,
+      audioConfig: audioConf,
+      timelineSteps: deduplicateTimelineSteps(steps),
     };
-  }, []);
+    const saved = await persistProject(readyProject);
+    setSelectedSceneId(saved.scenes[0]?.id ?? null);
+    setPlayheadSec(0);
+    setTopicInput("");
+    showToast(
+      tr(
+        `تم بناء ${saved.scenes.length} مشاهد (${formatClock(plan.totalDurationSec)})`,
+        `${saved.scenes.length} scènes prêtes (${formatClock(plan.totalDurationSec)})`,
+        `Built ${saved.scenes.length} scenes (${formatClock(plan.totalDurationSec)})`,
+      ),
+    );
+  }, [
+    aspectRatio,
+    lang,
+    persistProject,
+    selectedAudioPreset,
+    selectedEngine,
+    showToast,
+    targetDurationSec,
+    topicInput,
+    tr,
+  ]);
 
-  const stopSpeech = useCallback(() => {
-    lastSpokenSceneIdRef.current = null;
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+  // 1-Tap Import from My Stories
+  const handleImportStory = useCallback(
+    async (story: StoryRecord) => {
+      const uid = firebaseAuth?.currentUser?.uid;
+      if (!uid) return;
+      setImportingStoryId(story.id);
       try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
+        const imgs = await new Promise<StoryImageRecord[]>((resolve) => {
+          let settled = false;
+          const unsub = subscribeToStoryImages(
+            uid,
+            story.id,
+            (records) => {
+              if (!settled) {
+                settled = true;
+                unsub();
+                resolve(records);
+              }
+            },
+            () => {
+              if (!settled) {
+                settled = true;
+                resolve([]);
+              }
+            },
+          );
+          window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              unsub();
+              resolve([]);
+            }
+          }, 2500);
+        });
+        const imported = importStoryToYMotionProject(story, imgs, {
+          language: lang,
+          engine: selectedEngine,
+          audioPresetId: "emotional_story",
+        });
+        const saved = await persistProject(imported);
+        setSelectedSceneId(saved.scenes[0]?.id ?? null);
+        setPlayheadSec(0);
+        setStoryPickerOpen(false);
+        setActiveTab("studio");
+        showToast(
+          tr(
+            `تم استيراد «${story.storyName}» (${saved.scenes.length} مشاهد)`,
+            `« ${story.storyName} » importée (${saved.scenes.length} scènes)`,
+            `Imported "${story.storyName}" (${saved.scenes.length} scenes)`,
+          ),
+        );
+      } finally {
+        setImportingStoryId(null);
       }
-    }
-  }, []);
+    },
+    [lang, persistProject, selectedEngine, showToast, tr],
+  );
 
-  // Preload scene images into Canvas cache whenever the ready project or scene URLs change
-  const sceneImageSig = useMemo(() => {
-    if (!activeProject) return "";
-    return activeProject.scenes
-      .map((s) => `${s.id}:${s.mediaType}:${s.mediaUrl ?? ""}`)
-      .join("|");
+  // Total project duration & active scene lookup
+  const totalDurationSec = useMemo(() => {
+    if (!activeProject || activeProject.scenes.length === 0) return 0;
+    return activeProject.scenes.reduce((acc, s) => acc + Math.max(1, s.durationSec), 0);
   }, [activeProject]);
 
-  useEffect(() => {
-    if (!activeProject || activeProject.stage !== "ready") return;
-    let cancelled = false;
-    const controller = new AbortController();
-    void preloadProjectImages(activeProject, controller.signal).then((cache) => {
-      if (!cancelled) {
-        imageCacheRef.current = cache;
-        setImagesVersion((v) => v + 1);
+  const currentSceneLookup = useMemo(() => {
+    if (!activeProject || activeProject.scenes.length === 0) return null;
+    let cursor = 0;
+    for (const scene of activeProject.scenes) {
+      const dur = Math.max(1, scene.durationSec);
+      if (playheadSec < cursor + dur) {
+        return { scene, localTimeSec: Math.max(0, playheadSec - cursor) };
       }
-    });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [activeProject?.id, activeProject?.stage, sceneImageSig]);
+      cursor += dur;
+    }
+    const last = activeProject.scenes[activeProject.scenes.length - 1];
+    return { scene: last, localTimeSec: Math.max(0, last.durationSec - 0.05) };
+  }, [activeProject, playheadSec]);
 
-  // Redraw canvas frame whenever time, project, or preloaded images change
+  const selectedScene = useMemo(() => {
+    if (!activeProject) return null;
+    return (
+      activeProject.scenes.find((s) => s.id === selectedSceneId) ??
+      currentSceneLookup?.scene ??
+      activeProject.scenes[0] ??
+      null
+    );
+  }, [activeProject, currentSceneLookup, selectedSceneId]);
+
+  // Lazy-load Anime.js & GSAP when studio mounts
+  useEffect(() => {
+    void ensureAnimeEngineLoaded();
+    void ensureGsapEngineLoaded();
+  }, []);
+
+  // Live preview render loop (requestAnimationFrame)
+  useEffect(() => {
+    if (!isPlaying || !activeProject || totalDurationSec <= 0) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      setPlayheadSec((prev) => {
+        const next = prev + dt;
+        return next >= totalDurationSec ? 0 : next;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, activeProject, totalDurationSec]);
+
+  // Paint canvas whenever playhead or activeProject changes
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !activeProject || activeProject.stage !== "ready") return;
-    const { width, height } = getProjectDimensions(activeProject);
+    if (!canvas || !activeProject || !currentSceneLookup) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const { width, height } = getStudioDimensions(activeProject.aspectRatio, "720p");
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
     }
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    renderProjectFrame(ctx, activeProject, playTime, imageCacheRef.current);
-  }, [activeProject, playTime, imagesVersion]);
+    const { scene, localTimeSec } = currentSceneLookup;
 
-  // Playback animation loop
-  useEffect(() => {
-    if (!isPlaying || !activeProject || activeProject.stage !== "ready") return;
-    const total = getProjectTotalDuration(activeProject);
-    let rafId = 0;
-    let lastTs = 0;
-
-    const tick = (now: number) => {
-      if (!lastTs) lastTs = now;
-      const dt = (now - lastTs) / 1000;
-      lastTs = now;
-      const nextTime = playTimeRef.current + dt;
-      if (nextTime >= total) {
-        setPlayTime(0);
-        setIsPlaying(false);
-        stopSpeech();
-        return;
+    // Resolve cached background image / video for hybrid layering
+    let bgImg: HTMLImageElement | null = null;
+    if (scene.mediaUrl) {
+      bgImg = bgImageMapRef.current.get(scene.mediaUrl) ?? null;
+      if (!bgImg) {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.src = scene.mediaUrl;
+        bgImageMapRef.current.set(scene.mediaUrl, img);
+        bgImg = img;
       }
-      setPlayTime(nextTime);
-
-      if (ttsEnabled && typeof window !== "undefined" && "speechSynthesis" in window) {
-        const hit = getSceneAtTime(activeProject, nextTime);
-        if (hit && hit.scene.id !== lastSpokenSceneIdRef.current) {
-          lastSpokenSceneIdRef.current = hit.scene.id;
-          try {
-            window.speechSynthesis.cancel();
-            const text = (hit.scene.narration || hit.scene.caption).trim();
-            if (text) {
-              const utter = new SpeechSynthesisUtterance(text);
-              utter.lang = activeProject.language === "ar" ? "ar-SA" : "en-US";
-              window.speechSynthesis.speak(utter);
-            }
-          } catch {
-            // ignore TTS errors in restricted WebViews
-          }
+    }
+    let bgVid: HTMLVideoElement | null = null;
+    if (scene.backgroundVideoUrl) {
+      bgVid = bgVideoMapRef.current.get(scene.backgroundVideoUrl) ?? null;
+      if (!bgVid) {
+        const vid = document.createElement("video");
+        vid.crossOrigin = "anonymous";
+        vid.muted = true;
+        vid.loop = true;
+        vid.playsInline = true;
+        vid.src = scene.backgroundVideoUrl;
+        bgVideoMapRef.current.set(scene.backgroundVideoUrl, vid);
+        bgVid = vid;
+      }
+      if (bgVid.readyState >= 2 && Number.isFinite(bgVid.duration) && bgVid.duration > 0) {
+        const targetT = localTimeSec % bgVid.duration;
+        if (Math.abs(bgVid.currentTime - targetT) > 0.25) {
+          bgVid.currentTime = targetT;
         }
       }
-
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, activeProject, ttsEnabled, stopSpeech]);
-
-  const handleSaveStockKey = async (provider: YMotionStockByokProvider) => {
-    const raw = provider === "pexels" ? pexelsInput : unsplashInput;
-    if (!raw.trim()) return;
-    setSavingKey(provider);
-    setErrorBanner(null);
-    try {
-      await saveYMotionStockKey(provider, raw);
-      if (provider === "pexels") setPexelsInput("");
-      else setUnsplashInput("");
-      await refreshStockKeys();
-      showToast(
-        tr(
-          `تم حفظ مفتاح ${provider} بأمان في الخزنة المشفرة.`,
-          `Clé ${provider} enregistrée dans le coffre chiffré.`,
-          `${provider} key saved securely to E2EE vault.`,
-        ),
-      );
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Could not save key.");
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const handleClearStockKey = async (provider: YMotionStockByokProvider) => {
-    setSavingKey(provider);
-    try {
-      await clearYMotionStockKey(provider);
-      await refreshStockKeys();
-      showToast(
-        tr(`تم حذف مفتاح ${provider}.`, `Clé ${provider} supprimée.`, `${provider} key removed.`),
-      );
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const handleStartNewProject = async () => {
-    const cleanTopic = topic.trim();
-    if (!cleanTopic) {
-      setErrorBanner(
-        tr("أدخل موضوع الفيديو أولًا.", "Saisissez un sujet vidéo d'abord.", "Enter a video topic first."),
-      );
-      return;
     }
 
-    setErrorBanner(null);
-    setIsPlaying(false);
-    stopSpeech();
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setBusyStage("scripting");
-    try {
-      let project = createDraftProject({
-        topic: cleanTopic,
-        pipeline,
-        aspectRatio,
-        language: scriptLang,
-      });
-      project = await saveYMotionProject(project);
-      setActiveProject(project);
-      setPlayTime(0);
-
-      project = await runResearchStage(project, {
-        signal: controller.signal,
-        onUpdate: (p) => setActiveProject(p),
-      });
-      if (controller.signal.aborted) return;
-
-      project = await runWriterStage(project, {
-        modelHint: activeModelHint,
-        signal: controller.signal,
-        onUpdate: (p) => setActiveProject(p),
-      });
-      if (controller.signal.aborted) return;
-
-      setActiveProject(project);
-      setTopic("");
-      await refreshProjects();
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        setErrorBanner(err instanceof Error ? err.message : "Pipeline failed.");
-      }
-    } finally {
-      setBusyStage(null);
-    }
-  };
-
-  const handleRegenerateScript = async () => {
-    if (!activeProject) return;
-    setErrorBanner(null);
-    setIsPlaying(false);
-    stopSpeech();
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setBusyStage("scripting");
-    try {
-      const updated = await runWriterStage(activeProject, {
-        modelHint: activeModelHint,
-        signal: controller.signal,
-        onUpdate: (p) => setActiveProject(p),
-      });
-      if (!controller.signal.aborted) {
-        setActiveProject(updated);
-        await refreshProjects();
-      }
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        setErrorBanner(err instanceof Error ? err.message : "Script regeneration failed.");
-      }
-    } finally {
-      setBusyStage(null);
-    }
-  };
-
-  const persistProjectPatch = async (updated: YMotionProject) => {
-    setActiveProject(updated);
-    const saved = await saveYMotionProject(updated);
-    setActiveProject(saved);
-    void refreshProjects();
-  };
-
-  const handleUpdateScene = (sceneId: string, patch: Partial<YMotionScene>) => {
-    if (!activeProject) return;
-    const nextScenes = activeProject.scenes.map((s) =>
-      s.id === sceneId ? { ...s, ...patch } : s,
-    );
-    void persistProjectPatch({ ...activeProject, scenes: nextScenes });
-  };
-
-  const handleMoveScene = (idx: number, delta: -1 | 1) => {
-    if (!activeProject) return;
-    const target = idx + delta;
-    if (target < 0 || target >= activeProject.scenes.length) return;
-    const next = [...activeProject.scenes];
-    const [moved] = next.splice(idx, 1);
-    next.splice(target, 0, moved!);
-    const reindexed = next.map((s, i) => ({ ...s, index: i }));
-    void persistProjectPatch({ ...activeProject, scenes: reindexed });
-  };
-
-  const handleAddScene = () => {
-    if (!activeProject) return;
-    const newScene = createBlankScene(activeProject.scenes.length, {
-      pipeline: activeProject.pipeline,
-      language: activeProject.language,
+    void renderMultiEngineFrame({
+      ctx,
+      width,
+      height,
+      project: activeProject,
+      scene,
+      localTimeSec,
+      globalTimeSec: playheadSec,
+      backgroundImage: bgImg,
+      backgroundVideo: bgVid,
     });
-    void persistProjectPatch({
-      ...activeProject,
-      scenes: [...activeProject.scenes, newScene],
-    });
-  };
+  }, [activeProject, currentSceneLookup, playheadSec]);
 
-  const handleRemoveScene = (sceneId: string) => {
-    if (!activeProject || activeProject.scenes.length <= 1) return;
-    const next = activeProject.scenes
-      .filter((s) => s.id !== sceneId)
-      .map((s, i) => ({ ...s, index: i }));
-    void persistProjectPatch({ ...activeProject, scenes: next });
-  };
-
-  const handleApproveAndProduce = async () => {
-    if (!activeProject || activeProject.scenes.length === 0) return;
-    setErrorBanner(null);
-    setIsPlaying(false);
-    stopSpeech();
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setBusyStage("producing");
-    setProducerProgress({ done: 0, total: activeProject.scenes.length });
-    try {
-      const finished = await runProducerStage(
-        activeProject,
-        (updated, done, total) => {
-          setActiveProject(updated);
-          setProducerProgress({ done, total });
-        },
-        controller.signal,
-      );
-      if (!controller.signal.aborted) {
-        setActiveProject(finished);
-        setPlayTime(0);
-        await refreshProjects();
-      }
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        setErrorBanner(err instanceof Error ? err.message : "Producer stage failed.");
-      }
-    } finally {
-      setBusyStage(null);
-      setProducerProgress(null);
-    }
-  };
-
-  const handleOpenSwapper = (scene: YMotionScene) => {
-    setSwapSceneId(scene.id);
-    setSwapQuery(scene.visualQuery || activeProject?.topic || "");
-  };
-
-  const handleSearchSwapCandidates = async () => {
-    if (!activeProject || !swapSceneId || !swapQuery.trim()) return;
-    setSwapSearching(true);
-    try {
-      const candidates = await searchFreeSceneMedia(swapQuery.trim(), { maxResults: 6 });
+  // Scene mutation helpers
+  const updateScene = useCallback(
+    async (sceneId: string, patch: Partial<YMotionScene>) => {
+      if (!activeProject) return;
       const nextScenes = activeProject.scenes.map((s) =>
-        s.id === swapSceneId
-          ? {
-              ...s,
-              visualQuery: swapQuery.trim(),
-              mediaCandidates: candidates,
-            }
-          : s,
+        s.id === sceneId ? { ...s, ...patch } : s,
       );
-      await persistProjectPatch({ ...activeProject, scenes: nextScenes });
-    } finally {
-      setSwapSearching(false);
-    }
-  };
-
-  const handleSelectCandidate = async (url: string, credit?: string) => {
-    if (!activeProject || !swapSceneId || !isSafeCanvasImageSource(url)) return;
-    const nextScenes = activeProject.scenes.map((s) =>
-      s.id === swapSceneId
-        ? {
-            ...s,
-            mediaType: "image" as const,
-            mediaUrl: url,
-            mediaCredit: credit || "Archive",
-            status: "ready" as const,
-          }
-        : s,
-    );
-    await persistProjectPatch({ ...activeProject, scenes: nextScenes });
-    setSwapSceneId(null);
-    showToast(tr("تم تبديل صورة المشهد.", "Visuel de scène remplacé.", "Scene visual updated."));
-  };
-
-  const handleUploadGalleryImage = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || !activeProject || !swapSceneId) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setErrorBanner(
-        tr(
-          "حجم الصورة كبير (الحد الأقصى 3.5 ميجابايت لحماية ذاكرة الهاتف).",
-          "Image trop lourde (max 3,5 Mo pour la mémoire mobile).",
-          "Image too large (max 3.5 MB to protect mobile RAM).",
-        ),
-      );
-      return;
-    }
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const res = typeof reader.result === "string" ? reader.result : "";
-      if (isSafeCanvasImageSource(res)) {
-        void handleSelectCandidate(res, tr("صورة محلية", "Image locale", "Local image"));
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleExportVideo = async () => {
-    if (!activeProject) return;
-    setErrorBanner(null);
-    setIsPlaying(false);
-    stopSpeech();
-
-    if (!canExportCanvasVideo()) {
-      const htmlRes = exportStandaloneHtmlVideo(activeProject);
-      triggerBlobDownload(htmlRes.blob, htmlRes.filename);
-      showToast(
-        tr(
-          "المتصفح لا يدعم تسجيل الفيديو — تم تصدير مشغل HTML تفاعلي بدلًا منه.",
-          "Enregistrement non pris en charge — lecteur HTML interactif exporté.",
-          "MediaRecorder unavailable — exported interactive HTML player instead.",
-        ),
-      );
-      return;
-    }
-
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setBusyStage("exporting");
-    setExportProgress({ pct: 5, phase: "Preparing…" });
-    try {
-      const result = await exportProjectVideo(
-        activeProject,
-        (pct, phase) => setExportProgress({ pct, phase }),
-        controller.signal,
-      );
-      triggerBlobDownload(result.blob, result.filename);
-      const updated = {
-        ...activeProject,
-        activityLog: [
-          ...activeProject.activityLog,
-          createActivityEntry(
-            "editor",
-            tr(
-              `تم تصدير الفيديو محليًا: ${result.filename}`,
-              `Vidéo exportée localement : ${result.filename}`,
-              `Exported video locally: ${result.filename}`,
-            ),
-            "$0.00",
-          ),
-        ].slice(-80),
-      };
-      await persistProjectPatch(updated);
-      showToast(
-        tr("اكتمل تصدير الفيديو.", "Export vidéo terminé.", "Video export complete."),
-      );
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        setErrorBanner(
-          err instanceof Error
-            ? `${err.message} — ${tr("جرّب تصدير HTML التفاعلي.", "Essayez l'export HTML interactif.", "Try Interactive HTML export.")}`
-            : "Export failed.",
-        );
-      }
-    } finally {
-      setBusyStage(null);
-      setExportProgress(null);
-    }
-  };
-
-  const handleExportHtml = () => {
-    if (!activeProject) return;
-    const htmlRes = exportStandaloneHtmlVideo(activeProject);
-    triggerBlobDownload(htmlRes.blob, htmlRes.filename);
-    showToast(
-      tr(
-        "تم تصدير مشغل HTML تفاعلي قابل للمشاركة.",
-        "Lecteur HTML interactif exporté.",
-        "Interactive HTML player exported.",
-      ),
-    );
-  };
-
-  const handleCopyScript = async () => {
-    if (!activeProject) return;
-    const credits = Array.from(
-      new Set(activeProject.scenes.map((s) => s.mediaCredit).filter(Boolean)),
-    );
-    const lines = [
-      `# ${activeProject.title}`,
-      `Pipeline: ${activeProject.pipeline} · ${activeProject.aspectRatio}`,
-      "",
-      ...activeProject.scenes.map(
-        (s, i) => `S${i + 1} (${s.durationSec}s): ${s.narration}\nCaption: ${s.caption}`,
-      ),
-    ];
-    if (credits.length > 0) {
-      lines.push("", "Credits:", ...credits.map((c) => `- ${c}`));
-    }
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      showToast(
-        tr("تم نسخ السيناريو والاعتمادات.", "Script et crédits copiés.", "Script & credits copied."),
-      );
-    } catch {
-      setErrorBanner(tr("تعذر النسخ إلى الحافظة.", "Échec de copie.", "Could not copy."));
-    }
-  };
-
-  const handleSendToExternalTool = async (scene: YMotionScene) => {
-    if (!activeProject) return;
-    const bridgePrompt = [
-      "Generate a cinematic storyboard visual using Google Flow MCP or Higgsfield if connected:",
-      buildSceneExternalPrompt(activeProject, scene),
-    ].join("\n\n");
-    if (onSendPromptToChat) {
-      onSendPromptToChat(bridgePrompt);
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(bridgePrompt);
-      showToast(
-        tr(
-          "تم نسخ برومبت المشهد لإرساله إلى Google Flow MCP / Higgsfield.",
-          "Prompt copié pour Google Flow MCP / Higgsfield.",
-          "Scene prompt copied for Google Flow MCP / Higgsfield.",
-        ),
-      );
-    } catch {
-      // ignore
-    }
-  };
-
-  const jumpToScene = (sceneIndex: number) => {
-    if (!activeProject) return;
-    let offset = 0;
-    for (let i = 0; i < sceneIndex && i < activeProject.scenes.length; i += 1) {
-      offset += Math.max(1, activeProject.scenes[i]!.durationSec || 5);
-    }
-    stopSpeech();
-    setPlayTime(offset);
-  };
-
-  const activeSwapScene = useMemo(
-    () => activeProject?.scenes.find((s) => s.id === swapSceneId) ?? null,
-    [activeProject, swapSceneId],
+      await persistProject({ ...activeProject, scenes: nextScenes });
+    },
+    [activeProject, persistProject],
   );
 
-  const totalDuration = activeProject ? getProjectTotalDuration(activeProject) : 0;
+  const moveScene = useCallback(
+    async (sceneId: string, direction: -1 | 1) => {
+      if (!activeProject) return;
+      const idx = activeProject.scenes.findIndex((s) => s.id === sceneId);
+      const target = idx + direction;
+      if (idx < 0 || target < 0 || target >= activeProject.scenes.length) return;
+      const copy = [...activeProject.scenes];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      const reindexed = copy.map((s, i) => ({ ...s, index: i }));
+      await persistProject({ ...activeProject, scenes: reindexed });
+    },
+    [activeProject, persistProject],
+  );
+
+  const addScene = useCallback(async () => {
+    if (!activeProject) return;
+    const nextScene = createBlankScene(activeProject.scenes.length, {
+      language: activeProject.language,
+      engine: activeProject.defaultEngine ?? "animejs",
+      durationSec: 10,
+    });
+    const saved = await persistProject({
+      ...activeProject,
+      scenes: [...activeProject.scenes, nextScene],
+    });
+    setSelectedSceneId(nextScene.id);
+    return saved;
+  }, [activeProject, persistProject]);
+
+  const removeScene = useCallback(
+    async (sceneId: string) => {
+      if (!activeProject || activeProject.scenes.length <= 1) return;
+      const filtered = activeProject.scenes
+        .filter((s) => s.id !== sceneId)
+        .map((s, i) => ({ ...s, index: i }));
+      await persistProject({ ...activeProject, scenes: filtered });
+      if (selectedSceneId === sceneId) {
+        setSelectedSceneId(filtered[0]?.id ?? null);
+      }
+    },
+    [activeProject, persistProject, selectedSceneId],
+  );
+
+  // Attach imported background video clip to active scene (Hybrid Video Layering)
+  const handleAttachBackgroundVideo = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file || !selectedScene || !activeProject) return;
+      const url = URL.createObjectURL(file);
+      await updateScene(selectedScene.id, {
+        backgroundVideoUrl: url,
+        backgroundVideoName: file.name,
+        mediaType: "video",
+        templateId: "hybrid_video_overlay",
+      });
+      // Also persist imported clip in My Videos library (NEVER auto-deleted!)
+      await indexedDbYMotionLibrary.save({
+        id: createYMotionId("imp"),
+        kind: "imported",
+        title: file.name.replace(/\.[^.]+$/, ""),
+        durationSec: selectedScene.durationSec,
+        aspectRatio: activeProject.aspectRatio,
+        engine: "canvas2d",
+        mimeType: file.type || "video/mp4",
+        sizeBytes: file.size,
+        blob: file,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      setLibraryItems(await indexedDbYMotionLibrary.list("all"));
+      showToast(
+        tr(
+          `تم دمج الفيديو كخلفية وحفظه في مكتبة الفيديوهات`,
+          `Vidéo ajoutée en arrière-plan et sauvegardée dans Mes Vidéos`,
+          `Video layered & saved to My Videos`,
+        ),
+      );
+    },
+    [activeProject, selectedScene, showToast, tr, updateScene],
+  );
+
+  // Import standalone video directly into My Videos library
+  const handleImportVideoToLibrary = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      await indexedDbYMotionLibrary.save({
+        id: createYMotionId("imp"),
+        kind: "imported",
+        title: file.name.replace(/\.[^.]+$/, ""),
+        durationSec: 15,
+        aspectRatio: "16:9",
+        engine: "canvas2d",
+        mimeType: file.type || "video/mp4",
+        sizeBytes: file.size,
+        blob: file,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      setLibraryItems(await indexedDbYMotionLibrary.list("all"));
+      showToast(tr("تم حفظ الفيديو في المكتبة", "Vidéo importée dans la bibliothèque", "Video saved to Library"));
+    },
+    [showToast, tr],
+  );
+
+  // Import user voiceover audio file
+  const handleUploadVoiceover = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file || !activeProject) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = typeof reader.result === "string" ? reader.result : undefined;
+        const currAudio = activeProject.audioConfig ?? createDefaultAudioConfig();
+        await persistProject({
+          ...activeProject,
+          audioConfig: {
+            ...currAudio,
+            voiceoverName: file.name,
+            voiceoverDataUrl: dataUrl,
+          },
+        });
+        showToast(tr("تم إضافة التعليق الصوتي", "Voix off ajoutée", "Voiceover attached"));
+      };
+      reader.readAsDataURL(file);
+    },
+    [activeProject, persistProject, showToast, tr],
+  );
+
+  // Chunked Zero-Crash Export (MP4/WebM + 48kHz Stereo Audio -> persisted to My Videos!)
+  const handleStartExport = useCallback(async () => {
+    if (!activeProject || activeProject.scenes.length === 0 || exporting) return;
+    const ac = new AbortController();
+    exportAbortRef.current = ac;
+    setExporting(true);
+    setExportProgress({
+      currentScene: 0,
+      totalScenes: activeProject.scenes.length,
+      percent: 2,
+      stage: "audio",
+      label: tr("تحضير الصوت 48kHz…", "Synthèse audio 48kHz…", "Preparing 48kHz audio…"),
+    });
+    const startedAt = Date.now();
+    try {
+      const result = await exportYMotionProjectChunked(activeProject, {
+        resolution: exportResolution,
+        fps: exportFps,
+        signal: ac.signal,
+        onProgress: (p) => setExportProgress(p),
+      });
+
+      // Persist exported video durably in IndexedDB My Videos library (NEVER auto-deleted!)
+      const libItem: YMotionLibraryItem = {
+        id: createYMotionId("vid"),
+        kind: "exported",
+        title: activeProject.title,
+        projectId: activeProject.id,
+        durationSec: result.durationSec,
+        aspectRatio: activeProject.aspectRatio,
+        engine: activeProject.defaultEngine ?? "animejs",
+        mimeType: result.mimeType,
+        sizeBytes: result.blob.size,
+        posterDataUrl: result.posterDataUrl,
+        blob: result.blob,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await indexedDbYMotionLibrary.save(libItem);
+      setLibraryItems(await indexedDbYMotionLibrary.list("all"));
+
+      await appendTimelineStep(activeProject, {
+        id: createYMotionId("step"),
+        kind: "video",
+        title: tr(
+          `تصدير ${result.extension.toUpperCase()} (${exportResolution} · ${exportFps}fps)`,
+          `Export ${result.extension.toUpperCase()} (${exportResolution} · ${exportFps}fps)`,
+          `Exported ${result.extension.toUpperCase()} (${exportResolution} · ${exportFps}fps)`,
+        ),
+        status: "done",
+        toolName: "ymotion_chunked_export",
+        outputSummary: `${formatBytes(result.blob.size)} · ${formatClock(result.durationSec)}`,
+        timestamp: startedAt,
+      });
+
+      triggerBlobDownload(
+        result.blob,
+        `${activeProject.title.replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, "_").slice(0, 48)}.${result.extension}`,
+      );
+      showToast(
+        tr(
+          "تم التصدير والحفظ الدائم في مكتبة الفيديوهات",
+          "Exporté et sauvegardé dans Mes Vidéos",
+          "Exported & saved permanently to My Videos",
+        ),
+      );
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") {
+        showToast(tr("تم إلغاء التصدير", "Export annulé", "Export cancelled"));
+      } else {
+        showToast((err as Error)?.message || "Export error");
+      }
+    } finally {
+      setExporting(false);
+      exportAbortRef.current = null;
+    }
+  }, [activeProject, appendTimelineStep, exportFps, exportResolution, exporting, showToast, tr]);
+
+  const handleCancelExport = useCallback(() => {
+    exportAbortRef.current?.abort();
+  }, []);
+
+  const filteredLibrary = useMemo(() => {
+    if (libraryFilter === "all") return libraryItems;
+    return libraryItems.filter((item) => item.kind === libraryFilter);
+  }, [libraryFilter, libraryItems]);
+
+  const handleShareItem = useCallback(
+    async (item: YMotionLibraryItem) => {
+      if (!item.blob) return;
+      const ext = item.mimeType.includes("mp4") ? "mp4" : "webm";
+      const file = new File([item.blob], `${item.title}.${ext}`, { type: item.mimeType });
+      if (typeof navigator !== "undefined" && navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ title: item.title, files: [file] });
+          return;
+        } catch {
+          // user cancelled or unsupported -> fallback download
+        }
+      }
+      triggerBlobDownload(item.blob, `${item.title}.${ext}`);
+    },
+    [],
+  );
+
+  const handleConfirmDeleteLibraryItem = useCallback(async () => {
+    if (!pendingDeleteItem) return;
+    await indexedDbYMotionLibrary.remove(pendingDeleteItem.id);
+    if (pendingDeleteItem.kind === "project" && pendingDeleteItem.projectId) {
+      await deleteYMotionProject(pendingDeleteItem.projectId);
+    }
+    setPendingDeleteItem(null);
+    await reloadStore();
+    showToast(tr("تم الحذف نهائياً", "Supprimé définitivement", "Deleted permanently"));
+  }, [pendingDeleteItem, reloadStore, showToast, tr]);
+
+  const projectTimelineSteps = activeProject?.timelineSteps ?? [];
+  const activitySteps = useMemo(() => toActivitySteps(projectTimelineSteps), [projectTimelineSteps]);
 
   return (
     <div
       dir={dir}
-      className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#141413] text-zinc-100"
-      data-testid="ymotion-studio"
+      className="flex h-full w-full min-w-0 flex-col bg-background text-foreground overflow-hidden"
     >
-      {/* Top Bar */}
-      <header
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#1b1b1a] px-3 pb-2.5"
-        style={{ paddingTop: "calc(10px + var(--yf-safe-top, env(safe-area-inset-top, 0px)))" }}
-      >
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Clean Top Bar */}
+      <header className="flex items-center justify-between gap-2 border-b border-border/70 bg-card/80 px-3 py-2.5 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
-            onClick={() => {
-              if (activeProject) {
-                abortRef.current?.abort();
-                setIsPlaying(false);
-                stopSpeech();
-                setActiveProject(null);
-              } else {
-                onBack();
-              }
-            }}
-            className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-zinc-200 transition hover:bg-white/10"
-            style={{ touchAction: "manipulation" }}
+            onClick={onBack}
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-border/70 bg-background/80 text-foreground hover:bg-muted/60"
             aria-label={tr("رجوع", "Retour", "Back")}
-            data-testid="ymotion-back-btn"
           >
-            <ArrowLeft size={18} className="rtl:rotate-180" aria-hidden="true" />
+            <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
           </button>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <Clapperboard size={16} className="shrink-0 text-[#d9941e]" aria-hidden="true" />
-              <h1 className="truncate text-sm font-semibold text-zinc-100">
-                {activeProject ? activeProject.title : "YMotion"}
-              </h1>
-            </div>
-            <p className="truncate text-[11px] text-zinc-400">
-              {activeProject
-                ? `${activeProject.pipeline} · ${activeProject.aspectRatio} · ${activeProject.stage.replace("_", " ")}`
-                : tr(
-                    "استوديو المونتاج الرباعي · بدون خادم",
-                    "Studio montage 4 rôles · Zéro serveur",
-                    "4-Agent Video Studio · Zero Server",
-                  )}
+            <h1 className="truncate text-sm font-semibold tracking-tight">
+              YMotion Studio
+            </h1>
+            <p className="truncate text-[11px] text-muted-foreground">
+              {tr("موشن متعدد المحركات · صوت برمجي 48kHz", "Multi-moteur · Audio studio 48kHz", "Multi-Engine · 48kHz Audio-by-Code")}
             </p>
           </div>
         </div>
 
-        {activeProject && (
+        {/* Studio / My Videos Tabs */}
+        <div className="flex items-center gap-1 rounded-xl border border-border/70 bg-background/70 p-1">
           <button
             type="button"
-            onClick={() => {
-              setIsPlaying(false);
-              stopSpeech();
-              setActiveProject(null);
-            }}
-            className="inline-flex min-h-10 shrink-0 items-center rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-zinc-200 hover:bg-white/10"
-            style={{ touchAction: "manipulation" }}
+            onClick={() => setActiveTab("studio")}
+            className={`min-h-9 rounded-lg px-3 text-xs font-medium transition-colors ${
+              activeTab === "studio"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
           >
-            {tr("المشاريع", "Projets", "Projects")}
+            {tr("الاستوديو", "Studio", "Studio")}
           </button>
-        )}
+          <button
+            type="button"
+            onClick={() => setActiveTab("library")}
+            className={`min-h-9 rounded-lg px-3 text-xs font-medium transition-colors ${
+              activeTab === "library"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {tr("مكتبة الفيديوهات", "Mes Vidéos", "My Videos")} ({libraryItems.length})
+          </button>
+        </div>
       </header>
 
-      {/* Main Scroll Area */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-          {statusToast && (
-            <div
-              role="status"
-              className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-200"
-            >
-              {statusToast}
+      {statusToast && (
+        <div className="mx-3 mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-200">
+          {statusToast}
+        </div>
+      )}
+
+      {/* MAIN CONTENT */}
+      {activeTab === "library" ? (
+        <div className="flex-1 overflow-y-auto p-3 space-y-3 min-w-0">
+          {/* Library Filter Pills + Import Video */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: tr("الكل", "Tout", "All") },
+                  { id: "exported", label: tr("فيديوهات مصدّرة", "Vidéos exportées", "Exported Videos") },
+                  { id: "project", label: tr("المشاريع", "Projets", "Projects") },
+                  { id: "imported", label: tr("مستوردة", "Importées", "Imported") },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setLibraryFilter(pill.id)}
+                  className={`min-h-10 rounded-full border px-3.5 text-xs font-medium transition-colors ${
+                    libraryFilter === pill.id
+                      ? "border-primary bg-primary/15 text-primary"
+                      : "border-border/70 bg-card text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-border/70 bg-card px-3 text-xs font-medium hover:bg-muted/60">
+              <Upload className="h-3.5 w-3.5" />
+              <span>{tr("استيراد فيديو", "Importer vidéo", "Import Video")}</span>
+              <input
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={handleImportVideoToLibrary}
+              />
+            </label>
+          </div>
+
+          {filteredLibrary.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border/70 bg-card/50 p-8 text-center space-y-2">
+              <Film className="mx-auto h-8 w-8 text-muted-foreground" />
+              <p className="text-sm font-medium">
+                {tr("مكتبة الفيديوهات فارغة حالياً", "Votre bibliothèque est vide", "Your My Videos library is empty")}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {tr(
+                  "كل فيديو تصدّره أو تستورده أو مشروع تنشئه يبقى محفوظاً هنا بشكل دائم.",
+                  "Chaque vidéo exportée, importée ou projet reste sauvegardé ici durablement.",
+                  "Every exported, imported, or draft motion project stays saved permanently here.",
+                )}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredLibrary.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-col overflow-hidden rounded-2xl border border-border/70 bg-card min-w-0"
+                >
+                  <div className="relative aspect-video w-full bg-zinc-950 flex items-center justify-center overflow-hidden">
+                    {item.posterDataUrl ? (
+                      <img
+                        src={item.posterDataUrl}
+                        alt={item.title}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <Clapperboard className="h-9 w-9 text-zinc-600" />
+                    )}
+                    <div className="absolute top-2 start-2 flex items-center gap-1">
+                      <span className="rounded-md bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white">
+                        {item.aspectRatio}
+                      </span>
+                      <span className="rounded-md bg-black/75 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                        {item.engine}
+                      </span>
+                    </div>
+                    <span className="absolute bottom-2 end-2 rounded-md bg-black/80 px-2 py-0.5 text-[10px] font-mono text-white">
+                      {formatClock(item.durationSec)}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-1 flex-col justify-between gap-2 p-3 min-w-0">
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-semibold">{item.title}</h3>
+                      <p className="text-[11px] text-muted-foreground">
+                        {formatBytes(item.sizeBytes)} ·{" "}
+                        {new Date(item.updatedAt).toLocaleDateString(lang)}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.blob && (
+                        <button
+                          type="button"
+                          onClick={() => setPlayingLibraryItem(item)}
+                          className="inline-flex min-h-10 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>{tr("تشغيل", "Lire", "Play")}</span>
+                        </button>
+                      )}
+                      {item.projectId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const found = projects.find((p) => p.id === item.projectId);
+                            if (found) {
+                              setActiveProject(found);
+                              setSelectedSceneId(found.scenes[0]?.id ?? null);
+                              setActiveTab("studio");
+                            }
+                          }}
+                          className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-border/70 px-2.5 text-xs font-medium hover:bg-muted/60"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          <span>{tr("تعديل", "Éditer", "Edit")}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingItem(item);
+                          setRenameDraft(item.title);
+                        }}
+                        className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-border/70 hover:bg-muted/60"
+                        aria-label={tr("إعادة تسمية", "Renommer", "Rename")}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      {item.blob && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const ext = item.mimeType.includes("mp4") ? "mp4" : "webm";
+                              triggerBlobDownload(item.blob!, `${item.title}.${ext}`);
+                            }}
+                            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-border/70 hover:bg-muted/60"
+                            aria-label={tr("تنزيل", "Télécharger", "Download")}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleShareItem(item)}
+                            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-border/70 hover:bg-muted/60"
+                            aria-label={tr("مشاركة", "Partager", "Share")}
+                          >
+                            <Share2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteItem(item)}
+                        className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-destructive/40 text-destructive hover:bg-destructive/10"
+                        aria-label={tr("حذف", "Supprimer", "Delete")}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
-
-          {errorBanner && (
-            <div
-              role="alert"
-              className="flex items-start justify-between gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
-            >
-              <span className="min-w-0 break-words">{errorBanner}</span>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-3 space-y-3 min-w-0">
+          {/* Quick Creator + 1-Tap Import from My Stories */}
+          <section className="rounded-2xl border border-border/70 bg-card p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={topicInput}
+                onChange={(e) => setTopicInput(e.target.value)}
+                placeholder={tr(
+                  "فكرة الفيديو (حتى 10 دقائق) — مثال: إعلان منتج تقني أو مشهد أنمي…",
+                  "Sujet vidéo (jusqu'à 10 min) — ex: Pub tech, scène anime…",
+                  "Video topic (up to 10 min) — e.g. Tech ad, anime scene, story reel…",
+                )}
+                className="min-h-10 flex-1 min-w-[200px] rounded-xl border border-border/70 bg-background px-3 text-base sm:text-sm outline-none focus:border-primary"
+              />
               <button
                 type="button"
-                onClick={() => setErrorBanner(null)}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-white/10"
-                aria-label={tr("إغلاق", "Fermer", "Dismiss")}
+                onClick={() => void handleCreateBlueprintProject()}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground"
               >
-                <X size={14} aria-hidden="true" />
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{tr("إنشاء مخطط المشاهد", "Créer le projet", "Build Blueprint")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStoryPickerOpen(true)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border/70 bg-background px-3 text-xs font-medium hover:bg-muted/60"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-amber-400" />
+                <span>{tr("استيراد من قصصي", "Importer de Mes Histoires", "Import from My Stories")}</span>
               </button>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {/* Duration up to 600s */}
+              <div className="flex flex-wrap items-center gap-1">
+                {DURATION_PRESETS.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setTargetDurationSec(sec)}
+                    className={`min-h-9 rounded-lg border px-2.5 text-xs font-medium ${
+                      targetDurationSec === sec
+                        ? "border-primary bg-primary/15 text-primary"
+                        : "border-border/60 bg-background text-muted-foreground"
+                    }`}
+                  >
+                    {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
+                  </button>
+                ))}
+              </div>
+
+              {/* Aspect Ratio */}
+              <div className="flex items-center gap-1">
+                {(["9:16", "16:9", "1:1"] as const).map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    onClick={() => setAspectRatio(ratio)}
+                    className={`min-h-9 rounded-lg border px-2.5 text-xs font-medium ${
+                      aspectRatio === ratio
+                        ? "border-primary bg-primary/15 text-primary"
+                        : "border-border/60 bg-background text-muted-foreground"
+                    }`}
+                  >
+                    {ratio}
+                  </button>
+                ))}
+              </div>
+
+              {/* Engine */}
+              <select
+                value={selectedEngine}
+                onChange={(e) => setSelectedEngine(e.target.value as YMotionEngine)}
+                className="min-h-9 rounded-lg border border-border/70 bg-background px-2.5 text-xs"
+              >
+                {ENGINE_OPTIONS.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    {eng.label}
+                  </option>
+                ))}
+              </select>
+
+              {/* Audio Blueprint */}
+              <select
+                value={selectedAudioPreset}
+                onChange={(e) => setSelectedAudioPreset(e.target.value as YMotionAudioPresetId)}
+                className="min-h-9 rounded-lg border border-border/70 bg-background px-2.5 text-xs"
+              >
+                {Object.values(AUDIO_PRESETS).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label[lang]} ({p.bpm} BPM)
+                  </option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          {/* Unified PR #73 Summary Timeline Trigger Row (hidden when 0 real steps) */}
+          {activeProject && activitySteps.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSummaryOpen(true)}
+              className="flex min-h-10 w-full items-center justify-between rounded-xl border border-border/70 bg-card/80 px-3 text-xs hover:bg-muted/40"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                {exporting ? <BrokenRingLoader size={14} /> : <Layers className="h-3.5 w-3.5 text-amber-400 shrink-0" />}
+                <span className="truncate font-medium">
+                  {activitySteps[activitySteps.length - 1]?.label}
+                </span>
+              </span>
+              <span className="flex items-center gap-1 text-muted-foreground shrink-0">
+                <span>
+                  {tr("ملخص", "Résumé", "Summary")} ({activitySteps.length})
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
+              </span>
+            </button>
           )}
 
-          {/* ==================== VIEW 1: PROJECT HUB ==================== */}
-          {!activeProject && (
-            <>
-              <section className="rounded-2xl border border-white/10 bg-[#1b1b1a] p-4">
-                <h2 className="mb-3 text-sm font-semibold text-zinc-100">
-                  {tr("اختر مسار الإنتاج", "Choisir un pipeline", "Choose Pipeline")}
-                </h2>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {/* Active Project Workspace */}
+          {activeProject ? (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 min-w-0">
+              {/* Live Preview Stage */}
+              <div className="lg:col-span-7 rounded-2xl border border-border/70 bg-card p-3 space-y-2.5 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="truncate text-sm font-semibold">{activeProject.title}</h2>
+                    <p className="text-[11px] text-muted-foreground">
+                      {activeProject.scenes.length} {tr("مشاهد", "scènes", "scenes")} ·{" "}
+                      {formatClock(totalDurationSec)} · {activeProject.aspectRatio}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsPlaying((p) => !p)}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-primary-foreground"
+                    >
+                      {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      <span>{isPlaying ? tr("إيقاف", "Pause", "Pause") : tr("تشغيل", "Lire", "Play")}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="relative flex items-center justify-center overflow-hidden rounded-xl bg-zinc-950 border border-border/60 p-2">
+                  <canvas
+                    ref={canvasRef}
+                    className={`max-h-[360px] w-auto max-w-full rounded-lg ${
+                      activeProject.aspectRatio === "9:16"
+                        ? "aspect-[9/16]"
+                        : activeProject.aspectRatio === "1:1"
+                          ? "aspect-square"
+                          : "aspect-video"
+                    }`}
+                  />
+                </div>
+
+                {/* Timeline Scrubber */}
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono text-muted-foreground w-10">
+                    {formatClock(playheadSec)}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, totalDurationSec)}
+                    step={0.1}
+                    value={Math.min(playheadSec, Math.max(1, totalDurationSec))}
+                    onChange={(e) => setPlayheadSec(Number(e.target.value))}
+                    className="flex-1 accent-amber-500"
+                  />
+                  <span className="text-[11px] font-mono text-muted-foreground w-10 text-end">
+                    {formatClock(totalDurationSec)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Right Studio Inspector: Scenes | Audio-by-Code | Free-Code | Export */}
+              <div className="lg:col-span-5 rounded-2xl border border-border/70 bg-card p-3 space-y-3 min-w-0">
+                <div className="flex flex-wrap items-center gap-1 border-b border-border/60 pb-2">
                   {(
                     [
-                      {
-                        id: "documentary" as const,
-                        icon: Film,
-                        title: tr("مونتاج وثائقي", "Documentaire", "Documentary Montage"),
-                        badge: tr("مجاني · $0", "Gratuit · 0$", "Free · $0"),
-                        desc: tr(
-                          "صور أرشيفية حقيقية من Wikimedia وNASA وArchive.org مع حركة Ken Burns.",
-                          "Archives réelles Wikimedia, NASA et Archive.org avec Ken Burns.",
-                          "Real archival visuals from Wikimedia, NASA & Archive.org with Ken Burns.",
-                        ),
-                      },
-                      {
-                        id: "explainer" as const,
-                        icon: Layers,
-                        title: tr("شرح متحرك", "Explicatif animé", "Animated Explainer"),
-                        badge: tr("كود موشن · $0", "Motion code · 0$", "Code Motion · $0"),
-                        desc: tr(
-                          "بطاقات موشن جرافيك حادة ومتحركة مبرمجة محليًا بدون جلب صور.",
-                          "Cartes motion-graphics nettes rendues localement.",
-                          "Crisp kinetic motion-graphics cards rendered directly on-device.",
-                        ),
-                      },
-                      {
-                        id: "cinematic" as const,
-                        icon: Clapperboard,
-                        title: tr("ستوري بورد سينمائي", "Storyboard ciné", "Cinematic Storyboard"),
-                        badge: "Story Bible",
-                        desc: tr(
-                          "تناسق بصري للشخصيات والأسلوب مع جسر إرسال إلى Google Flow MCP.",
-                          "Bible visuelle cohérente avec pont Google Flow MCP / Higgsfield.",
-                          "Story-Bible consistent prompts + Google Flow MCP / Higgsfield bridge.",
-                        ),
-                      },
+                      { id: "scenes", icon: Layers, label: tr("المشاهد", "Scènes", "Scenes") },
+                      { id: "audio", icon: Music, label: tr("الصوت 48kHz", "Audio 48kHz", "Audio 48kHz") },
+                      { id: "code", icon: Code2, label: tr("الكود الحر", "Code Libre", "Free-Code") },
+                      { id: "export", icon: Download, label: tr("تصدير", "Exporter", "Export") },
                     ] as const
-                  ).map((item) => {
-                    const Icon = item.icon;
-                    const selected = pipeline === item.id;
+                  ).map((t) => {
+                    const Icon = t.icon;
                     return (
                       <button
-                        key={item.id}
+                        key={t.id}
                         type="button"
-                        onClick={() => setPipeline(item.id)}
-                        data-testid={`ymotion-pipeline-${item.id}`}
-                        className={`flex min-h-10 min-w-0 flex-col gap-1.5 rounded-xl border p-3 text-start transition ${
-                          selected
-                            ? "border-[#d9941e] bg-[#d9941e]/10"
-                            : "border-white/10 bg-[#141413] hover:border-white/25"
+                        onClick={() => setSubTab(t.id)}
+                        className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium ${
+                          subTab === t.id
+                            ? "bg-primary/15 text-primary border border-primary/40"
+                            : "text-muted-foreground hover:text-foreground"
                         }`}
-                        style={{ touchAction: "manipulation" }}
                       >
-                        <div className="flex w-full items-center justify-between gap-2">
-                          <Icon
-                            size={16}
-                            className={selected ? "text-[#d9941e]" : "text-zinc-400"}
-                            aria-hidden="true"
-                          />
-                          <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-zinc-300">
-                            {item.badge}
-                          </span>
-                        </div>
-                        <span className="text-sm font-semibold text-zinc-100">{item.title}</span>
-                        <span className="text-xs leading-relaxed text-zinc-400">{item.desc}</span>
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{t.label}</span>
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Topic Input & Options */}
-                <div className="mt-4 flex flex-col gap-3">
-                  <label className="flex flex-col gap-1.5 text-xs font-medium text-zinc-300">
-                    <span>
-                      {tr("موضوع الفيديو أو الفكرة", "Sujet ou idée de la vidéo", "Video Topic or Idea")}
-                    </span>
-                    <textarea
-                      value={topic}
-                      onChange={(e) => setTopic(e.target.value)}
-                      rows={3}
-                      placeholder={tr(
-                        "مثال: كيف غيّر تلسكوب جيمس ويب فهمنا للكون المبكر",
-                        "Ex. : Comment le télescope James Webb a transformé notre vision de l'univers",
-                        "e.g. How the James Webb telescope reshaped our view of the early universe",
-                      )}
-                      className="w-full min-w-0 resize-none rounded-xl border border-white/15 bg-[#141413] px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-[#d9941e] focus:outline-none"
-                      data-testid="ymotion-topic-input"
-                    />
-                  </label>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex rounded-xl border border-white/10 bg-[#141413] p-1">
-                      {(["9:16", "16:9"] as const).map((ratio) => (
-                        <button
-                          key={ratio}
-                          type="button"
-                          onClick={() => setAspectRatio(ratio)}
-                          className={`min-h-10 rounded-lg px-3 text-xs font-medium transition ${
-                            aspectRatio === ratio
-                              ? "bg-[#d9941e] text-[#141413]"
-                              : "text-zinc-300 hover:bg-white/5"
-                          }`}
-                          style={{ touchAction: "manipulation" }}
-                        >
-                          {ratio === "9:16"
-                            ? tr("9:16 ريلز", "9:16 Reels", "9:16 Reels")
-                            : tr("16:9 يوتيوب", "16:9 YouTube", "16:9 YouTube")}
-                        </button>
-                      ))}
+                {subTab === "scenes" && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {tr("قائمة المشاهد", "Timeline des scènes", "Scene Timeline")}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void addScene()}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border/70 px-2.5 text-xs font-medium hover:bg-muted/60"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{tr("مشهد جديد", "Ajouter", "Add Scene")}</span>
+                      </button>
                     </div>
 
-                    <div className="inline-flex rounded-xl border border-white/10 bg-[#141413] p-1">
-                      {(
-                        [
-                          { id: "ar" as const, label: "العربية" },
-                          { id: "en" as const, label: "English" },
-                        ] as const
-                      ).map((lg) => (
-                        <button
-                          key={lg.id}
-                          type="button"
-                          onClick={() => setScriptLang(lg.id)}
-                          className={`min-h-10 rounded-lg px-3 text-xs font-medium transition ${
-                            scriptLang === lg.id
-                              ? "bg-white/15 text-zinc-100"
-                              : "text-zinc-400 hover:bg-white/5"
-                          }`}
-                          style={{ touchAction: "manipulation" }}
-                        >
-                          {lg.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={busyStage !== null || !topic.trim()}
-                    onClick={() => void handleStartNewProject()}
-                    className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#d9941e] px-4 text-sm font-semibold text-[#141413] transition hover:bg-[#e5a22b] disabled:opacity-50"
-                    style={{ touchAction: "manipulation" }}
-                    data-testid="ymotion-start-btn"
-                  >
-                    {busyStage === "scripting" ? (
-                      <OrbitPairLoader size={16} />
-                    ) : (
-                      <Search size={16} aria-hidden="true" />
-                    )}
-                    <span>
-                      {tr(
-                        "ابدأ البحث وكتابة السيناريو",
-                        "Lancer recherche & script",
-                        "Start Research & Script",
-                      )}
-                    </span>
-                  </button>
-                </div>
-              </section>
-
-              {/* Optional Stock Keys (E2EE Vault) */}
-              <section className="rounded-2xl border border-white/10 bg-[#1b1b1a]">
-                <button
-                  type="button"
-                  onClick={() => setKeysOpen((v) => !v)}
-                  className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-2.5 text-start text-xs font-medium text-zinc-300 hover:bg-white/[0.03]"
-                  style={{ touchAction: "manipulation" }}
-                  aria-expanded={keysOpen}
-                >
-                  <span className="inline-flex min-w-0 items-center gap-2">
-                    <KeyRound size={15} className="shrink-0 text-[#d9941e]" aria-hidden="true" />
-                    <span className="truncate">
-                      {tr(
-                        "مفاتيح الصور الاختيارية (Pexels / Unsplash) — اختياري",
-                        "Clés stock optionnelles (Pexels / Unsplash)",
-                        "Optional Stock Keys (Pexels / Unsplash)",
-                      )}
-                    </span>
-                  </span>
-                  {keysOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                </button>
-                {keysOpen && (
-                  <div className="flex flex-col gap-3 border-t border-white/10 p-4 text-xs">
-                    <p className="text-zinc-400">
-                      {tr(
-                        "Wikimedia Commons وNASA وInternet Archive تعمل مجانًا دون أي مفاتيح. تُحفظ مفاتيحك الاختيارية داخل خزنة YFactory المشفّرة (E2EE).",
-                        "Wikimedia, NASA et Internet Archive fonctionnent gratuitement sans clé. Les clés optionnelles sont chiffrées dans le coffre E2EE.",
-                        "Wikimedia Commons, NASA, and Internet Archive work free with zero keys. Optional keys are stored exclusively in YFactory's E2EE vault.",
-                      )}
-                    </p>
-                    {(["pexels", "unsplash"] as const).map((provider) => {
-                      const summary = stockKeySummaries.find((s) => s.provider === provider);
-                      const val = provider === "pexels" ? pexelsInput : unsplashInput;
-                      return (
+                    <div className="max-h-48 overflow-y-auto space-y-1.5 pe-1">
+                      {activeProject.scenes.map((sc, idx) => (
                         <div
-                          key={provider}
-                          className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#141413] p-3"
+                          key={sc.id}
+                          onClick={() => setSelectedSceneId(sc.id)}
+                          className={`flex items-center justify-between gap-2 rounded-xl border p-2 cursor-pointer ${
+                            selectedScene?.id === sc.id
+                              ? "border-primary bg-primary/10"
+                              : "border-border/60 bg-background/60"
+                          }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold capitalize text-zinc-200">{provider}</span>
-                            {summary?.configured && (
-                              <span dir="ltr" className="text-[11px] text-emerald-300">
-                                {summary.maskedValue}
-                              </span>
-                            )}
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold">
+                              {idx + 1}. {sc.caption}
+                            </p>
+                            <p className="text-[10px] text-muted-foreground">
+                              {sc.durationSec}s · {sc.engine ?? "canvas2d"} · {sc.audioCue ?? "whoosh"}
+                            </p>
                           </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="password"
-                              dir="ltr"
-                              value={val}
-                              onChange={(e) =>
-                                provider === "pexels"
-                                  ? setPexelsInput(e.target.value)
-                                  : setUnsplashInput(e.target.value)
-                              }
-                              placeholder={`${provider} API key`}
-                              className="min-h-10 min-w-0 flex-1 rounded-lg border border-white/15 bg-[#1b1b1a] px-3 text-base text-zinc-100 placeholder:text-zinc-500"
-                            />
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
-                              disabled={savingKey !== null || !val.trim()}
-                              onClick={() => void handleSaveStockKey(provider)}
-                              className="min-h-10 rounded-lg bg-[#d9941e] px-3 text-xs font-semibold text-[#141413] disabled:opacity-40"
-                              style={{ touchAction: "manipulation" }}
-                            >
-                              {tr("حفظ", "Enregistrer", "Save")}
-                            </button>
-                            {summary?.configured && (
-                              <button
-                                type="button"
-                                disabled={savingKey !== null}
-                                onClick={() => void handleClearStockKey(provider)}
-                                className="min-h-10 rounded-lg border border-red-500/30 px-3 text-xs text-red-300 hover:bg-red-500/10"
-                                style={{ touchAction: "manipulation" }}
-                              >
-                                {tr("حذف", "Supprimer", "Remove")}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              {/* Saved Projects */}
-              <section className="flex flex-col gap-2.5">
-                <h2 className="px-1 text-sm font-semibold text-zinc-200">
-                  {tr("المشاريع المحفوظة", "Projets enregistrés", "Saved Projects")}
-                  <span className="ms-2 text-xs font-normal text-zinc-500">
-                    {projects.length}
-                  </span>
-                </h2>
-                {loadingList ? (
-                  <div className="rounded-2xl border border-white/10 bg-[#1b1b1a] p-6 text-center text-xs text-zinc-400">
-                    {tr("جاري التحميل…", "Chargement…", "Loading…")}
-                  </div>
-                ) : projects.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-white/10 bg-[#1b1b1a]/60 p-6 text-center text-xs text-zinc-400">
-                    {tr(
-                      "لا توجد مشاريع بعد. ابدأ بكتابة موضوع أعلاه.",
-                      "Aucun projet pour l'instant. Saisissez un sujet ci-dessus.",
-                      "No projects yet. Enter a topic above to start.",
-                    )}
-                  </div>
-                ) : (
-                  projects.map((p) => (
-                    <div
-                      key={p.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#1b1b1a] p-3.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveProject(p);
-                          setPlayTime(0);
-                          setIsPlaying(false);
-                        }}
-                        className="flex min-h-10 min-w-0 flex-1 flex-col items-start text-start"
-                        style={{ touchAction: "manipulation" }}
-                      >
-                        <span className="w-full truncate text-sm font-semibold text-zinc-100">
-                          {p.title}
-                        </span>
-                        <span className="text-[11px] text-zinc-400">
-                          {p.pipeline} · {p.aspectRatio} · {p.scenes.length}{" "}
-                          {tr("مشاهد", "scènes", "scenes")} · {p.stage.replace("_", " ")}
-                        </span>
-                      </button>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await duplicateYMotionProject(p.id);
-                            await refreshProjects();
-                            showToast(tr("تم نسخ المشروع.", "Projet dupliqué.", "Duplicated."));
-                          }}
-                          className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-white/10 text-zinc-300 hover:bg-white/10"
-                          aria-label={tr("نسخ", "Dupliquer", "Duplicate")}
-                        >
-                          <Copy size={15} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await deleteYMotionProject(p.id);
-                            await refreshProjects();
-                          }}
-                          className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-white/10 text-red-300 hover:bg-red-500/10"
-                          aria-label={tr("حذف", "Supprimer", "Delete")}
-                        >
-                          <Trash2 size={15} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </section>
-            </>
-          )}
-
-          {/* ==================== ACTIVE PROJECT VIEWS ==================== */}
-          {activeProject && (
-            <>
-              {/* Collapsible 4-Role Activity Log */}
-              <section className="rounded-2xl border border-white/10 bg-[#1b1b1a]">
-                <button
-                  type="button"
-                  onClick={() => setActivityOpen((v) => !v)}
-                  className="flex min-h-10 w-full items-center justify-between gap-2 px-4 py-2 text-start text-xs font-medium text-zinc-300"
-                  aria-expanded={activityOpen}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    {busyStage &&
-                      (busyStage === "scripting" ? (
-                        <OrbitPairLoader size={14} color="#d9941e" />
-                      ) : (
-                        <BrokenRingLoader size={14} color="#d9941e" />
-                      ))}
-                    <span>
-                      {tr("سجل الوكلاء الأربعة", "Journal des 4 agents", "Agent Activity Log")}
-                    </span>
-                    <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">
-                      {activeProject.activityLog.length}
-                    </span>
-                  </span>
-                  {activityOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                </button>
-                {activityOpen && (
-                  <div className="flex max-h-44 flex-col gap-1.5 overflow-y-auto border-t border-white/10 px-3 py-2.5">
-                    {activeProject.activityLog.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="flex flex-wrap items-center gap-2 text-[11px] leading-snug"
-                      >
-                        <span
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${ROLE_BADGE_COLORS[entry.role]}`}
-                        >
-                          {entry.role}
-                        </span>
-                        <span className="min-w-0 flex-1 break-words text-zinc-300">
-                          {entry.message}
-                        </span>
-                        {entry.costEstimate && (
-                          <span dir="ltr" className="shrink-0 font-mono text-[10px] text-zinc-500">
-                            {entry.costEstimate}
-                          </span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              {/* STAGE 2: SCRIPT APPROVAL GATE */}
-              {(activeProject.stage === "script_review" ||
-                activeProject.stage === "researching" ||
-                activeProject.stage === "draft") && (
-                <section className="flex flex-col gap-3 rounded-2xl border border-[#d9941e]/35 bg-[#1b1b1a] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <CheckCircle2 size={18} className="shrink-0 text-[#d9941e]" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <h2 className="text-sm font-semibold text-zinc-100">
-                          {tr(
-                            "بوابة الموافقة على السيناريو",
-                            "Validation obligatoire du script",
-                            "Script Approval Gate",
-                          )}
-                        </h2>
-                        <p className="text-xs text-zinc-400">
-                          {tr(
-                            "عدّل المشاهد ثم اضغط اعتماد قبل بدء جلب الوسائط.",
-                            "Modifiez les scènes puis validez avant le chargement des médias.",
-                            "Edit scenes before approving — no media fetching runs until you approve.",
-                          )}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busyStage !== null}
-                      onClick={() => void handleRegenerateScript()}
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
-                      style={{ touchAction: "manipulation" }}
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>{tr("إعادة كتابة", "Régénérer", "Regenerate")}</span>
-                    </button>
-                  </div>
-
-                  {/* Research Sources Drawer */}
-                  {activeProject.researchSources.length > 0 && (
-                    <div className="rounded-xl border border-white/10 bg-[#141413]">
-                      <button
-                        type="button"
-                        onClick={() => setSourcesOpen((v) => !v)}
-                        className="flex min-h-10 w-full items-center justify-between px-3 text-xs text-zinc-300"
-                      >
-                        <span>
-                          {tr(
-                            `مصادر البحث (${activeProject.researchSources.length})`,
-                            `Sources vérifiées (${activeProject.researchSources.length})`,
-                            `Research Sources (${activeProject.researchSources.length})`,
-                          )}
-                        </span>
-                        {sourcesOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                      </button>
-                      {sourcesOpen && (
-                        <ul className="flex flex-col gap-1.5 border-t border-white/10 px-3 py-2">
-                          {activeProject.researchSources.map((src, idx) => (
-                            <li key={`${src.url}-${idx}`} className="min-w-0">
-                              <a
-                                href={src.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex max-w-full items-center gap-1 text-xs text-sky-300 hover:underline"
-                              >
-                                <ExternalLink size={12} className="shrink-0" aria-hidden="true" />
-                                <span className="truncate">{src.title}</span>
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Story Bible Notes */}
-                  <label className="flex flex-col gap-1 text-xs text-zinc-400">
-                    <span>{tr("توجيه الأسلوب (Story Bible)", "Bible visuelle", "Story Bible Style Notes")}</span>
-                    <textarea
-                      value={activeProject.storyBible.styleNotes}
-                      onChange={(e) =>
-                        void persistProjectPatch({
-                          ...activeProject,
-                          storyBible: {
-                            ...activeProject.storyBible,
-                            styleNotes: e.target.value,
-                          },
-                        })
-                      }
-                      rows={2}
-                      dir="auto"
-                      className="w-full rounded-xl border border-white/10 bg-[#141413] px-3 py-2 text-base text-zinc-200 focus:border-[#d9941e] focus:outline-none"
-                    />
-                  </label>
-
-                  {/* Scene Editor Cards */}
-                  <div className="flex flex-col gap-3">
-                    {activeProject.scenes.map((scene, idx) => (
-                      <div
-                        key={scene.id}
-                        className="flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#141413] p-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="rounded-lg bg-[#d9941e]/20 px-2 py-0.5 text-xs font-bold text-[#d9941e]">
-                              S{idx + 1}
-                            </span>
-                            <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                              <span>{scene.durationSec}s</span>
-                              <input
-                                type="range"
-                                min={3}
-                                max={12}
-                                value={scene.durationSec}
-                                onChange={(e) =>
-                                  handleUpdateScene(scene.id, {
-                                    durationSec: Number(e.target.value),
-                                  })
-                                }
-                                className="w-20 accent-[#d9941e]"
-                              />
-                            </label>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <MobileSelect
-                              value={scene.motionStyle}
-                              onChange={(val) =>
-                                handleUpdateScene(scene.id, {
-                                  motionStyle: val as YMotionMotionStyle,
-                                })
-                              }
-                              aria-label="Motion style"
-                              title="Motion style"
-                              compact
-                              className="w-auto min-w-[116px]"
-                              options={[
-                                { value: "zoom_in", label: "Zoom In" },
-                                { value: "zoom_out", label: "Zoom Out" },
-                                { value: "pan_left", label: "Pan Left" },
-                                { value: "pan_right", label: "Pan Right" },
-                                { value: "kinetic_text", label: "Kinetic Card" },
-                              ]}
-                            />
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => handleMoveScene(idx, -1)}
-                              className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-white/10 text-zinc-300 disabled:opacity-30"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                void moveScene(sc.id, -1);
+                              }}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/60"
                               aria-label="Move up"
                             >
-                              <ArrowUp size={14} aria-hidden="true" />
+                              <ArrowUp className="h-3 w-3" />
                             </button>
                             <button
                               type="button"
-                              disabled={idx === activeProject.scenes.length - 1}
-                              onClick={() => handleMoveScene(idx, 1)}
-                              className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-white/10 text-zinc-300 disabled:opacity-30"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                void moveScene(sc.id, 1);
+                              }}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/60"
                               aria-label="Move down"
                             >
-                              <ArrowDown size={14} aria-hidden="true" />
+                              <ArrowDown className="h-3 w-3" />
                             </button>
                             <button
                               type="button"
-                              disabled={activeProject.scenes.length <= 1}
-                              onClick={() => handleRemoveScene(scene.id)}
-                              className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-white/10 text-red-300 disabled:opacity-30"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                void removeScene(sc.id);
+                              }}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-destructive/40 text-destructive"
                               aria-label="Remove scene"
                             >
-                              <Trash2 size={14} aria-hidden="true" />
+                              <Trash2 className="h-3 w-3" />
                             </button>
                           </div>
                         </div>
+                      ))}
+                    </div>
 
+                    {selectedScene && (
+                      <div className="rounded-xl border border-border/60 bg-background/60 p-2.5 space-y-2">
                         <input
                           type="text"
-                          dir={activeProject.language === "ar" ? "rtl" : "ltr"}
-                          value={scene.caption}
-                          onChange={(e) => handleUpdateScene(scene.id, { caption: e.target.value })}
-                          placeholder={tr("العنوان على الشاشة", "Titre à l'écran", "On-screen caption")}
-                          className="min-h-10 w-full rounded-lg border border-white/10 bg-[#1b1b1a] px-3 text-base font-medium text-zinc-100"
+                          value={selectedScene.caption}
+                          onChange={(e) => void updateScene(selectedScene.id, { caption: e.target.value })}
+                          placeholder={tr("عنوان المشهد", "Titre de la scène", "Scene caption")}
+                          className="min-h-10 w-full rounded-lg border border-border/70 bg-background px-2.5 text-base sm:text-xs"
                         />
                         <textarea
-                          dir={activeProject.language === "ar" ? "rtl" : "ltr"}
                           rows={2}
-                          value={scene.narration}
-                          onChange={(e) =>
-                            handleUpdateScene(scene.id, { narration: e.target.value })
-                          }
-                          placeholder={tr("نص التعليق الصوتي", "Narration vocale", "Voiceover narration")}
-                          className="w-full rounded-lg border border-white/10 bg-[#1b1b1a] px-3 py-2 text-base text-zinc-200"
+                          value={selectedScene.narration}
+                          onChange={(e) => void updateScene(selectedScene.id, { narration: e.target.value })}
+                          placeholder={tr("النص أو الترجمة السفلية", "Narration / sous-titre", "Narration / subtitle")}
+                          className="w-full rounded-lg border border-border/70 bg-background p-2 text-base sm:text-xs"
                         />
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={scene.visualQuery}
-                          onChange={(e) =>
-                            handleUpdateScene(scene.id, { visualQuery: e.target.value })
-                          }
-                          placeholder="Visual search keywords (English)"
-                          className="min-h-10 w-full rounded-lg border border-white/10 bg-[#1b1b1a] px-3 text-sm text-zinc-300"
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleAddScene}
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3.5 text-xs font-medium text-zinc-200 hover:bg-white/10"
-                      style={{ touchAction: "manipulation" }}
-                    >
-                      <Plus size={15} aria-hidden="true" />
-                      <span>{tr("إضافة مشهد", "Ajouter scène", "Add Scene")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyStage !== null || activeProject.scenes.length === 0}
-                      onClick={() => void handleApproveAndProduce()}
-                      className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#d9941e] px-4 text-sm font-semibold text-[#141413] hover:bg-[#e5a22b] disabled:opacity-50"
-                      style={{ touchAction: "manipulation" }}
-                      data-testid="ymotion-approve-btn"
-                    >
-                      {busyStage === "producing" ? (
-                        <BrokenRingLoader size={16} />
-                      ) : (
-                        <CheckCircle2 size={16} aria-hidden="true" />
-                      )}
-                      <span>
-                        {tr(
-                          "اعتماد السيناريو وبدء الإنتاج",
-                          "Valider & lancer le producteur",
-                          "Approve Script & Run Producer",
-                        )}
-                      </span>
-                    </button>
-                  </div>
-                </section>
-              )}
-
-              {/* STAGE 3: PRODUCING PROGRESS */}
-              {activeProject.stage === "producing" && (
-                <section className="flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#1b1b1a] p-6 text-center">
-                  <BrokenRingLoader size={28} color="#d9941e" />
-                  <p className="text-sm font-semibold text-zinc-100">
-                    {tr("المنتج يجهّز المشاهد…", "Production des scènes…", "Producer preparing scenes…")}
-                  </p>
-                  {producerProgress && (
-                    <p className="text-xs text-zinc-400">
-                      {producerProgress.done} / {producerProgress.total}
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => abortRef.current?.abort()}
-                    className="min-h-10 rounded-xl border border-white/15 px-4 text-xs text-zinc-300"
-                  >
-                    {tr("إلغاء", "Annuler", "Cancel")}
-                  </button>
-                </section>
-              )}
-
-              {/* STAGE 4: EDITOR PREVIEW, VISUAL SWAPPER & EXPORT */}
-              {activeProject.stage === "ready" && (
-                <>
-                  {/* Canvas Preview Player */}
-                  <section className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#1b1b1a] p-3.5">
-                    <div className="mx-auto w-full overflow-hidden rounded-xl border border-white/10 bg-[#141413]" style={{ maxWidth: activeProject.aspectRatio === "9:16" ? 300 : 680 }}>
-                      <canvas
-                        ref={canvasRef}
-                        className="block h-auto w-full"
-                        data-testid="ymotion-preview-canvas"
-                      />
-                    </div>
-
-                    {/* Transport controls */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isPlaying) {
-                            setIsPlaying(false);
-                            stopSpeech();
-                          } else {
-                            setIsPlaying(true);
-                          }
-                        }}
-                        className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl bg-[#d9941e] px-3 text-xs font-semibold text-[#141413]"
-                        style={{ touchAction: "manipulation" }}
-                        data-testid="ymotion-play-toggle"
-                      >
-                        {isPlaying ? <Pause size={16} /> : <Play size={16} />}
-                      </button>
-
-                      <input
-                        type="range"
-                        min={0}
-                        max={totalDuration}
-                        step={0.05}
-                        value={playTime}
-                        onChange={(e) => {
-                          stopSpeech();
-                          setPlayTime(Number(e.target.value));
-                        }}
-                        className="min-w-[120px] flex-1 accent-[#d9941e]"
-                        aria-label="Timeline scrubber"
-                      />
-
-                      <span dir="ltr" className="font-mono text-xs text-zinc-400">
-                        {formatClock(playTime)} / {formatClock(totalDuration)}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTtsEnabled((v) => {
-                            if (v) stopSpeech();
-                            return !v;
-                          });
-                        }}
-                        className={`inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border text-xs ${
-                          ttsEnabled
-                            ? "border-[#d9941e] bg-[#d9941e]/15 text-[#d9941e]"
-                            : "border-white/10 text-zinc-400 hover:bg-white/5"
-                        }`}
-                        title={tr("معاينة النطق الصوتي", "Aperçu vocal TTS", "Voiceover TTS preview")}
-                        aria-label="Toggle TTS narration preview"
-                      >
-                        {ttsEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-                      </button>
-                    </div>
-
-                    {/* Scene Jump Chips */}
-                    <div className="flex flex-wrap gap-1.5">
-                      {activeProject.scenes.map((s, idx) => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => jumpToScene(idx)}
-                          className="min-h-10 rounded-lg border border-white/10 bg-[#141413] px-3 text-xs font-medium text-zinc-300 hover:border-[#d9941e]/60"
-                          style={{ touchAction: "manipulation" }}
-                        >
-                          S{idx + 1} · {s.durationSec}s
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsPlaying(false);
-                          stopSpeech();
-                          void persistProjectPatch({ ...activeProject, stage: "script_review" });
-                        }}
-                        className="min-h-10 rounded-lg border border-white/15 bg-white/[0.04] px-3 text-xs text-zinc-200 hover:bg-white/10"
-                      >
-                        {tr("تعديل السيناريو", "Éditer le script", "Edit Script")}
-                      </button>
-                    </div>
-                  </section>
-
-                  {/* Export Actions */}
-                  <section className="flex flex-col gap-2.5 rounded-2xl border border-white/10 bg-[#1b1b1a] p-4">
-                    <h2 className="text-sm font-semibold text-zinc-100">
-                      {tr("التصدير المحلي (بدون خادم)", "Export local (zéro serveur)", "Local Export")}
-                    </h2>
-                    {busyStage === "exporting" && exportProgress && (
-                      <div className="flex flex-col gap-1.5">
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-                          <div
-                            className="h-full bg-[#d9941e] transition-all"
-                            style={{ width: `${exportProgress.pct}%` }}
-                          />
+                        <div className="grid grid-cols-2 gap-2">
+                          <select
+                            value={selectedScene.engine ?? "animejs"}
+                            onChange={(e) =>
+                              void updateScene(selectedScene.id, { engine: e.target.value as YMotionEngine })
+                            }
+                            className="min-h-10 rounded-lg border border-border/70 bg-background px-2 text-xs"
+                          >
+                            {ENGINE_OPTIONS.map((eng) => (
+                              <option key={eng.id} value={eng.id}>
+                                {eng.label}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            value={selectedScene.templateId ?? "rtl_kinetic_hero"}
+                            onChange={(e) =>
+                              void updateScene(selectedScene.id, {
+                                templateId: e.target.value as YMotionTemplateId,
+                              })
+                            }
+                            className="min-h-10 rounded-lg border border-border/70 bg-background px-2 text-xs"
+                          >
+                            {YMOTION_TEMPLATES.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name[lang]}
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                        <div className="flex items-center justify-between text-xs text-zinc-400">
-                          <span>{exportProgress.phase}</span>
-                          <span>{exportProgress.pct}%</span>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="flex items-center gap-1 text-xs">
+                            <span>{tr("المدة (ث)", "Durée (s)", "Duration (s)")}:</span>
+                            <input
+                              type="number"
+                              min={4}
+                              max={20}
+                              value={selectedScene.durationSec}
+                              onChange={(e) =>
+                                void updateScene(selectedScene.id, {
+                                  durationSec: Math.min(20, Math.max(4, Number(e.target.value) || 10)),
+                                })
+                              }
+                              className="min-h-9 w-16 rounded-lg border border-border/70 bg-background px-2 text-xs"
+                            />
+                          </label>
+
+                          <select
+                            value={selectedScene.audioCue ?? "whoosh"}
+                            onChange={(e) =>
+                              void updateScene(selectedScene.id, {
+                                audioCue: e.target.value as YMotionSfxKind,
+                              })
+                            }
+                            className="min-h-9 rounded-lg border border-border/70 bg-background px-2 text-xs"
+                          >
+                            {SFX_OPTIONS.map((sfx) => (
+                              <option key={sfx} value={sfx}>
+                                SFX: {sfx}
+                              </option>
+                            ))}
+                          </select>
+
+                          <label className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg border border-border/70 bg-background px-2.5 text-xs hover:bg-muted/60">
+                            <Video className="h-3.5 w-3.5 text-amber-400" />
+                            <span>
+                              {selectedScene.backgroundVideoName
+                                ? selectedScene.backgroundVideoName.slice(0, 14)
+                                : tr("فيديو خلفية", "Vidéo fond", "BG Video")}
+                            </span>
+                            <input
+                              type="file"
+                              accept="video/*"
+                              className="hidden"
+                              onChange={handleAttachBackgroundVideo}
+                            />
+                          </label>
                         </div>
                       </div>
                     )}
-                    <div className="flex flex-wrap gap-2">
-                      {busyStage === "exporting" ? (
-                        <button
-                          type="button"
-                          onClick={() => abortRef.current?.abort()}
-                          className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-4 text-sm font-semibold text-red-200"
-                        >
-                          <X size={16} aria-hidden="true" />
-                          <span>{tr("إلغاء التصدير", "Annuler l'export", "Cancel Export")}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handleExportVideo()}
-                          className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#d9941e] px-4 text-sm font-semibold text-[#141413] hover:bg-[#e5a22b]"
-                          style={{ touchAction: "manipulation" }}
-                          data-testid="ymotion-export-video-btn"
-                        >
-                          <Download size={16} aria-hidden="true" />
-                          <span>
-                            {tr(
-                              "تصدير فيديو (.webm/.mp4)",
-                              "Exporter vidéo (.webm/.mp4)",
-                              "Export Video (.webm/.mp4)",
-                            )}
-                          </span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleExportHtml}
-                        className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.04] px-3.5 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                        style={{ touchAction: "manipulation" }}
-                        data-testid="ymotion-export-html-btn"
-                      >
-                        <FileCode2 size={15} aria-hidden="true" />
-                        <span>
-                          {tr("تصدير HTML تفاعلي", "Exporter HTML", "Interactive HTML")}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyScript()}
-                        className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.04] px-3.5 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                        style={{ touchAction: "manipulation" }}
-                      >
-                        <Copy size={15} aria-hidden="true" />
-                        <span>{tr("نسخ السيناريو", "Copier le script", "Copy Script")}</span>
-                      </button>
-                    </div>
-                  </section>
+                  </div>
+                )}
 
-                  {/* Scene Strip & 1-Tap Visual Swapper */}
-                  <section className="flex flex-col gap-2.5">
-                    <h2 className="px-1 text-sm font-semibold text-zinc-200">
-                      {tr("المشاهد وتبديل اللقطات", "Scènes & médias", "Scenes & 1-Tap Visual Swapper")}
-                    </h2>
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      {activeProject.scenes.map((scene, idx) => (
-                        <div
-                          key={scene.id}
-                          className="flex flex-col gap-2 rounded-2xl border border-white/10 bg-[#1b1b1a] p-3"
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenSwapper(scene)}
-                              className="relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-[#141413]"
-                              style={{ touchAction: "manipulation" }}
-                              aria-label={tr("تبديل الصورة", "Changer l'image", "Swap visual")}
-                            >
-                              {scene.mediaType === "image" &&
-                              scene.mediaUrl &&
-                              isSafeCanvasImageSource(scene.mediaUrl) ? (
-                                <img
-                                  src={scene.mediaUrl}
-                                  alt={scene.caption}
-                                  className="h-full w-full object-cover"
-                                  loading="lazy"
-                                />
-                              ) : (
-                                <ImageIcon size={20} className="text-zinc-500" aria-hidden="true" />
-                              )}
-                            </button>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-xs font-bold text-[#d9941e]">S{idx + 1}</span>
-                                <span className="text-[11px] text-zinc-500">
-                                  {scene.durationSec}s · {scene.mediaType}
-                                </span>
-                              </div>
-                              <p className="mt-0.5 line-clamp-2 text-xs font-medium text-zinc-100">
-                                {scene.caption}
-                              </p>
-                              {scene.mediaCredit && (
-                                <p className="mt-0.5 truncate text-[10px] text-zinc-400">
-                                  {scene.mediaCredit}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenSwapper(scene)}
-                              className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-xs text-zinc-200 hover:bg-white/10"
-                            >
-                              <Search size={13} aria-hidden="true" />
-                              <span>{tr("تبديل اللقطة", "Changer", "Swap Visual")}</span>
-                            </button>
-                            {activeProject.pipeline === "cinematic" && (
-                              <button
-                                type="button"
-                                onClick={() => void handleSendToExternalTool(scene)}
-                                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-[#d9941e]/40 bg-[#d9941e]/10 px-2.5 text-xs text-[#f2be61]"
-                              >
-                                <Send size={13} aria-hidden="true" />
-                                <span>Flow MCP</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                {subTab === "audio" && (
+                  <div className="space-y-3 text-xs">
+                    <div className="space-y-1.5">
+                      <label className="font-medium">
+                        {tr("نمط الموسيقى البرمجية (Tone.js 48kHz)", "Preset Audio Studio (Tone.js 48kHz)", "Studio Audio Preset (Tone.js 48kHz)")}
+                      </label>
+                      <select
+                        value={activeProject.audioConfig?.presetId ?? "modern_tech_ad"}
+                        onChange={(e) => {
+                          const presetId = e.target.value as YMotionAudioPresetId;
+                          const base = createDefaultAudioConfig(presetId);
+                          void persistProject({
+                            ...activeProject,
+                            audioConfig: { ...(activeProject.audioConfig ?? base), presetId, bpm: base.bpm },
+                          });
+                        }}
+                        className="min-h-10 w-full rounded-lg border border-border/70 bg-background px-2.5 text-xs"
+                      >
+                        {Object.values(AUDIO_PRESETS).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label[lang]} · {p.bpm} BPM · {p.musicalKey}
+                          </option>
+                        ))}
+                        <option value="custom_code">{tr("كود صوتي مخصص", "Code audio personnalisé", "Custom Audio Code")}</option>
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { key: "musicVolume", label: tr("الموسيقى", "Musique", "Music") },
+                          { key: "sfxVolume", label: tr("المؤثرات", "SFX", "SFX") },
+                          { key: "voiceoverVolume", label: tr("الصوت", "Voix", "Voice") },
+                        ] as const
+                      ).map((vol) => (
+                        <label key={vol.key} className="space-y-1">
+                          <span className="block text-[11px] text-muted-foreground">{vol.label}</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={activeProject.audioConfig?.[vol.key] ?? 0.8}
+                            onChange={(e) => {
+                              const curr = activeProject.audioConfig ?? createDefaultAudioConfig();
+                              void persistProject({
+                                ...activeProject,
+                                audioConfig: { ...curr, [vol.key]: Number(e.target.value) },
+                              });
+                            }}
+                            className="w-full accent-amber-500"
+                          />
+                        </label>
                       ))}
                     </div>
-                  </section>
-                </>
-              )}
-            </>
+
+                    {/* ZzFX Procedural SFX Audition */}
+                    <div className="space-y-1.5">
+                      <span className="font-medium block">
+                        {tr("معاينة مؤثرات ZzFX", "Audition SFX ZzFX", "ZzFX Procedural SFX")}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {SFX_OPTIONS.map((sfx) => (
+                          <button
+                            key={sfx}
+                            type="button"
+                            onClick={() => void playSfxPreview(sfx)}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border/70 bg-background px-2.5 text-xs hover:bg-muted/60"
+                          >
+                            <Volume2 className="h-3 w-3 text-amber-400" />
+                            <span>{sfx}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Voiceover upload */}
+                    <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-border/70 bg-background px-3 text-xs font-medium hover:bg-muted/60">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>
+                        {activeProject.audioConfig?.voiceoverName ||
+                          tr("استيراد تعليق صوتي / موسيقى", "Importer voix off / musique", "Import Voiceover / Music")}
+                      </span>
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        className="hidden"
+                        onChange={handleUploadVoiceover}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {subTab === "code" && selectedScene && (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <select
+                        value={selectedScene.freeCodeMode ?? "html"}
+                        onChange={(e) =>
+                          void updateScene(selectedScene.id, {
+                            freeCodeMode: e.target.value as YMotionFreeCodeMode,
+                            engine: "freecode",
+                          })
+                        }
+                        className="min-h-10 rounded-lg border border-border/70 bg-background px-2.5 text-xs"
+                      >
+                        <option value="html">HTML / CSS / JS</option>
+                        <option value="svg">SVG Motion</option>
+                        <option value="three">Three.js Scene</option>
+                        <option value="remotion">React / Remotion Style</option>
+                        <option value="manim">Manim Python (.py)</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const py = buildManimPythonScript(activeProject);
+                          triggerBlobDownload(
+                            new Blob([py], { type: "text/x-python" }),
+                            `${activeProject.title.replace(/\W+/g, "_") || "ymotion"}.py`,
+                          );
+                        }}
+                        className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-border/70 px-3 text-xs font-medium hover:bg-muted/60"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>.py Manim</span>
+                      </button>
+                    </div>
+
+                    <textarea
+                      dir="ltr"
+                      rows={8}
+                      value={
+                        selectedScene.freeCodeMode === "manim"
+                          ? selectedScene.freeCode ?? buildManimPythonScript(activeProject)
+                          : selectedScene.freeCode ?? ""
+                      }
+                      onChange={(e) => void updateScene(selectedScene.id, { freeCode: e.target.value })}
+                      placeholder="// HTML/CSS/JS, SVG, Three.js, Remotion or Manim Python code..."
+                      className="w-full rounded-xl border border-border/70 bg-zinc-950 p-2.5 font-mono text-xs text-zinc-100"
+                    />
+                  </div>
+                )}
+
+                {subTab === "export" && (
+                  <div className="space-y-3 text-xs">
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={exportResolution}
+                        onChange={(e) => setExportResolution(e.target.value as StudioResolution)}
+                        className="min-h-10 rounded-lg border border-border/70 bg-background px-2.5 text-xs"
+                      >
+                        <option value="720p">720p HD</option>
+                        <option value="1080p">1080p Full HD</option>
+                      </select>
+                      <select
+                        value={exportFps}
+                        onChange={(e) => setExportFps(Number(e.target.value) as 30 | 60)}
+                        className="min-h-10 rounded-lg border border-border/70 bg-background px-2.5 text-xs"
+                      >
+                        <option value={30}>30 fps</option>
+                        <option value={60}>60 fps</option>
+                      </select>
+                    </div>
+
+                    {exportProgress && (
+                      <div className="space-y-1.5 rounded-xl border border-border/60 bg-background/70 p-2.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium">{exportProgress.label}</span>
+                          <span className="font-mono">{exportProgress.percent}%</span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full bg-primary transition-all duration-150"
+                            style={{ width: `${exportProgress.percent}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={exporting}
+                        onClick={() => void handleStartExport()}
+                        className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+                      >
+                        <Download className="h-4 w-4" />
+                        <span>
+                          {exporting
+                            ? tr("جارٍ التصدير…", "Export en cours…", "Exporting…")
+                            : tr("تصدير MP4 / WebM مع صوت 48kHz", "Exporter MP4 / WebM + Audio 48kHz", "Export MP4 / WebM + 48kHz Audio")}
+                        </span>
+                      </button>
+                      {exporting && (
+                        <button
+                          type="button"
+                          onClick={handleCancelExport}
+                          className="inline-flex min-h-11 items-center justify-center rounded-xl border border-destructive/50 px-3.5 text-xs font-semibold text-destructive"
+                        >
+                          {tr("إلغاء", "Annuler", "Cancel")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-border/70 bg-card/50 p-8 text-center space-y-2">
+              <Clapperboard className="mx-auto h-8 w-8 text-amber-400" />
+              <p className="text-sm font-medium">
+                {tr("ابدأ مشروع YMotion Studio جديد أو استورد من قصصي", "Créez un projet YMotion Studio ou importez de Mes Histoires", "Start a new YMotion Studio project or import from My Stories")}
+              </p>
+            </div>
           )}
         </div>
-      </div>
+      )}
 
-      {/* Hidden Gallery Upload Input */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => void handleUploadGalleryImage(e)}
+      {/* Unified PR #73 Summary Bottom Sheet */}
+      <ActivitySummarySheet
+        open={summaryOpen}
+        steps={activitySteps}
+        isStreaming={exporting}
+        locale={locale}
+        dir={dir}
+        onClose={() => setSummaryOpen(false)}
+        onSelectSource={() => {}}
       />
 
-      {/* 1-Tap Visual Swapper Modal */}
-      {activeSwapScene && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setSwapSceneId(null)}
-        >
-          <div
-            className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-white/15 bg-[#1b1b1a] sm:rounded-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-              <h3 className="text-sm font-semibold text-zinc-100">
-                {tr(
-                  `اختيار صورة للمشهد S${activeSwapScene.index + 1}`,
-                  `Choisir visuel S${activeSwapScene.index + 1}`,
-                  `Swap Visual · S${activeSwapScene.index + 1}`,
-                )}
+      {/* In-App Video Player Modal for My Videos */}
+      {playingLibraryItem && playingBlobUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-border bg-card p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="truncate text-sm font-semibold">{playingLibraryItem.title}</h3>
+              <button
+                type="button"
+                onClick={() => setPlayingLibraryItem(null)}
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-border/70"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <video
+              src={playingBlobUrl}
+              controls
+              autoPlay
+              playsInline
+              className="max-h-[70vh] w-full rounded-xl bg-black"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Rename Modal */}
+      {renamingItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-4 space-y-3">
+            <h3 className="text-sm font-semibold">
+              {tr("إعادة تسمية الفيديو", "Renommer la vidéo", "Rename Video")}
+            </h3>
+            <input
+              type="text"
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              className="min-h-10 w-full rounded-xl border border-border/70 bg-background px-3 text-base sm:text-sm"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenamingItem(null)}
+                className="min-h-10 rounded-xl border border-border px-3 text-xs font-medium"
+              >
+                {tr("إلغاء", "Annuler", "Cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await indexedDbYMotionLibrary.rename(renamingItem.id, renameDraft);
+                  setRenamingItem(null);
+                  await reloadStore();
+                }}
+                className="min-h-10 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground"
+              >
+                {tr("حفظ", "Enregistrer", "Save")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Delete Confirmation Dialog (NEVER silently deleted) */}
+      {pendingDeleteItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-4 space-y-3">
+            <h3 className="text-sm font-semibold text-destructive">
+              {tr("تأكيد الحذف", "Confirmer la suppression", "Confirm Deletion")}
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              {tr(
+                `هل تريد حذف «${pendingDeleteItem.title}» نهائياً من مكتبة الفيديوهات؟`,
+                `Supprimer définitivement « ${pendingDeleteItem.title} » de Mes Vidéos ?`,
+                `Permanently delete "${pendingDeleteItem.title}" from My Videos?`,
+              )}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteItem(null)}
+                className="min-h-10 rounded-xl border border-border px-3 text-xs font-medium"
+              >
+                {tr("إلغاء", "Annuler", "Cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteLibraryItem()}
+                className="min-h-10 rounded-xl bg-destructive px-4 text-xs font-semibold text-destructive-foreground"
+              >
+                {tr("حذف نهائي", "Supprimer", "Delete")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 1-Tap Import from My Stories Modal */}
+      {storyPickerOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">
+                {tr("استيراد من قصصي", "Importer depuis Mes Histoires", "Import from My Stories")}
               </h3>
               <button
                 type="button"
-                onClick={() => setSwapSceneId(null)}
-                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg hover:bg-white/10"
-                aria-label="Close"
+                onClick={() => setStoryPickerOpen(false)}
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-border/70"
               >
-                <X size={16} aria-hidden="true" />
+                <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex flex-col gap-3 overflow-y-auto p-4">
-              <div className="flex gap-2">
-                <input
-                  type="search"
-                  dir="ltr"
-                  value={swapQuery}
-                  onChange={(e) => setSwapQuery(e.target.value)}
-                  placeholder="English search keywords..."
-                  className="min-h-10 min-w-0 flex-1 rounded-xl border border-white/15 bg-[#141413] px-3 text-base text-zinc-100"
-                />
-                <button
-                  type="button"
-                  disabled={swapSearching || !swapQuery.trim()}
-                  onClick={() => void handleSearchSwapCandidates()}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#d9941e] px-3.5 text-xs font-semibold text-[#141413]"
-                >
-                  {swapSearching ? (
-                    <BrokenRingLoader size={14} />
-                  ) : (
-                    <Search size={14} />
-                  )}
-                  <span>{tr("بحث", "Chercher", "Search")}</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/20 bg-white/[0.03] text-xs font-medium text-zinc-200 hover:bg-white/10"
-              >
-                <Upload size={14} aria-hidden="true" />
-                <span>
-                  {tr(
-                    "رفع صورة من معرض الهاتف",
-                    "Importer depuis la galerie",
-                    "Upload Custom Image from Gallery",
-                  )}
-                </span>
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                {(activeSwapScene.mediaCandidates ?? []).map((cand, i) => (
+            {stories.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                {tr(
+                  "لا توجد قصص محفوظة حالياً في قصصي.",
+                  "Aucune histoire disponible dans Mes Histoires.",
+                  "No stories found in My Stories yet.",
+                )}
+              </p>
+            ) : (
+              <div className="max-h-72 overflow-y-auto space-y-2">
+                {stories.map((st) => (
                   <button
-                    key={`${cand.url}-${i}`}
+                    key={st.id}
                     type="button"
-                    onClick={() => void handleSelectCandidate(cand.url, cand.credit || cand.source)}
-                    className="group flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#141413] text-start hover:border-[#d9941e]"
+                    disabled={importingStoryId === st.id}
+                    onClick={() => void handleImportStory(st)}
+                    className="flex min-h-12 w-full items-center justify-between gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2 text-start hover:bg-muted/50"
                   >
-                    <div className="aspect-video w-full overflow-hidden bg-black/40">
-                      {isSafeCanvasImageSource(cand.thumbUrl) && (
-                        <img
-                          src={cand.thumbUrl}
-                          alt={cand.title}
-                          className="h-full w-full object-cover"
-                          loading="lazy"
-                        />
-                      )}
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold">{st.storyName}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {st.aspectRatio} · {st.imageCount || st.targetCount} {tr("مشاهد", "scènes", "scenes")}
+                      </p>
                     </div>
-                    <div className="p-2">
-                      <p className="truncate text-[11px] font-medium text-zinc-100">{cand.title}</p>
-                      <p className="truncate text-[10px] text-zinc-400">{cand.source}</p>
-                    </div>
+                    <span className="text-xs font-medium text-primary shrink-0">
+                      {importingStoryId === st.id
+                        ? tr("جارٍ…", "Import…", "Importing…")
+                        : tr("استيراد", "Importer", "Import")}
+                    </span>
                   </button>
                 ))}
               </div>
-              {(activeSwapScene.mediaCandidates ?? []).length === 0 && (
-                <p className="py-4 text-center text-xs text-zinc-400">
-                  {tr(
-                    "ابحث بكلمات إنجليزية لجلب صور مجانية من Wikimedia وNASA وArchive.org.",
-                    "Cherchez en anglais pour trouver des archives gratuites.",
-                    "Search with English keywords to fetch free Wikimedia, NASA & Archive.org visuals.",
-                  )}
-                </p>
-              )}
-            </div>
+            )}
           </div>
         </div>
       )}

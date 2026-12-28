@@ -169,7 +169,6 @@ fun MainShell(viewModel: ChatViewModel) {
     val pendingProjectId by viewModel.pendingProjectId.collectAsState()
     val messages by viewModel.messages.collectAsState()
     val pendingAttachments by viewModel.pendingAttachments.collectAsState()
-    val streamingState by viewModel.streamingState.collectAsState()
     val isStreaming by viewModel.isStreaming.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
     val agentTaskLogs by viewModel.agentTaskLogs.collectAsState()
@@ -658,7 +657,7 @@ fun MainShell(viewModel: ChatViewModel) {
 
                             WorkspaceTab.AGENT -> ChatScreen(
                                 messages = messages,
-                                streamingState = streamingState,
+                                activeStreamUiStateFlow = viewModel.activeStreamUiState,
                                 isStreaming = isStreaming,
                                 settings = settings,
                                 hasAnySavedKey = configuredProviders.isNotEmpty(),
@@ -875,6 +874,7 @@ fun MainShell(viewModel: ChatViewModel) {
                                 freeMediaClient = yFactoryApp.freeMediaClient,
                                 onOpenConnectors = { pushSubScreen(SubScreen.CONNECTORS) },
                                 onBack = { popSubScreen() },
+                                stories = stories,
                             )
 
                             SubScreen.PROJECTS -> ProjectsScreen(
